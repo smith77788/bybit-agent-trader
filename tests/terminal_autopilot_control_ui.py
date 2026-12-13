@@ -1,0 +1,66 @@
+"""Real signed Mini App toggle, synthetic paper execution only."""
+import asyncio
+import json
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+
+from aiohttp.test_utils import TestServer
+from playwright.async_api import async_playwright
+import pytest
+
+from test_autopilot_paper_boundary import configured_engine
+from test_terminal import header
+
+
+async def check():
+    with TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as monkeypatch:
+        app, engine, autopilot = configured_engine(Path(tmp),monkeypatch)
+        async with TestServer(app) as server, async_playwright() as pw:
+            browser = await pw.chromium.launch(executable_path=shutil.which("chromium"))
+            page = await browser.new_page(viewport={"width":320,"height":667}, is_mobile=True, has_touch=True)
+            page.set_default_timeout(4500)
+            url = str(server.make_url("/"))
+            auth = json.dumps(header()["X-Init-Data"])
+            writes,errors=[],[]
+            page.on("pageerror",lambda e:errors.append(str(e)))
+            async def route(r):
+                if r.request.url.startswith(url):
+                    if r.request.method!="GET":
+                        writes.append((r.request.url,r.request.post_data_json))
+                    return await r.continue_()
+                if r.request.url.startswith("https://telegram.org/"):
+                    return await r.fulfill(content_type="application/javascript",body=
+                        "window.Telegram={WebApp:{ready(){},expand(){},initData:"+auth+"}}")
+                await r.abort()
+            await page.route("**/*",route)
+            await page.goto(url)
+            await page.wait_for_selector(".price")
+            await page.click("nav [data-go=lab]")
+            button=page.locator("#autopilotToggle")
+            await button.wait_for(state="visible")
+            await button.click()
+            await page.click("#autopilotCancel")
+            assert not writes and not autopilot.config()["enabled"]
+            await button.click()
+            await page.click("#autopilotConfirm")
+            await page.get_by_text("Разрешён настройками").wait_for()
+            assert autopilot.config()["enabled"] and not engine.ex.positions()
+            assert await asyncio.to_thread(autopilot.tick)
+            assert len(engine.ex.positions())==1
+            await button.click()
+            await page.click("#autopilotConfirm")
+            await page.get_by_text("Выключен настройками").wait_for()
+            assert not autopilot.config()["enabled"] and not (await asyncio.to_thread(autopilot.tick))
+            assert len(engine.ex.positions())==1
+            assert [p for _,p in writes]==[{"enabled":True},{"enabled":False}]
+            assert all(u.endswith("/api/autopilot") for u,_ in writes) and not errors
+            for width,height in [(320,667),(390,844),(430,932),(1280,840)]:
+                await page.set_viewport_size({"width":width,"height":height})
+                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await browser.close()
+            print("OK — confirm/cancel/start, signed API and actual paper order, stop retains existing position")
+
+
+if __name__ == "__main__":
+    asyncio.run(check())

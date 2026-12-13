@@ -252,7 +252,10 @@ function navigation(next, preserveScroll = false) {
   if (!account) return;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
-  if (next !== tab) autopilotView++;
+  if (next !== tab) {
+    autopilotView++;
+    autopilotStatus = null;
+  }
   tab = next;
   if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
@@ -845,7 +848,16 @@ function report({ report: r, symbol: s, ts }) {
     <small>${r.bars} свечей · комиссия ${r.assumptions.fee_bps} б.п. · проскальзывание ${r.assumptions.slip_bps} б.п. на сторону. Фандинг исключён. Симуляция не меняет торговлю и не гарантирует прибыль.</small>
   </div>`;
 }
-let autopilotView = 0, autopilotRequest = null;
+let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
+function paperAutopilotView() {
+  return tab === "lab" && $("gate").hidden && account?.mode === "paper" && !stateError && !account.account_error;
+}
+function updateAutopilotToggle() {
+  const b = $("autopilotToggle");
+  b.hidden = !paperAutopilotView() || autopilotStatus?.paper_control !== true;
+  b.disabled = autopilotSaving || (autopilotStatus?.enabled === false && !!(account?.halted || account?.paused));
+  b.textContent = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
+}
 async function loadAutopilotStatus(manual = false) {
   const view = autopilotView;
   const present = () => view === autopilotView && tab === "lab" && $("gate").hidden;
@@ -853,10 +865,12 @@ async function loadAutopilotStatus(manual = false) {
   if (!present()) return;
   if (account.mode !== "paper" || stateError || account.account_error) {
     target.textContent = account.mode !== "paper" ? "Сводка доступна только на демосчёте." : "Статус недоступен";
+    autopilotStatus = null;
+    updateAutopilotToggle();
     refresh.disabled = false;
     return;
   }
-  if (autopilotRequest?.view === view) return;
+  if (autopilotSaving || autopilotRequest?.view === view) return;
   const request = {view};
   autopilotRequest = request;
   refresh.disabled = true;
@@ -867,6 +881,8 @@ async function loadAutopilotStatus(manual = false) {
     if (typeof status.enabled !== "boolean" ||
         ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error("Некорректный статус");
+    autopilotStatus = status;
+    updateAutopilotToggle();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
@@ -875,13 +891,58 @@ async function loadAutopilotStatus(manual = false) {
         ? "Счёт на паузе. Это не подтверждение работы сканера."
         : "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция."}</p>`;
   } catch {
-    if (present()) target.textContent = "Статус недоступен";
+    if (present()) {
+      autopilotStatus = null;
+      updateAutopilotToggle();
+      target.textContent = "Статус недоступен";
+    }
   } finally {
     if (autopilotRequest === request) autopilotRequest = null;
     if (present()) refresh.disabled = false;
   }
 }
 $("autopilotRefresh").onclick = () => loadAutopilotStatus(true);
+$("autopilotToggle").onclick = () => {
+  const snapshot = autopilotStatus, view = autopilotView;
+  if (!paperAutopilotView() || snapshot?.paper_control !== true || autopilotSaving) return;
+  const enabled = !snapshot.enabled;
+  modal(
+    enabled ? "Запустить демо-автотрейд?" : "Остановить демо-автотрейд?",
+    `<p>${enabled
+      ? "Робот будет проверять рынок в фоне и при подходящем сигнале открывать виртуальную позицию. Реальные средства не используются."
+      : "Новые виртуальные позиции больше не будут открываться этим режимом. Уже открытые позиции не закрываются автоматически этой кнопкой."}</p>
+      <button type="button" class="primary" id="autopilotConfirm">Подтвердить</button>
+      <button type="button" class="secondary" id="autopilotCancel">Отмена</button>`,
+  );
+  $("autopilotCancel").onclick = () => sheet.close();
+  $("autopilotConfirm").onclick = (event) => submit(event.currentTarget, async (active) => {
+    if (!active() || view !== autopilotView || !paperAutopilotView() || autopilotSaving ||
+        autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
+        (enabled && (account.halted || account.paused))) {
+      throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
+    }
+    autopilotSaving = true;
+    autopilotRequest = null;
+    autopilotView++;
+    autopilotStatus = null;
+    updateAutopilotToggle();
+    try {
+      const result = await api("autopilot", {enabled});
+      if (result?.paper_control !== true || result.enabled !== enabled)
+        throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
+      if (active()) sheet.close();
+      toast(enabled ? "Демо-режим включён. Ожидается фоновая проверка." : "Демо-режим выключен.");
+    } catch (e) {
+      // A lost reply is not evidence that the request failed. Do not replay it.
+      if (active()) sheet.close();
+      toast("Проверьте статус перед повтором: " + e.message);
+    } finally {
+      autopilotSaving = false;
+      loadAutopilotStatus(true);
+    }
+  });
+};
+
 
 let labRequest = 0;
 $("labResearch").addEventListener("toggle", () => {

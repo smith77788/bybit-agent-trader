@@ -100,12 +100,14 @@ async def check():
             await button.click()
             fail_state = True
             await page.evaluate("loadState()")
-            await page.get_by_text("Статус недоступен").wait_for()
+            # A valid signed setting still renders, but cannot authorize Start.
+            await page.get_by_text("Состояние счёта недоступно.").wait_for()
+            assert await button.is_disabled()
             assert not await page.locator("#autopilotConfirm").is_visible()
             assert not writes and not autopilot.config()["enabled"]
             fail_state = False
             await page.evaluate("loadState()")
-            await page.get_by_text("Выключен настройками").wait_for(timeout=1000)
+            await page.get_by_text("Статус настройки не подтверждает").wait_for(timeout=1000)
             await button.click()
             pause_state = True
             await page.evaluate("loadState()")

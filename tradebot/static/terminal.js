@@ -876,22 +876,32 @@ function paperAutopilotView() {
 function updateAutopilotToggle() {
   const b = $("autopilotToggle");
   b.hidden = !paperAutopilotView() || autopilotStatus?.paper_control !== true;
-  b.disabled = autopilotSaving || (autopilotStatus?.enabled === false && !!(account?.halted || account?.paused));
+  b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && !!(account?.halted || account?.paused));
   b.textContent = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
 }
+function invalidateAutopilotStatus() {
+  autopilotView++;
+  autopilotRequest = null;
+  autopilotStatus = null;
+  if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
+  updateAutopilotToggle();
+}
 async function loadAutopilotStatus(manual = false) {
-  const view = autopilotView;
+  let view = autopilotView;
   const present = () => view === autopilotView && tab === "lab" && $("gate").hidden;
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
   if (account.mode !== "paper" || stateError || account.account_error) {
     target.textContent = account.mode !== "paper" ? "Сводка доступна только на демосчёте." : "Статус недоступен";
-    autopilotStatus = null;
-    updateAutopilotToggle();
+    if (autopilotRequest || autopilotStatus) invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
   if (autopilotSaving || autopilotRequest?.view === view) return;
+  if (manual) {
+    invalidateAutopilotStatus();
+    view = autopilotView;
+  }
   const request = {view};
   autopilotRequest = request;
   refresh.disabled = true;

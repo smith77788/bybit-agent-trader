@@ -23,9 +23,16 @@ async def check():
             url = str(server.make_url("/"))
             auth = json.dumps(header()["X-Init-Data"])
             writes,errors=[],[]
+            hold_status = fail_state = False
+            pending, release = asyncio.Event(), asyncio.Event()
             page.on("pageerror",lambda e:errors.append(str(e)))
             async def route(r):
                 if r.request.url.startswith(url):
+                    if fail_state and r.request.method == "GET" and r.request.url.endswith("/api/state"):
+                        return await r.fulfill(status=503, json={"error":"test state failure"})
+                    if hold_status and r.request.method == "GET" and r.request.url.endswith("/api/autopilot"):
+                        pending.set()
+                        await release.wait()
                     if r.request.method!="GET":
                         writes.append((r.request.url,r.request.post_data_json))
                     return await r.continue_()
@@ -42,6 +49,27 @@ async def check():
             await button.click()
             await page.click("#autopilotCancel")
             assert not writes and not autopilot.config()["enabled"]
+            # A refresh must retire an already-open confirmation. In flight or after
+            # the refresh, its old snapshot must never be used to toggle the account.
+            await button.click()
+            hold_status = True
+            await page.evaluate("void loadAutopilotStatus(true)")
+            await asyncio.wait_for(pending.wait(), 4)
+            assert await button.is_disabled()
+            assert not await page.locator("#autopilotConfirm").is_visible()
+            release.set()
+            hold_status = False
+            await page.get_by_text("Выключен настройками").wait_for()
+            assert not writes and not autopilot.config()["enabled"]
+            await button.click()
+            fail_state = True
+            await page.evaluate("loadState()")
+            await page.get_by_text("Статус недоступен").wait_for()
+            assert not await page.locator("#autopilotConfirm").is_visible()
+            assert not writes and not autopilot.config()["enabled"]
+            fail_state = False
+            await page.evaluate("loadState()")
+            await page.click("#autopilotRefresh")
             await button.click()
             await page.click("#autopilotConfirm")
             await page.get_by_text("Разрешён настройками").wait_for()

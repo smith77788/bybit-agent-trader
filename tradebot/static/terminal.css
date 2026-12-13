@@ -756,6 +756,36 @@ textarea {
   display: grid;
   gap: 12px;
 }
+#privacy {
+  padding: 0 12px;
+  min-height: 44px;
+}
+#privacy[aria-pressed="true"] {
+  color: var(--blue);
+}
+.assets-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.assets-metrics > div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  padding: 9px;
+  border-radius: 9px;
+  background: #0e15184d;
+}
+.assets-metrics :is(small, b) {
+  overflow-wrap: anywhere;
+}
+.assets-metrics small {
+  font-size: 11px;
+  color: var(--quiet);
+}
+.assets-metrics b {
+  font-size: 14px;
+}
 #balance > svg {
   width: 100%;
   height: 72px;

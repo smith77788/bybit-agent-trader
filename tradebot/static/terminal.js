@@ -947,6 +947,17 @@ function autopilotReadinessText() {
   if (!autopilotAccountReady()) return "Состояние счёта недоступно. Запуск заблокирован до его обновления.";
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
   if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
+  const status = autopilotStatus;
+  if (status?.paper_control === true && status.enabled === true) {
+    if (status.max_orders_per_day === 0)
+      return "Лимит демо-заявок установлен в 0. Новые позиции не открываются.";
+    if (status.max_positions === 0)
+      return "Лимит демо-позиций установлен в 0. Новые позиции не открываются.";
+    if (status.scan_top === 0)
+      return "Число пар за проход установлено в 0. Новые позиции не открываются.";
+    if (status.orders_today >= status.max_orders_per_day)
+      return "Дневной лимит исчерпан: за текущие сутки UTC новые демо-позиции не открываются.";
+  }
   return "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция.";
 }
 function updateAutopilotAvailability() {
@@ -1141,7 +1152,7 @@ $("autopilotToggle").onclick = () => {
         if (result?.paper_control !== true || result.enabled !== enabled)
           throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
         if (active()) sheet.close();
-        toast(enabled ? "Демо-режим включён. Ожидается фоновая проверка." : "Демо-режим выключен.");
+        toast(enabled ? "Настройка демо-автотрейда включена. Фоновый запуск не подтверждён." : "Демо-режим выключен.");
       } catch (e) {
         // A lost reply is not evidence that the request failed. Do not replay it.
         if (active()) sheet.close();

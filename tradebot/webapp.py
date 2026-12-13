@@ -15,6 +15,7 @@ from aiohttp import web
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 MAX_AGE = 24 * 3600
+UID = web.RequestKey("uid", int)
 
 
 def verify_init_data(init_data: str, bot_token: str, max_age: int = MAX_AGE) -> dict | None:
@@ -46,7 +47,7 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
         user = verify_init_data(request.headers.get("X-Init-Data", ""), S.telegram_token)
         if not user or int(user.get("id", 0)) not in S.allowed_user_ids:
             return web.json_response({"error": "нет доступа"}, status=403)
-        request["uid"] = int(user["id"])
+        request[UID] = int(user["id"])
         try:
             return await handler(request)
         except Exception as e:
@@ -76,7 +77,7 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
                                    "target": mis.target, "realized": mis.realized, "plan": mis.plan,
                                    "equity": AGENT.m.equity(mis, pos) if mis.status == "active" else mis.budget + mis.realized,
                                    "deadline": mis.deadline, "llm_cost": mis.llm_cost, "log": mis.log[-60:]}
-        acc["chat"] = ENG.j.get(f"chat:{request['uid']}", [])[-40:]
+        acc["chat"] = ENG.j.get(f"chat:{request[UID]}", [])[-40:]
         return web.json_response(acc)
 
     async def chat(request):
@@ -84,7 +85,9 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
         text = str(body.get("text", "")).strip()[:4000]
         if not text:
             return web.json_response({"error": "пустое сообщение"}, status=400)
-        key = f"chat:{request['uid']}"
+        if AGENT.lock.locked():   # защита от двойной отправки: агент уже работает над задачей
+            return web.json_response({"error": "агенты ещё работают над прошлой задачей"}, status=409)
+        key = f"chat:{request[UID]}"
         hist = ENG.j.get(key, [])
         reply, actions = await asyncio.to_thread(AGENT.chat, text, hist)
         hist += [{"role": "user", "text": text, "ts": time.time()},
@@ -115,9 +118,60 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
         return web.json_response({"ok": True})
 
     async def clear_chat(request):
-        ENG.j.set(f"chat:{request['uid']}", [])
+        ENG.j.set(f"chat:{request[UID]}", [])
         return web.json_response({"ok": True})
 
+    async def chart(request):
+        sym = request.query.get("symbol", S.symbols[0]).upper()
+        iv = request.query.get("interval", "15")
+        if iv not in {"1", "5", "15", "60", "240", "D"} or not sym.isalnum():
+            return web.json_response({"error": "неверные параметры"}, status=400)
+        c = await asyncio.to_thread(ENG.ex.candles, sym, iv, 300)
+        markers = []
+        for ts, kind, s_, data in ENG.j.recent(("order", "closed"), 300):
+            if s_ != sym:
+                continue
+            d = json.loads(data)
+            if kind == "order":
+                side = d.get("side") or (d.get("plan") or {}).get("side")
+                markers.append({"time": int(ts), "kind": "entry", "side": side,
+                                "text": f"{'LONG' if side == 'Buy' else 'SHORT'}"})
+            else:
+                pnl = float(d.get("closedPnl") or 0)
+                markers.append({"time": int(int(d.get("updatedTime") or ts * 1000) / 1000), "kind": "exit",
+                                "pnl": pnl, "text": f"{pnl:+.2f}"})
+        pos = [p for p in await asyncio.to_thread(ENG.ex.positions) if p.symbol == sym]
+        return web.json_response({
+            "symbol": sym, "interval": iv,
+            "candles": [{"time": x.ts // 1000, "open": x.open, "high": x.high, "low": x.low, "close": x.close} for x in c],
+            "markers": sorted(markers, key=lambda m: m["time"]),
+            "position": ({"side": pos[0].side, "entry": pos[0].entry, "stop": pos[0].stop, "tp": pos[0].take_profit}
+                         if pos else None)})
+
+    async def symbols(request):
+        pos = await asyncio.to_thread(ENG.ex.positions)
+        return web.json_response({"symbols": list(dict.fromkeys([p.symbol for p in pos] + S.symbols))})
+
+    async def keys(request):
+        body = await request.json()
+        k, sec = str(body.get("key", "")).strip(), str(body.get("secret", "")).strip()
+        if not (k and sec) or len(k) > 128 or len(sec) > 256:
+            return web.json_response({"error": "укажите ключ и секрет"}, status=400)
+        errs = await asyncio.to_thread(ENG.set_keys, k, sec)
+        if errs:
+            return web.json_response({"error": "; ".join(errs)}, status=400)
+        await notify("🔑 Ключи Bybit обновлены через Mini App.")
+        return web.json_response({"ok": True})
+
+    async def settings_info(request):
+        return web.json_response({"mode": S.mode, "vault": ENG.vault.enabled,
+                                  "keys_set": bool(S.bybit_key and S.bybit_secret),
+                                  "key_hint": (S.bybit_key[:4] + "…" + S.bybit_key[-3:]) if S.bybit_key else ""})
+
+    app.router.add_get("/api/chart", chart)
+    app.router.add_get("/api/symbols", symbols)
+    app.router.add_post("/api/keys", keys)
+    app.router.add_get("/api/settings", settings_info)
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/api/state", state)

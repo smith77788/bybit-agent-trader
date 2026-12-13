@@ -1139,8 +1139,8 @@ $("autopilotToggle").onclick = () => {
 };
 
 
-const LAB_REPORT_TIMEOUT_MS = 12000;
-let labRequest = 0, labRunningPair = null, labRead = null;
+const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
+let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = false;
 function abortLabRead() {
   labRead?.abort();
   labRead = null;
@@ -1174,6 +1174,15 @@ $("labResearch").addEventListener("toggle", () => {
   if ($("labResearch").open) refreshLabReport();
   else retireLabReport();
 });
+function labReadRetry(target, message, label, current) {
+  target.innerHTML = empty(message);
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "secondary";
+  retry.textContent = label;
+  retry.onclick = () => { if (current()) refreshLabReport(); };
+  target.append(retry);
+}
 async function lastExperiment() {
   const pair = symbol, id = ++labRequest;
   const current = () => id === labRequest && labReportVisible(pair);
@@ -1185,16 +1194,19 @@ async function lastExperiment() {
   target.innerHTML = empty("Читаем сохранённый отчёт…");
   try {
     const reading = await api("lab", undefined, {current, signal: controller.signal});
-    if (current()) showLabReport(reading, pair);
+    if (!current()) return;
+    showLabReport(reading, pair);
+    if (labNeedsRead) {
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = "Сохранённый отчёт не подтверждает завершение предыдущего запуска.";
+      target.prepend(note);
+      labNeedsRead = false;
+      $("experiment").disabled = false;
+    }
   } catch {
     if (!current()) return;
-    target.innerHTML = empty("Не удалось прочитать сохранённый отчёт.");
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.className = "secondary";
-    retry.textContent = "Повторить чтение";
-    retry.onclick = () => { if (current()) refreshLabReport(); };
-    target.append(retry);
+    labReadRetry(target, "Не удалось прочитать сохранённый отчёт.", "Повторить чтение", current);
   } finally {
     clearTimeout(deadline);
     if (labRead === controller) labRead = null;
@@ -1202,7 +1214,7 @@ async function lastExperiment() {
 }
 $("experiment").onclick = async () => {
   const b = $("experiment"), pair = symbol;
-  if (labRunningPair !== null || !labReportVisible(pair)) return;
+  if (labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
   labRunningPair = pair;
   b.disabled = true;
   const id = ++labRequest;
@@ -1210,14 +1222,21 @@ $("experiment").onclick = async () => {
   const current = () => id === labRequest && labReportVisible(pair);
   b.textContent = "Проверяю " + pair + "…";
   $("result").innerHTML = empty("Загружаю историю и сравниваю варианты…");
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), LAB_RUN_TIMEOUT_MS);
   try {
-    const reading = await api("lab", {symbol: pair}, {current});
+    const reading = await api("lab", {symbol: pair}, {current, signal: controller.signal});
     if (current()) showLabReport(reading, pair);
   } catch (e) {
-    if (current()) $("result").textContent = e.message;
+    if (controller.signal.aborted) {
+      labNeedsRead = true;
+      if (current()) labReadRetry($("result"), "Результат запуска неизвестен. Расчёт мог продолжиться.",
+        "Прочитать сохранённый отчёт", current);
+    } else if (current()) $("result").textContent = e.message;
   } finally {
+    clearTimeout(deadline);
     labRunningPair = null;
-    b.disabled = false;
+    b.disabled = labNeedsRead;
     b.textContent = "Запустить проверку";
     // The admitted calculation was not repeated or canceled. A different
     // visit may read the current saved report, never render this old reply.

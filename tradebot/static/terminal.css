@@ -817,6 +817,38 @@ body:has(dialog[open]) {
   border-radius: 12px;
   box-shadow: 0 4px 22px #0004;
 }
+#mobileViews {
+  display: none;
+}
+.book-status {
+  margin: 0 0 9px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+@media (width < 950px) {
+  body:not(.wide) #mobileViews {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    margin: 5px var(--pad) 8px;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+  #mobileViews button {
+    min-height: 44px;
+    color: var(--quiet);
+    border-radius: 8px;
+  }
+  #mobileViews [aria-pressed="true"] {
+    background: #253436;
+    color: #edf4f3;
+  }
+  body:not(.wide) .mobile-book :is(.timeframe, #chartArea, #wide, #tools) {
+    display: none;
+  }
+}
 body.wide :is(.top, nav, .side, #warning) {
   display: none;
 }

@@ -51,8 +51,9 @@ class Quotes:
 
     def orderbook(self, symbol, depth):
         px = self.last_price(symbol)
-        return {side: [[round(px + sign * i / 10, 2), i * 2] for i in range(1, depth)]
-                for side, sign in (("b", -1), ("a", 1))}
+        return {"ts": int(time.time() * 1000),
+                **{side: [[round(px + sign * i / 10, 2), i * 2] for i in range(1, depth)]
+                   for side, sign in (("b", -1), ("a", 1))}}
 
 
 def terminal_app(tmp):

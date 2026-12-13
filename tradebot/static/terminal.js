@@ -874,11 +874,15 @@ function report({ report: r, symbol: s, ts }) {
 }
 const AUTOPILOT_READ_TIMEOUT_MS = 12000;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
+let autopilotPageSuspended = false;
 function autopilotAccountReady() {
   return account?.mode === "paper" && !stateError && !account.account_error;
 }
+function foregroundAutopilotView() {
+  return !autopilotPageSuspended && !document.hidden && tab === "lab" && $("gate").hidden;
+}
 function paperAutopilotView() {
-  return tab === "lab" && $("gate").hidden && autopilotAccountReady();
+  return foregroundAutopilotView() && autopilotAccountReady();
 }
 const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
 function autopilotAccountStale() {
@@ -945,9 +949,19 @@ function invalidateAutopilotStatus() {
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
 }
+function suspendAutopilotPage() {
+  if (autopilotPageSuspended) return;
+  autopilotPageSuspended = true;
+  if (tab !== "lab") return;
+  // Only retire this visit's read and unsubmitted confirmation.
+  // An already-admitted write keeps its existing completion and reconciliation.
+  invalidateAutopilotStatus();
+  $("autopilotData").replaceChildren();
+  $("autopilotRefresh").disabled = false;
+}
 async function loadAutopilotStatus(manual = false) {
   let view = autopilotView;
-  const present = () => view === autopilotView && tab === "lab" && $("gate").hidden;
+  const present = () => view === autopilotView && foregroundAutopilotView();
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
   if (account.mode !== "paper" || stateError || account.account_error) {
@@ -1018,33 +1032,37 @@ $("autopilotToggle").onclick = () => {
       <button type="button" class="secondary" id="autopilotCancel">Отмена</button>`,
   );
   $("autopilotCancel").onclick = () => sheet.close();
-  $("autopilotConfirm").onclick = (event) => submit(event.currentTarget, async (active) => {
-    if (!active() || view !== autopilotView || !paperAutopilotView() || autopilotSaving ||
-        autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
-        (enabled && autopilotStartBlocked())) {
-      throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
-    }
-    autopilotSaving = true;
-    abortAutopilotRead();
-    autopilotView++;
-    autopilotStatus = null;
-    renderAutopilotDetails(null);
-    updateAutopilotToggle();
-    try {
-      const result = await api("autopilot", {enabled});
-      if (result?.paper_control !== true || result.enabled !== enabled)
-        throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
-      if (active()) sheet.close();
-      toast(enabled ? "Демо-режим включён. Ожидается фоновая проверка." : "Демо-режим выключен.");
-    } catch (e) {
-      // A lost reply is not evidence that the request failed. Do not replay it.
-      if (active()) sheet.close();
-      toast("Проверьте статус перед повтором: " + e.message);
-    } finally {
-      autopilotSaving = false;
-      loadAutopilotStatus(true);
-    }
-  });
+  $("autopilotConfirm").onclick = (event) => {
+    const button = event.currentTarget;
+    if (!sheet.open || !sheet.contains(button) || view !== autopilotView) return;
+    return submit(button, async (active) => {
+      if (!active() || view !== autopilotView || !paperAutopilotView() || autopilotSaving ||
+          autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
+          (enabled && autopilotStartBlocked())) {
+        throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
+      }
+      autopilotSaving = true;
+      abortAutopilotRead();
+      autopilotView++;
+      autopilotStatus = null;
+      renderAutopilotDetails(null);
+      updateAutopilotToggle();
+      try {
+        const result = await api("autopilot", {enabled});
+        if (result?.paper_control !== true || result.enabled !== enabled)
+          throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
+        if (active()) sheet.close();
+        toast(enabled ? "Демо-режим включён. Ожидается фоновая проверка." : "Демо-режим выключен.");
+      } catch (e) {
+        // A lost reply is not evidence that the request failed. Do not replay it.
+        if (active()) sheet.close();
+        toast("Проверьте статус перед повтором: " + e.message);
+      } finally {
+        autopilotSaving = false;
+        loadAutopilotStatus(true);
+      }
+    });
+  };
 };
 
 
@@ -1382,13 +1400,24 @@ async function start() {
     tick++;
   }
   setInterval(refresh, 2000);
-  window.addEventListener("pagehide", stopBookStream);
+  window.addEventListener("pagehide", () => {
+    stopBookStream();
+    suspendAutopilotPage();
+  });
+  const resume = () => {
+    if (document.hidden) return;
+    autopilotPageSuspended = false;
+    tick = 0;
+    refresh();
+  };
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && autopilotPageSuspended) resume();
+  });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) stopBookStream();
-    if (!document.hidden) {
-      tick = 0;
-      refresh();
-    }
+    if (document.hidden) {
+      stopBookStream();
+      suspendAutopilotPage();
+    } else resume();
   });
 }
 start();

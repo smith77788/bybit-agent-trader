@@ -4,6 +4,7 @@ import json
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlparse
 
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
@@ -29,7 +30,7 @@ async def main():
                           "min_turnover_musd": 50, "max_spread_bps": 8,
                           "positions": ["SOLUSDT", "ETHUSDT"]}
                 response_status = 200
-                errors, writes = [], []
+                errors, writes, chart_reads = [], [], []
                 page.on("pageerror", lambda error: errors.append(str(error)))
 
                 async def route(r):
@@ -42,6 +43,8 @@ async def main():
                     if r.request.method != "GET":
                         writes.append(r.request.method)
                         return await r.abort()
+                    if urlparse(r.request.url).path == "/api/chart":
+                        chart_reads.extend(parse_qs(urlparse(r.request.url).query).get("symbol", []))
                     if r.request.url.endswith("/api/autopilot"):
                         assert (await r.request.all_headers())["x-init-data"] == token
                         return await r.fulfill(status=response_status, json=status)
@@ -52,33 +55,54 @@ async def main():
                 await page.click("body > nav [data-go=lab]")
                 rules = page.locator("#autopilotData")
                 pairs = rules.get_by_text("Пары демо-автотрейда", exact=True)
-                await expect(rules.get_by_text("SOLUSDT, ETHUSDT", exact=True)).to_be_visible()
+                sol = rules.get_by_role("button", name="Открыть график SOLUSDT")
+                eth = rules.get_by_role("button", name="Открыть график ETHUSDT")
+                await expect(sol).to_be_visible()
+                await expect(eth).to_be_visible()
+                await sol.focus()
+                await page.evaluate("void loadAutopilotStatus()")
+                await page.wait_for_function("autopilotRequest === null")
+                assert await sol.evaluate("button => button === document.activeElement")
+                await sol.evaluate("button => window.retiredDemoPair = button")
+                chart_reads.clear()
+                await sol.click()
+                await page.wait_for_function("tab === 'trade' && symbol === 'SOLUSDT'")
+                await expect(page.locator("#trade")).to_be_visible()
+                for _ in range(70):
+                    if "SOLUSDT" in chart_reads:
+                        break
+                    await asyncio.sleep(.03)
+                assert "SOLUSDT" in chart_reads, chart_reads
+                await page.click("body > nav [data-go=lab]")
+                await expect(eth).to_be_visible()
+                await page.evaluate("window.retiredDemoPair.click()")
+                assert await page.evaluate("tab === 'lab'")
                 await expect(pairs).to_be_visible()
                 await expect(page.get_by_text("Выключен настройками", exact=True)).to_be_visible()
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 status["positions"] = []
                 await page.click("#autopilotRefresh")
                 await expect(rules.get_by_text("Пары не получены", exact=True)).to_be_visible()
-                assert not await rules.get_by_text("SOLUSDT, ETHUSDT", exact=True).count()
+                assert not await sol.count() and not await eth.count()
                 status["positions"] = ["SOLUSDT", "Некорректное значение"]
                 await page.click("#autopilotRefresh")
                 await expect(rules.get_by_text("Пары не получены", exact=True)).to_be_visible()
                 assert not await rules.get_by_text("Некорректное значение", exact=True).count()
                 status["positions"] = ["BTCUSDT"]
                 await page.click("#autopilotRefresh")
-                await expect(rules.get_by_text("BTCUSDT", exact=True)).to_be_visible()
+                await expect(rules.get_by_role("button", name="Открыть график BTCUSDT")).to_be_visible()
                 status["paper_control"] = False
                 await page.click("#autopilotRefresh")
                 await expect(rules.get_by_text("Выключен настройками", exact=True)).to_be_visible()
                 assert not await pairs.count()
-                assert not await rules.get_by_text("BTCUSDT", exact=True).count()
+                assert not await rules.get_by_role("button", name="Открыть график BTCUSDT").count()
                 response_status = 503
                 await page.click("#autopilotRefresh")
                 await expect(page.get_by_text("Статус недоступен", exact=True)).to_be_visible()
                 assert not writes and not errors and not engine.ex.positions()
                 await page.close()
             await browser.close()
-    print("OK — demo-position readout at 320/390/430/1280; empty is not zero, no writes")
+    print("OK — demo-position charts at 320/390/430/1280; stale controls inert, no writes")
 
 
 if __name__ == "__main__":

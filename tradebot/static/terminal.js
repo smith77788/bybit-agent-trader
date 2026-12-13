@@ -1038,13 +1038,26 @@ async function loadAutopilotStatus(manual = false) {
     // The server also returns [] if the read failed. Do not label it "zero positions".
     const pairs = Array.isArray(positions) && positions.length && positions.length <= 50 &&
       positions.every(symbol => typeof symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(symbol))
-      ? [...new Set(positions)].join(", ")
-      : "Пары не получены";
+      ? [...new Set(positions)] : [];
+    const focusedPair = target.querySelector("[data-autopilot-pair]:focus")?.dataset.autopilotPair;
+    const pairLinks = pairs.length
+      ? '<p class="muted">Пары демо-автотрейда</p><div class="autopilot-pairs">' +
+        pairs.map(pair => `<button type="button" class="secondary" data-autopilot-pair="${esc(pair)}"
+          aria-label="Открыть график ${esc(pair)}">${esc(pair)} ↗</button>`).join("") + "</div>"
+      : line("Пары демо-автотрейда", "Пары не получены");
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
-      ${status.paper_control === true ? line("Пары демо-автотрейда", pairs) : ""}
+      ${status.paper_control === true ? pairLinks : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
+    for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
+      const pair = button.dataset.autopilotPair;
+      button.onclick = () => {
+        if (!button.isConnected || autopilotStatus !== status || !paperAutopilotView()) return;
+        choose(pair, "trade");
+      };
+      if (pair === focusedPair) button.focus({preventScroll:true});
+    }
   } catch {
     if (present()) {
       invalidateAutopilotStatus();

@@ -53,7 +53,7 @@ async def main():
                                 return await r.fulfill(status=403, json={"error": "old response"})
                             except Error:
                                 return  # Aborted reads need not accept a late fixture response.
-                        return await r.fulfill(json={"report": None})
+                        return await r.fulfill(json={})
                     return await r.continue_()
 
                 try:

@@ -29,6 +29,7 @@ async def main():
                 page.set_default_timeout(3500)
                 release = asyncio.Event()
                 saved, methods, errors = {}, [], []
+                reply_kind = {320: "timeout", 390: "disconnect", 430: "gateway", 1280: "malformed"}[width]
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 await page.add_init_script("""
                     Object.defineProperty(AbortSignal, "timeout", {value: undefined});
@@ -49,10 +50,16 @@ async def main():
                         methods.append(request.method)
                         if request.method == "GET":
                             if len(methods) == 3:
-                                return await r.fulfill(status=503, json={"error": "Unavailable"})
+                                return await r.fulfill(json={"ok": True})
                             return await r.fulfill(json=saved)
                         assert request.method == "POST" and request.post_data_json == {"symbol": "BTCUSDT"}
                         saved.update(reading("BTCUSDT"))
+                        if reply_kind == "disconnect":
+                            return await r.abort("connectionreset")
+                        if reply_kind == "gateway":
+                            return await r.fulfill(status=502, body="Bad Gateway")
+                        if reply_kind == "malformed":
+                            return await r.fulfill(json={"ok": True})
                         await release.wait()
                         try:
                             return await r.fulfill(json=saved)
@@ -88,7 +95,7 @@ async def main():
                     await page.close()
             assert not engine.ex.positions()
             await browser.close()
-    print("OK — older WebView recovers a missing research reply at 320/390/430/1280; zero replays or trades")
+    print("OK — timeout, disconnect, gateway and malformed research replies recover at 320/390/430/1280; zero replays or trades")
 
 
 if __name__ == "__main__":

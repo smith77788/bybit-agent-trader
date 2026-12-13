@@ -1153,6 +1153,18 @@ function retireLabReport() {
 function labReportVisible(pair) {
   return tab === "lab" && symbol === pair && $("labResearch").open && $("gate").hidden;
 }
+function validLabReport(reading) {
+  const r = reading?.report;
+  return !!r && typeof reading.symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(reading.symbol) &&
+    Number.isFinite(reading.ts) && typeof r.interval === "string" && typeof r.summary === "string" &&
+    Array.isArray(r.trials) && Number.isFinite(r.baseline?.ret_pct) &&
+    Number.isFinite(r.assumptions?.fee_bps) && Number.isFinite(r.assumptions?.slip_bps);
+}
+function emptyLabReport(reading) {
+  // The API returns an empty object when no report was saved.
+  return !!reading && typeof reading === "object" && !Array.isArray(reading) &&
+    Object.keys(reading).length === 0;
+}
 function showLabReport(reading, pair) {
   if (reading.report && reading.symbol !== pair) {
     $("result").innerHTML = empty("Последняя сохранённая проверка относится к другой паре.");
@@ -1195,6 +1207,7 @@ async function lastExperiment() {
   try {
     const reading = await api("lab", undefined, {current, signal: controller.signal});
     if (!current()) return;
+    if (!emptyLabReport(reading) && !validLabReport(reading)) throw Error("Некорректный отчёт");
     showLabReport(reading, pair);
     if (labNeedsRead) {
       const note = document.createElement("p");
@@ -1226,13 +1239,16 @@ $("experiment").onclick = async () => {
   const deadline = setTimeout(() => controller.abort(), LAB_RUN_TIMEOUT_MS);
   try {
     const reading = await api("lab", {symbol: pair}, {current, signal: controller.signal});
+    if (!validLabReport(reading) || reading.symbol !== pair) throw Error("Некорректный отчёт");
     if (current()) showLabReport(reading, pair);
-  } catch (e) {
-    if (controller.signal.aborted) {
+  } catch {
+    // A transport, gateway or invalid reply does not prove the calculation failed.
+    // Keep the next user action read-only until a meaningful response is received.
+    if (!terminalLocked) {
       labNeedsRead = true;
       if (current()) labReadRetry($("result"), "Результат запуска неизвестен. Расчёт мог продолжиться.",
         "Прочитать сохранённый отчёт", current);
-    } else if (current()) $("result").textContent = e.message;
+    }
   } finally {
     clearTimeout(deadline);
     labRunningPair = null;

@@ -36,12 +36,16 @@ async def main():
                     r["check"] = {"ret_pct": 0, "trades": 0, "winrate": 0, "max_dd_pct": 0, "avg_r": 0}
                 else:
                     r["trials"] = [{"regimes": ["calm"], "first": {"ret_pct": 0}}]
+                unknown_interval = reading("BTCUSDT")
+                unknown_interval["report"]["interval"] = "7"
+                responses = [unknown_interval, invalid] if width == 320 else [invalid]
                 repaired = reading("BTCUSDT")
                 repaired["report"]["baseline"] = {"ret_pct": 0, "trades": 0}
                 if width in (430, 1280):
                     stats = {"ret_pct": 0, "trades": 0, "winrate": 0, "max_dd_pct": 0, "avg_r": 0}
                     repaired["report"].update(selected=["calm"], check=stats, stress=stats,
                         trials=[{"regimes": ["calm"], "first": stats, "second": stats}])
+                responses.extend([repaired, generated])
                 reads, writes, errors = [], [], []
                 page.on("pageerror", lambda err: errors.append(str(err)))
 
@@ -61,7 +65,7 @@ async def main():
                     if req.url.endswith("/api/lab"):
                         assert (await req.all_headers())["x-init-data"] == proof
                         reads.append(req.url)
-                        return await route.fulfill(json=(invalid, repaired, generated)[len(reads) - 1])
+                        return await route.fulfill(json=responses[len(reads) - 1])
                     return await route.continue_()
 
                 try:
@@ -72,6 +76,11 @@ async def main():
                     report = page.locator("#result")
                     await expect(report).to_contain_text("Не удалось прочитать сохранённый отчёт.")
                     assert await report.get_by_role("heading").count() == 0
+                    if width == 320:
+                        await report.get_by_role("button", name="Повторить чтение").click()
+                        await expect(report).to_contain_text("Не удалось прочитать сохранённый отчёт.")
+                        assert len(reads) == 2
+                        assert await report.get_by_role("heading").count() == 0
                     await report.get_by_role("button", name="Повторить чтение").click()
                     await expect(report.get_by_role("heading")).to_contain_text("BTCUSDT")
                     await expect(report).to_contain_text("0 сд.")
@@ -85,7 +94,7 @@ async def main():
                         await summary.click()
                         await expect(report.get_by_role("heading")).to_contain_text("BTCUSDT")
                         await expect(report).to_contain_text("800 свечей")
-                    assert len(reads) == (3 if width == 1280 else 2)
+                    assert len(reads) == (3 if width in (320, 1280) else 2)
                     assert not writes and not errors and not engine.ex.positions()
                 finally:
                     await page.close()

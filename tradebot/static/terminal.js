@@ -899,7 +899,7 @@ function report({ report: r, symbol: s, ts }) {
   }
   const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
   $("result").innerHTML = `<div class="panel">
-    <div class="row"><h3>${esc(s)} · ${period(r.interval)}</h3><small>${date(ts)}</small></div>
+    <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${date(ts)}</small></div>
     <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
     <div>${row("Базовая стратегия", r.baseline)}
     ${r.check ? row("Выбранный вариант", r.check) + row("Расходы ×2", r.stress) : ""}</div>
@@ -1189,6 +1189,8 @@ function retireLabReport() {
 function labReportVisible(pair) {
   return foregroundAutopilotView() && symbol === pair && $("labResearch").open;
 }
+// Intervals emitted by the history experiment (engine.INTERVAL_MIN).
+const LAB_INTERVALS = new Set(["1", "3", "5", "15", "30", "60", "120", "240", "360", "720", "D"]);
 function validLabReport(reading) {
   const r = reading?.report;
   const nonnegative = (n) => Number.isFinite(n) && n >= 0;
@@ -1199,7 +1201,7 @@ function validLabReport(reading) {
     list.every((name) => Object.prototype.hasOwnProperty.call(regimeNames, name));
   if (!r || typeof reading.symbol !== "string" || !/^[A-Z0-9._-]{1,24}$/.test(reading.symbol) ||
       !nonnegative(reading.ts) || !validDate(reading.ts * 1000) ||
-      typeof r.interval !== "string" || !r.interval || typeof r.summary !== "string" ||
+      !LAB_INTERVALS.has(r.interval) || typeof r.summary !== "string" ||
       !validDate(r.holdout_ts) || !validDate(r.last_ts) || r.holdout_ts > r.last_ts ||
       !count(r.min_trades) || !nonnegative(r.max_dd) || !count(r.bars) ||
       !summary(r.baseline) || !nonnegative(r.assumptions?.fee_bps) || !nonnegative(r.assumptions?.slip_bps) ||

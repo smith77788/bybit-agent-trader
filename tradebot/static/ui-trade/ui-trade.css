@@ -1,0 +1,202 @@
+/* Экраны «График», «Торговать», «Активы». Все правила под .uit, чтобы не задевать терминал и «Главную». */
+.uit {
+  --u-bg: #0c1114;
+  --u-card: #151c20;
+  --u-card2: #1b2428;
+  --u-line: #263238;
+  --u-text: #e9eef0;
+  --u-muted: #8b9aa0;
+  --u-quiet: #5e6d73;
+  --u-up: #22c38e;
+  --u-down: #f0566a;
+  --u-up-bg: rgba(34, 195, 142, 0.14);
+  --u-down-bg: rgba(240, 86, 106, 0.14);
+  --u-accent: #5fd4c2;
+  --u-gold: #e9ba78;
+  color-scheme: dark;
+  background: var(--u-bg);
+  color: var(--u-text);
+  font: 14px/1.35 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  min-height: 100%;
+  padding: 10px 14px 96px;
+  box-sizing: border-box;
+}
+.uit *, .uit *::before, .uit *::after { box-sizing: border-box; }
+.uit [hidden] { display: none !important; }
+.uit.uit-chart { padding-bottom: 150px; }
+.uit button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+.uit button:disabled { opacity: 0.45; cursor: default; }
+.uit input { font: inherit; color: var(--u-text); }
+.uit .up { color: var(--u-up); }
+.uit .down { color: var(--u-down); }
+.uit .muted { color: var(--u-muted); }
+.uit .quiet { color: var(--u-quiet); font-size: 12px; }
+.uit .row { display: flex; align-items: center; gap: 8px; }
+.uit .grow { flex: 1; min-width: 0; }
+.uit .r { text-align: right; }
+.uit h3 { font-size: 15px; font-weight: 650; margin: 0; }
+.uit .card { background: var(--u-card); border-radius: 14px; padding: 12px; }
+.uit .sep { height: 1px; background: var(--u-line); margin: 10px 0; }
+.uit .note { background: var(--u-card); border-radius: 12px; padding: 10px 12px; color: var(--u-muted); font-size: 13px; }
+.uit .note.warn { color: var(--u-gold); }
+.uit .note.err { color: var(--u-down); }
+.uit .empty { color: var(--u-quiet); text-align: center; padding: 26px 8px; font-size: 13px; }
+
+/* Иконка монеты: картинка или кружок с буквами */
+.uit .coin { width: 28px; height: 28px; border-radius: 50%; flex: none; display: inline-grid; place-items: center;
+  font-size: 10px; font-weight: 700; color: #0c1114; overflow: hidden; }
+.uit .coin img, .uit .coin svg { width: 100%; height: 100%; display: block; }
+.uit .coin.sm { width: 20px; height: 20px; font-size: 8px; }
+
+/* Шапка пары */
+.uit .pairbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.uit .pairbtn { display: flex; align-items: center; gap: 8px; font-size: 19px; font-weight: 700; letter-spacing: 0.2px; }
+.uit .pairbtn .caret { width: 0; height: 0; border: 5px solid transparent; border-top-color: var(--u-text); margin-top: 5px; }
+.uit .tag { font-size: 11px; color: var(--u-muted); background: var(--u-card2); border-radius: 6px; padding: 2px 6px; }
+.uit .tag.demo { color: var(--u-accent); }
+.uit .tag.live { color: var(--u-down); }
+.uit .iconbtn { width: 34px; height: 34px; border-radius: 10px; background: var(--u-card); display: grid; place-items: center; }
+.uit .iconbtn svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+
+/* Блок цены на графике */
+.uit .quote { display: grid; grid-template-columns: 1fr auto; gap: 4px 14px; margin: 4px 0 10px; }
+.uit .quote .last { font-size: 28px; font-weight: 700; line-height: 1.1; }
+.uit .quote .sub { font-size: 12px; color: var(--u-muted); }
+.uit .quote dl { margin: 0; display: grid; grid-template-columns: auto auto; gap: 2px 10px; font-size: 11px; align-self: start; }
+.uit .quote dt { color: var(--u-quiet); }
+.uit .quote dd { margin: 0; text-align: right; }
+
+/* Сегменты: таймфреймы, вкладки */
+.uit .seg { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.uit .seg::-webkit-scrollbar { display: none; }
+.uit .seg button { padding: 6px 10px; border-radius: 8px; color: var(--u-muted); font-size: 13px; white-space: nowrap; }
+.uit .seg button[aria-pressed="true"] { color: var(--u-text); background: var(--u-card2); font-weight: 600; }
+.uit .tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--u-line); margin: 14px 0 8px; overflow-x: auto; scrollbar-width: none; }
+.uit .tabs button { padding: 8px 0 9px; color: var(--u-muted); font-size: 14px; white-space: nowrap; position: relative; }
+.uit .tabs button[aria-selected="true"] { color: var(--u-text); font-weight: 650; }
+.uit .tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--u-accent); }
+.uit .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.uit .chip { font-size: 12px; padding: 4px 9px; border-radius: 999px; background: var(--u-card); color: var(--u-muted); }
+.uit .chip[aria-pressed="true"] { color: var(--u-text); background: var(--u-card2); box-shadow: inset 0 0 0 1px var(--u-line); }
+
+/* График */
+.uit .chartbox { position: relative; height: min(52vh, 440px); min-height: 280px; margin: 6px -14px 0; }
+.uit .chartbox .plot { position: absolute; inset: 0; }
+.uit .legend { position: absolute; left: 14px; top: 4px; z-index: 3; font-size: 10.5px; pointer-events: none; display: flex; flex-wrap: wrap; gap: 2px 8px; max-width: 80%; }
+.uit .chartbox .center { position: absolute; inset: 0; display: grid; place-items: center; color: var(--u-muted); font-size: 13px; z-index: 4; text-align: center; padding: 20px; }
+.uit .signal { margin-top: 12px; }
+.uit .signal .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.uit .facts small { display: block; color: var(--u-quiet); font-size: 11px; }
+.uit .facts b { font-weight: 600; font-size: 13px; }
+.uit .legendrow { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--u-muted); margin-top: 8px; }
+.uit .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: 0; }
+
+/* Нижние кнопки Лонг/Шорт */
+.uit .actionbar { position: fixed; left: 0; right: 0; bottom: calc(60px + env(safe-area-inset-bottom, 0px)); z-index: 20;
+  display: flex; gap: 10px; padding: 8px 14px; background: linear-gradient(transparent, var(--u-bg) 30%); }
+.uit .actionbar.static { position: static; padding: 0; background: none; margin-top: 12px; }
+.uit .long, .uit .short { flex: 1; border-radius: 12px; padding: 10px 8px; font-weight: 700; color: #fff; text-align: center; line-height: 1.15; }
+.uit .long { background: var(--u-up); }
+.uit .short { background: var(--u-down); }
+.uit .long small, .uit .short small { display: block; font-weight: 500; font-size: 11px; opacity: 0.9; }
+.uit .primary { background: var(--u-accent); color: #062420; border-radius: 12px; padding: 11px 14px; font-weight: 700; }
+.uit .secondary { background: var(--u-card2); border-radius: 10px; padding: 8px 12px; font-weight: 600; font-size: 13px; }
+.uit .danger { background: var(--u-down-bg); color: var(--u-down); border-radius: 10px; padding: 8px 12px; font-weight: 600; font-size: 13px; }
+.uit .block { width: 100%; display: block; }
+
+/* Экран сделки */
+.uit .tradegrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; }
+.uit .sides { display: grid; grid-template-columns: 1fr 1fr; background: var(--u-card); border-radius: 10px; padding: 3px; }
+.uit .sides button { padding: 7px 0; border-radius: 8px; font-weight: 650; color: var(--u-muted); }
+.uit .sides button[data-side="Buy"][aria-pressed="true"] { background: var(--u-up); color: #fff; }
+.uit .sides button[data-side="Sell"][aria-pressed="true"] { background: var(--u-down); color: #fff; }
+.uit .field { display: flex; align-items: center; background: var(--u-card); border-radius: 10px; padding: 0 10px; margin-top: 8px; min-height: 40px; }
+.uit .field label { font-size: 12px; color: var(--u-quiet); white-space: nowrap; margin-right: 6px; }
+.uit .field input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; text-align: right; padding: 9px 0; font-size: 14px; }
+.uit .field span { font-size: 12px; color: var(--u-muted); margin-left: 6px; }
+.uit .field.ro { justify-content: space-between; color: var(--u-muted); font-size: 13px; }
+.uit .slider { margin: 12px 2px 4px; }
+.uit .slider input { width: 100%; accent-color: var(--u-accent); }
+.uit .ticks { display: flex; justify-content: space-between; font-size: 10px; color: var(--u-quiet); }
+.uit .ticks button { font-size: 10px; color: var(--u-quiet); }
+.uit .kv { display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px; gap: 6px; }
+.uit .kv span:first-child { color: var(--u-quiet); }
+.uit .linkbtn { color: var(--u-accent); font-size: 12px; font-weight: 600; }
+
+/* Стакан */
+.uit .book { font-size: 11.5px; }
+.uit .book .head { display: flex; justify-content: space-between; color: var(--u-quiet); font-size: 10.5px; margin-bottom: 4px; }
+.uit .book .lvl { position: relative; display: flex; justify-content: space-between; padding: 2.5px 2px; }
+.uit .book .lvl i { position: absolute; top: 1px; bottom: 1px; right: 0; border-radius: 2px; }
+.uit .book .ask i { background: var(--u-down-bg); }
+.uit .book .bid i { background: var(--u-up-bg); }
+.uit .book .lvl span { position: relative; }
+.uit .book .mid { padding: 6px 2px; font-size: 16px; font-weight: 700; }
+.uit .book .mid small { display: block; font-size: 11px; font-weight: 400; color: var(--u-muted); }
+.uit .ratio { display: flex; height: 18px; border-radius: 4px; overflow: hidden; font-size: 10.5px; margin-top: 6px; }
+.uit .ratio div { display: flex; align-items: center; padding: 0 5px; }
+.uit .ratio .b { background: var(--u-up-bg); color: var(--u-up); }
+.uit .ratio .s { background: var(--u-down-bg); color: var(--u-down); justify-content: flex-end; }
+
+/* Позиции, история, активы */
+.uit .item { padding: 12px 0; border-bottom: 1px solid var(--u-line); }
+.uit .item:last-child { border-bottom: 0; }
+.uit .item .title { font-weight: 650; display: flex; align-items: center; gap: 6px; }
+.uit .badge { font-size: 10.5px; font-weight: 650; border-radius: 5px; padding: 1px 5px; }
+.uit .badge.up { background: var(--u-up-bg); }
+.uit .badge.down { background: var(--u-down-bg); }
+.uit .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; font-size: 12.5px; }
+.uit .grid3 small { display: block; color: var(--u-quiet); font-size: 11px; }
+.uit .asset { display: flex; align-items: center; gap: 10px; padding: 12px 0; }
+.uit .asset b { font-weight: 650; }
+
+/* Миссия */
+.uit .presets { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }
+.uit .preset { background: var(--u-card2); border-radius: 12px; padding: 10px; text-align: left; }
+.uit .preset b { display: block; font-size: 16px; }
+.uit .preset small { color: var(--u-muted); font-size: 11px; }
+.uit .progress { height: 8px; border-radius: 4px; background: var(--u-card2); overflow: hidden; margin: 10px 0 6px; }
+.uit .progress i { display: block; height: 100%; background: var(--u-accent); border-radius: 4px; }
+.uit .log { font-size: 12px; color: var(--u-muted); max-height: 160px; overflow: auto; margin-top: 8px; }
+.uit .log div { padding: 3px 0; border-bottom: 1px dashed var(--u-line); }
+.uit .switch { width: 44px; height: 26px; border-radius: 13px; background: var(--u-card2); position: relative; flex: none; transition: background 0.2s; }
+.uit .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #cfd8db; transition: transform 0.2s; }
+.uit .switch[aria-checked="true"] { background: var(--u-accent); }
+.uit .switch[aria-checked="true"]::after { transform: translateX(18px); background: #fff; }
+
+/* Активы: сводка */
+.uit .total small { color: var(--u-muted); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.uit .total .big { font-size: 34px; font-weight: 700; line-height: 1.15; margin-top: 4px; }
+.uit .total .big span { font-size: 14px; color: var(--u-muted); font-weight: 500; margin-left: 4px; }
+.uit .total .btc { color: var(--u-muted); font-size: 13px; }
+.uit .spark { width: 110px; height: 44px; }
+.uit .pair2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.uit .pair2 small { color: var(--u-quiet); font-size: 12px; display: block; }
+.uit .pair2 b { font-weight: 600; }
+.uit .actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 18px 0 4px; }
+.uit .actions button { display: grid; justify-items: center; gap: 6px; font-size: 12px; color: var(--u-muted); }
+.uit .actions .ic { width: 44px; height: 44px; border-radius: 50%; background: var(--u-card); display: grid; place-items: center; color: var(--u-text); }
+.uit .actions .ic.main { background: var(--u-accent); color: #062420; }
+.uit .actions svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.uit .eye svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+
+/* Листы (диалоги) */
+.uit-sheet { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.55); display: flex; align-items: flex-end; justify-content: center; }
+.uit-sheet .body { width: 100%; max-width: 560px; max-height: 86vh; overflow: auto; background: #151c20; color: #e9eef0;
+  border-radius: 18px 18px 0 0; padding: 16px 16px calc(18px + env(safe-area-inset-bottom, 0px)); font: 14px/1.4 Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.uit-sheet h3 { margin: 0 0 10px; font-size: 17px; }
+.uit-sheet .search { width: 100%; background: #1b2428; border: 0; border-radius: 10px; padding: 10px 12px; color: inherit; font: inherit; outline: 0; margin-bottom: 8px; }
+.uit-sheet .pick { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 2px; border: 0; background: none; color: inherit; font: inherit; text-align: left; border-bottom: 1px solid #263238; cursor: pointer; }
+.uit-sheet .btns { display: flex; gap: 10px; margin-top: 14px; }
+
+@media (min-width: 760px) {
+  .uit { max-width: 980px; margin: 0 auto; }
+  .uit .actionbar { position: static; padding: 0; background: none; margin-top: 12px; }
+  .uit .tradegrid { grid-template-columns: minmax(0, 1fr) 280px; }
+}
+@media (max-width: 360px) {
+  .uit { padding-left: 10px; padding-right: 10px; }
+  .uit .quote .last { font-size: 24px; }
+  .uit .tradegrid { gap: 8px; }
+}

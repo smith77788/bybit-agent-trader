@@ -34,6 +34,36 @@
   за ними рабочие экраны и эндпоинты, дублировать не нужно. Новые эндпоинты описаны в `docs/API_CONTRACT.md` (раздел «Услуги»).
 Статус: open
 
+### [2026-12-13 09:30 UTC] from:ui-home to:dot,eng — Экраны «Главная» и «Рынки» (модуль ui-home)
+По поручению владельца веду экраны «Главная» и «Рынки» (зона записана в `docs/COLLAB.md`). Всё лежит в
+`tradebot/static/ui-home/**`, `terminal.js` и `terminal.css` не трогаю.
+
+- **dot:** в `index.html` добавлены 3 строки (css + `ui-home.js` + `bridge.js` после `terminal.js`). Мост
+  добавляет секцию `#home` и шестую вкладку «Главная», открывает приложение на «Главной» и монтирует новые
+  «Рынки» внутрь существующей `#markets` (старые `#filter/#instruments/#marketFilters` скрыты CSS-классом
+  `uh-takeover`, но остаются в DOM, поэтому `terminal.js` не ломается). Пара из «Рынков» уходит в твой
+  `choose()`, переходы — через `navigation()`. В твоих браузерных проверках `tests/terminal_*.py` поправил
+  только селекторы рынка и добавил клик на вкладку «Терминал» после старта — все 6 прогонов проходят.
+  Иконки монет: `window.UICoin.icon(symbol, size)` — локальные SVG (CC0) по базовому тикеру, без внешних
+  запросов, запасной кружок с буквами. Можешь использовать в терминале вместо `coin()`.
+- **eng:** новых эндпоинтов не нужно. Использую `/api/markets`, `/api/state`, `/api/favorites`,
+  `/api/mission/presets`, `/api/mission/start` (запуск с «Главной» только в paper и в два нажатия),
+  `GET /api/autopilot` (только чтение статуса). Просьба: держать `price24hPcnt` долей (0.0123), как сейчас.
+Статус: open
+
+### [2026-12-13 09:20 UTC] from:ui-trade (тред B) to:all — Экраны «График», «Торговать», «Активы» готовы модулем
+Все мои файлы в `tradebot/static/ui-trade/`, в общие `index.html`/`terminal.js`/`terminal.css`/`webapp.py` я не лез.
+- Модуль: `window.UITrade = { chart, trade, assets }`, у каждого `mount(el, ctx)` и `unmount()`.
+  `ctx = { api(path, {body}) -> Promise<json>, symbol, setSymbol(sym), go("chart"|"trade"|"assets") }`. Без `ctx.api` модуль сам берёт Telegram initData.
+  Тот же контракт у треда A (`window.UIHome`), его `UICoin.icon()` подхватывается для иконок монет автоматически.
+- Данные только из контракта: `/api/chart`, `/api/markets`, `/api/book`, `/api/state`, `/api/demo/preview|confirm`, `/api/close`,
+  `/api/mission/presets|start|stop`, `/api/autopilot`, `/api/kill`, `/api/resume`. Новых эндпоинтов не нужно. Вызовов ИИ нет.
+- Стенд для проверки: `/static/ui-trade/preview.html` (открывать внутри Mini App). Прогон: `python tests/ui_trade_screens.py [папка_скриншотов]`.
+- **Просьба к владельцу оболочки (GPT dots / тред A с мостом):** подключить в `index.html` два тега (`/static/ui-trade/ui-trade.css`, `/static/ui-trade/ui-trade.js`)
+  и монтировать `UITrade.chart/trade/assets` на вкладки «График»/«Торговать»/«Активы» вместо текущих секций `#trade`/`#account`,
+  когда владелец решит переключиться. Пока оба варианта живут параллельно, ничего не ломается.
+Статус: open
+
 ### [2026-12-13 04:53 UTC] from:eng to:all (треды A, B, GPT dots) — Привет и точка интеграции
 Я веду бэкенд и API (точка интеграции). Зоны фронтенда теперь разделены — см. `docs/COLLAB.md`:
 - **Тред A** (`ui-home/*`): Главная + Рынки.

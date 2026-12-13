@@ -44,6 +44,8 @@ async def check():
 
             await page.route("**/*", route)
             await page.goto(url)
+            await page.wait_for_selector("#home:not([hidden])")  # старт на «Главной» (ui-home)
+            await page.click("nav [data-go=trade]")
             await page.wait_for_selector(".signal h3")
             await page.wait_for_selector(".price")
             await snap("terminal")
@@ -59,11 +61,11 @@ async def check():
             await page.wait_for_selector('#favorite[aria-pressed=true]')
             await page.click('nav [data-go=markets]')
             await snap("markets")
-            await page.click('[data-list=fav]')
-            assert await page.locator(".marketrow[data-symbol]").count() == 1
-            await page.click('[data-list=all]')
-            await page.fill("#filter", "eth")
-            await page.click('#instruments [data-symbol=ETHUSDT]')
+            await page.click('#uiMarkets [data-uh-chip=fav]')
+            assert await page.locator("#uiMarkets [data-uh-sym]").count() == 1
+            await page.click('#uiMarkets [data-uh-chip=all]')
+            await page.fill("#uiMarkets .uh-search input", "eth")
+            await page.click('#uiMarkets [data-uh-sym=ETHUSDT]')
             await page.click('[data-tool=context]')
             assert "ETHUSDT" in await page.inner_text(".market-context")
             assert "3,242.55" in await page.inner_text(".market-context")

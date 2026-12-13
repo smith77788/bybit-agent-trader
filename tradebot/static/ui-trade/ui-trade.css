@@ -200,3 +200,12 @@
   .uit .quote .last { font-size: 24px; }
   .uit .tradegrid { gap: 8px; }
 }
+
+/* Мост: новые экраны заменяют старый DOM секций #trade/#agent/#account.
+   Старая разметка скрыта, но остаётся в дереве — render-функции terminal.js не падают. */
+.ut-takeover > :not(.ut-host) {
+  display: none !important;
+}
+.ut-host {
+  display: block;
+}

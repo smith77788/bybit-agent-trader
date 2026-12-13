@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
+from threading import Lock
 
 log = logging.getLogger(__name__)
 
@@ -31,25 +32,39 @@ class Autopilot:
         self.e = eng
         self.a = agent
         self.j = eng.j
+        self._admission = Lock()
+        self._revision = 0
+
+    def is_paper(self) -> bool:
+        # This release of the automatic scanner is explicitly a demo pilot.
+        return self.e.s.mode == "paper"
 
     # ---------- конфигурация (хранится в журнале)
     def config(self) -> dict:
         return {**DEFAULT, **(self.j.get(KEY) or {})}
 
     def set_config(self, patch: dict) -> dict:
-        cfg = self.config()
-        for k, v in patch.items():
-            if k not in DEFAULT:
-                continue
-            if k == "enabled":
-                cfg[k] = bool(v)
-            else:
-                cfg[k] = max(0, int(v)) if isinstance(DEFAULT[k], int) else max(0.0, float(v))
-        cfg["max_positions"] = min(cfg["max_positions"], self.e.s.risk.max_open_positions)
-        cfg["scan_top"] = min(cfg["scan_top"], 25)
-        self.j.set(KEY, cfg)
-        self.j.log("autopilot_config", **cfg)
-        return cfg
+        with self._admission:
+            if not self.is_paper():
+                raise ValueError("Автотрейд доступен только на демосчёте")
+            if "enabled" in patch and type(patch["enabled"]) is not bool:
+                raise ValueError("enabled должен быть логическим значением")
+            cfg = self.config()
+            previous = cfg.copy()
+            for k, v in patch.items():
+                if k not in DEFAULT:
+                    continue
+                if k == "enabled":
+                    cfg[k] = v
+                else:
+                    cfg[k] = max(0, int(v)) if type(DEFAULT[k]) is int else max(0.0, float(v))
+            cfg["max_positions"] = min(cfg["max_positions"], self.e.s.risk.max_open_positions)
+            cfg["scan_top"] = min(cfg["scan_top"], 25)
+            if cfg != previous:
+                self.j.set(KEY, cfg)
+                self._revision += 1
+                self.j.log("autopilot_config", **cfg)
+            return cfg
 
     # ---------- SCOUT: ранжирование пар по возможности быстрого движения
     def rank(self, top: int, min_turnover: float, max_spread: float) -> list[dict]:
@@ -72,7 +87,11 @@ class Autopilot:
 
     # ---------- один фоновый такт
     def tick(self) -> list[str]:
-        cfg = self.config()
+        with self._admission:
+            if not self.is_paper():
+                return []
+            cfg = self.config()
+            revision = self._revision
         if not cfg["enabled"]:
             return []
         if self.e.risk.halted or self.e.risk.paused_reason():
@@ -92,16 +111,28 @@ class Autopilot:
                 a = self.e.analyze(sym, with_committee=False)   # дешёвый проход без Claude
                 if not a.plan:
                     continue
-                plan, rej = self.e.execute(sym)                 # полный проход с комитетом + риск-менеджер
+                # A stop accepted after the scan must prevent any later admission.
+                # If already inside execute(), let that one simulated action finish.
+                with self._admission:
+                    if not self.is_paper() or self._revision != revision:
+                        break
+                    if self.j.count_today("autopilot_order") >= cfg["max_orders_per_day"]:
+                        break
+                    current = self.e.ex.positions()
+                    if len(self._auto_positions(current)) >= cfg["max_positions"]:
+                        break
+                    if any(p.symbol == sym for p in current):
+                        continue
+                    plan, _ = self.e.execute(sym)
+                    if plan:
+                        self.j.set(POS_PREFIX + sym, int(time.time()))
+                        self.j.log("autopilot_order", sym, plan=plan.__dict__)
+                        msgs.append(f"🛰 Демо-автотрейд открыл {sym}: {'LONG' if plan.side == 'Buy' else 'SHORT'} "
+                                    f"{plan.qty:g}, стоп {plan.stop:g}, риск {plan.risk_usdt:.2f} USDT")
+                        break
             except Exception as exc:
                 log.warning("autopilot %s: %s", sym, exc)
                 continue
-            if plan:
-                self.j.set(POS_PREFIX + sym, int(time.time()))
-                self.j.log("autopilot_order", sym, plan=plan.__dict__)
-                msgs.append(f"🛰 Автотрейд открыл {sym}: {'LONG' if plan.side == 'Buy' else 'SHORT'} "
-                            f"{plan.qty:g}, стоп {plan.stop:g}, риск {plan.risk_usdt:.2f} USDT")
-                break                                           # одна новая автосделка за такт
         return msgs
 
     def cleanup(self, positions) -> None:
@@ -114,12 +145,16 @@ class Autopilot:
     # ---------- для /api/autopilot
     def status(self) -> dict:
         cfg = self.config()
+        if not self.is_paper():
+            return {**cfg, "enabled": False, "positions": [], "orders_today": 0,
+                    "paper_control": False}
         try:
             positions = self.e.ex.positions()
             auto = [p.symbol for p in self._auto_positions(positions)]
         except Exception:
             auto = []
-        return {**cfg, "positions": auto, "orders_today": self.j.count_today("autopilot_order")}
+        return {**cfg, "positions": auto, "orders_today": self.j.count_today("autopilot_order"),
+                "paper_control": True}
 
 
 def register_routes(app, auto: "Autopilot", notify) -> None:
@@ -133,13 +168,17 @@ def register_routes(app, auto: "Autopilot", notify) -> None:
     async def handler(request):
         if request.method == "GET":
             return web.json_response(await _run(auto.status))
+        if not auto.is_paper():
+            return web.json_response({"error": "Автотрейд доступен только на демосчёте"}, status=409)
         body = await request.json()
         if not isinstance(body, dict):
             return web.json_response({"error": "ожидается объект настроек"}, status=400)
-        cfg = await _run(auto.set_config, body)
-        if cfg["enabled"]:
-            await notify("🛰 Автотрейд включён: агенты будут искать пары и торговать сами в рамках лимитов риска.")
-        return web.json_response(cfg)
+        try:
+            await _run(auto.set_config, body)
+        except (ValueError, TypeError, OverflowError):
+            return web.json_response({"error": "Некорректные настройки демо-автотрейда"}, status=400)
+        # The response confirms only the saved setting; no real trade/message.
+        return web.json_response(await _run(auto.status))
 
     async def _run(fn, *a):
         import asyncio

@@ -1011,6 +1011,12 @@ function suspendAutopilotPage() {
   $("autopilotData").replaceChildren();
   $("autopilotRefresh").disabled = false;
 }
+function showAutopilotSaving() {
+  const target = $("autopilotData");
+  const text = "Сохраняем настройку демо-автотрейда…";
+  if (target.textContent !== text) target.textContent = text;
+  $("autopilotRefresh").disabled = true;
+}
 async function loadAutopilotStatus(manual = false) {
   let view = autopilotView;
   const present = () => view === autopilotView && foregroundAutopilotView();
@@ -1023,7 +1029,8 @@ async function loadAutopilotStatus(manual = false) {
     return;
   }
   updateAutopilotAvailability();
-  if (autopilotSaving || autopilotRequest?.view === view) return;
+  if (autopilotSaving) { showAutopilotSaving(); return; }
+  if (autopilotRequest?.view === view) return;
   if (manual) {
     invalidateAutopilotStatus();
     view = autopilotView;
@@ -1116,6 +1123,10 @@ $("autopilotToggle").onclick = () => {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
       }
       autopilotSaving = true;
+      showAutopilotSaving();
+      button.textContent = "Сохраняем…";
+      // Closing this sheet does not cancel the already admitted request.
+      $("autopilotCancel").textContent = "Закрыть";
       abortAutopilotRead();
       autopilotView++;
       autopilotStatus = null;

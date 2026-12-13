@@ -48,7 +48,8 @@ let tickers = [],
   chart,
   book,
   chartError = "",
-  bookError = "";
+  bookError = "",
+  bookDeadline = 0;
 let sending = false,
   running = false,
   pendingText = "",
@@ -60,7 +61,20 @@ let stateError = "",
   accountBusy = false,
   marketBusy = false,
   chartRequest = 0,
-  bookRequest = 0;
+  bookRequest = 0,
+  bookPending = null;
+const mobile = matchMedia("(width < 950px)");
+const BOOK_MAX_AGE_MS = 8_000;
+function syncTradeView() {
+  const showBook = tool === "book";
+  $("trade").classList.toggle("mobile-book", showBook);
+  all("[data-mobile-view]").forEach((b) =>
+    b.setAttribute("aria-pressed", String(b.dataset.mobileView === (showBook ? "book" : "chart"))));
+  const hasBack = tab !== "trade" || document.body.classList.contains("wide") || (mobile.matches && showBook);
+  if (hasBack) tg?.BackButton?.show();
+  else tg?.BackButton?.hide();
+}
+mobile.addEventListener("change", syncTradeView);
 const botName = document.querySelector("meta[name=bot]").content;
 const release = document.querySelector("meta[name=release]").content;
 tg?.ready();
@@ -170,8 +184,8 @@ function navigation(next, preserveScroll = false) {
     renderTool();
     loadChart();
     if (tool === "book") loadBook();
-    tg?.BackButton?.hide();
-  } else tg?.BackButton?.show();
+  }
+  syncTradeView();
   if (tab === "markets") {
     renderMarkets();
     loadMarkets();
@@ -194,6 +208,10 @@ function back() {
     $("wide").click();
     return;
   }
+  if (tab === "trade" && mobile.matches && tool === "book") {
+    switchTool("signal");
+    return;
+  }
   navigation("trade");
 }
 tg?.BackButton?.onClick(back);
@@ -201,6 +219,8 @@ function choose(sym, target = "trade", preserveScroll = false) {
   if (symbol !== sym) {
     symbol = sym;
     book = null;
+    bookDeadline = 0;
+    bookPending = null;
     candles = null;
     bookError = chartError = "";
     chartRequest++;
@@ -381,32 +401,46 @@ $("wide").onclick = () => {
   const wide = document.body.classList.toggle("wide");
   $("wide").innerHTML = icon(wide ? "close" : "expand");
   $("wide").setAttribute("aria-label", wide ? "Свернуть график" : "Развернуть график");
-  if (wide) tg?.BackButton?.show();
-  else {
-    tg?.BackButton?.hide();
-    renderMarketRail();
-  }
+  if (!wide) renderMarketRail();
+  syncTradeView();
   window.scrollTo(0, 0);
 };
 $("indicator").onclick = () => {
   if (chart) $("indicator").setAttribute("aria-pressed", String(chart.toggle()));
 };
 async function loadBook() {
+  if (bookPending !== null) return;
   const id = ++bookRequest;
+  bookPending = id;
+  const started = performance.now();
   try {
     const data = await api("book?symbol=" + encodeURIComponent(symbol));
     if (id !== bookRequest) return;
-    book = data;
-    bookError = "";
+    const age = data.server_ts - data.ts;
+    if (!Number.isFinite(Number(data.ts)) || !Number.isFinite(Number(data.server_ts))
+      || Number(data.ts) <= 0 || age < -1000
+      || !Array.isArray(data.bids) || !Array.isArray(data.asks)) {
+      book = null;
+      bookError = "Свежесть стакана не подтверждена";
+    } else {
+      book = data;
+      // Use server time and subtract request duration conservatively; phone clock is irrelevant.
+      bookDeadline = started + BOOK_MAX_AGE_MS - Math.max(0, age);
+      bookError = "";
+    }
   } catch (e) {
     if (id !== bookRequest) return;
     bookError = e.message;
     book = null;
+  } finally {
+    if (bookPending === id) bookPending = null;
   }
   if (tab === "trade" && tool === "book") renderTool();
 }
 function renderBook() {
-  if (!book?.bids.length || !book.asks.length) return empty(bookError || "Ожидание стакана…");
+  if (book && performance.now() >= bookDeadline) return empty("Стакан устарел · ждём обновления");
+  if (!book?.bids.length || !book.asks.length)
+    return empty(bookError || (book ? "Нет уровней в стакане" : "Ожидаем свежий стакан…"));
   const max = Math.max(...book.bids.concat(book.asks).map((r) => Number(r[1])));
   const cell = (row, bid) => {
     if (!row) return "<div></div>";
@@ -415,7 +449,7 @@ function renderBook() {
     return `<div style="--depth:${(100 * row[1]) / max}%">${bid ? size + p : p + size}</div>`;
   };
   return (
-    `<div class="row muted"><span>Покупка</span><span>Спред ${px(+book.asks[0][0] - book.bids[0][0])}</span><span>Продажа</span></div>` +
+    `<p class="book-status">Снимок Bybit · ${esc(symbol)}</p><div class="row muted"><span>Покупка</span><span>Спред ${px(+book.asks[0][0] - book.bids[0][0])}</span><span>Продажа</span></div>` +
     book.bids
       .map((r, i) => `<div class="bookrow">${cell(r, true)}${cell(book.asks[i], false)}</div>`)
       .join("")
@@ -921,6 +955,7 @@ function ticket(side, previous) {
 function switchTool(name) {
   tool = name;
   select("data-tool", tool);
+  syncTradeView();
   renderTool();
   if (tool === "book") loadBook();
 }
@@ -940,6 +975,10 @@ document.addEventListener("click", (event) => {
     loadChart();
   }
   if (d.tool) switchTool(d.tool);
+  if (d.mobileView && mobile.matches) {
+    switchTool(d.mobileView === "book" ? "book" : "signal");
+    window.scrollTo(0, 0);
+  }
   if (d.list) {
     list = d.list;
     limit = 40;
@@ -1011,7 +1050,10 @@ async function start() {
       if (tab === "trade") loadChart();
     }
     if (tick % 3 === 0 && (tab === "markets" || tab === "trade")) loadMarkets();
-    if (tab === "trade" && tool === "book") loadBook();
+    if (tab === "trade" && tool === "book") {
+      if (book && performance.now() >= bookDeadline && $("insight").querySelector(".bookrow")) renderTool();
+      loadBook();
+    }
     if (tab === "trade" && Date.now() / 1000 - marketTime >= 25) {
       if (tool === "context" && $("insight").querySelector(".market-context")) renderTool();
       if ($("railPairs").querySelector(".rail-pair")) renderMarketRail();

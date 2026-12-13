@@ -158,7 +158,7 @@ def build_app(S, ENG, AGENT, notify, bot_name="") -> web.Application:
         symbol = terminal.symbol_of(request.query.get("symbol"))
         raw = await cached("book", symbol, 2, ENG.ex.orderbook, symbol, 25)
         return web.json_response(dict(bids=raw.get("b", [])[:12], asks=raw.get("a", [])[:12],
-                                      ts=raw.get("ts")))
+                                      ts=raw.get("ts"), server_ts=time.time_ns() // 1_000_000))
 
     async def lab(request):
         if request.method == "GET":

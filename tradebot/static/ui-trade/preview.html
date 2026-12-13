@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#0c1114" />
+    <title>График · Торговать · Активы — стенд</title>
+    <!-- Стенд экранов ui-trade: открывать внутри Telegram Mini App по адресу /static/ui-trade/preview.html.
+         Оболочку приложения (index.html) не заменяет. -->
+    <link rel="stylesheet" href="/static/ui-trade/ui-trade.css" />
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="/static/vendor/charts-4.2.3.js" defer></script>
+    <script src="/static/ui-trade/ui-trade.js" defer></script>
+    <style>
+      @font-face { font-family: Inter; src: url(/static/vendor/inter-latin-wght-normal.woff2) format("woff2"); font-weight: 100 900; }
+      @font-face { font-family: Inter; src: url(/static/vendor/inter-cyrillic-wght-normal.woff2) format("woff2"); font-weight: 100 900; unicode-range: U+0400-045F; }
+      html, body { margin: 0; background: #0c1114; min-height: 100%; }
+      #screen { min-height: 100vh; }
+      .uit-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(3, 1fr);
+        background: #10171a; border-top: 1px solid #1f292d; padding: 6px 0 calc(6px + env(safe-area-inset-bottom, 0px)); }
+      .uit-nav button { border: 0; background: none; color: #6f7f85; font: 11px Inter, system-ui, sans-serif; display: grid; justify-items: center; gap: 3px; padding: 4px 0; cursor: pointer; }
+      .uit-nav button[aria-current="page"] { color: #e9eef0; }
+      .uit-nav svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </head>
+  <body>
+    <div id="screen"></div>
+    <nav class="uit-nav" aria-label="Экраны">
+      <button data-go="chart"><svg viewBox="0 0 24 24"><path d="M7 3v4m0 9v5M17 3v7m0 8v3" /><rect x="4" y="7" width="6" height="9" rx="1" /><rect x="14" y="10" width="6" height="8" rx="1" /></svg>График</button>
+      <button data-go="trade"><svg viewBox="0 0 24 24"><path d="M4 8h13l-4-4M20 16H7l4 4" /></svg>Торговать</button>
+      <button data-go="assets"><svg viewBox="0 0 24 24"><path d="M20 9V7H5a2 2 0 1 1 0-4h12v4M3 5v13q0 2 2 2h15v-4" /><rect x="14" y="10" width="8" height="6" rx="2" /></svg>Активы</button>
+    </nav>
+    <script>
+      document.addEventListener("DOMContentLoaded", () => {
+        const tg = window.Telegram && Telegram.WebApp;
+        if (tg) { tg.ready(); tg.expand(); }
+        const el = document.getElementById("screen");
+        let current = null, symbol = new URLSearchParams(location.search).get("symbol") || "BTCUSDT";
+        const ctx = {
+          get symbol() { return symbol; },
+          setSymbol(s) { symbol = s; },
+          go(name) { show(name); },
+        };
+        function show(name) {
+          if (!UITrade[name]) name = "trade";
+          if (current) UITrade[current].unmount();
+          current = name;
+          document.querySelectorAll(".uit-nav button").forEach((b) => b.dataset.go === name ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
+          window.scrollTo(0, 0);
+          UITrade[name].mount(el, ctx);
+          history.replaceState(null, "", "#" + name);
+        }
+        document.querySelector(".uit-nav").onclick = (e) => {
+          const b = e.target.closest("[data-go]");
+          if (b) show(b.dataset.go);
+        };
+        show(location.hash.slice(1) || "chart");
+      });
+    </script>
+  </body>
+</html>

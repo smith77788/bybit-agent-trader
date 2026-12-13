@@ -390,6 +390,87 @@ class TraderAgent:
             msgs.append(f"⌛ Срок миссии вышел. Итог: {eq - mis.budget:+.2f} USDT. Позиции закрыты.")
         return msgs
 
+    # ================================================================ правило-движок миссии (без Claude)
+    def start_template_mission(self, budget: float, target: float, days: float = 7.0) -> dict:
+        """Создать миссию по шаблону «возьми BUDGET → сделай TARGET» без участия Claude.
+
+        budget — максимальный убыток (капитал миссии), target — целевой капитал миссии.
+        Лимиты риска в силе: бюджет не больше MISSION_MAX_BUDGET."""
+        budget = round(float(budget), 2)
+        target = round(float(target), 2)
+        if budget <= 0 or target <= budget:
+            return {"error": "нужно: бюджет > 0 и цель больше бюджета"}
+        if budget > self.s.mission_max_budget:
+            return {"error": f"бюджет больше лимита MISSION_MAX_BUDGET={self.s.mission_max_budget:g} USDT"}
+        if self.m.active():
+            return {"error": "уже есть активная миссия — сначала завершите её"}
+        goal = f"Взять {budget:g} USDT и попробовать сделать {target:g} USDT"
+        plan = ("Правило-движок: SCOUT ищет ликвидную пару с сигналом стратега, открывает сделку с обязательным "
+                "стопом, размер — от риска миссии. Риск одной сделки и суммарный убыток не превышают бюджет.")
+        m = self.m.create(goal, budget, target, days, plan=plan)
+        return {"ok": True, "mission_id": m.id, "goal": goal, "budget": budget, "target": target, "days": days}
+
+    def _rank_for_mission(self, top: int = 8, min_turnover: float = 50.0, max_spread: float = 8.0) -> list[dict]:
+        scored = []
+        for r in self._scan(min_turnover, max(top * 3, 15)):
+            spread = r.get("spread_bps")
+            if spread is not None and spread > max_spread:
+                continue
+            chg = abs(r.get("chg24h_pct") or 0)
+            rng = r.get("range24h_pct") or 0
+            score = chg * 1.5 + rng * 0.5 + min(r.get("turnover_musd") or 0, 500) / 500
+            scored.append((score, r))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [r for _, r in scored[:top]]
+
+    def mission_drive(self) -> list[str]:
+        """Плановый ход миссии БЕЗ Claude: пока цель не достигнута и бюджет не исчерпан,
+        открывает по правилам одну новую сделку миссии за такт в рамках риска миссии.
+        Учёт закрытий и условия завершения ведёт mission_tick."""
+        mis = self.m.active()
+        if not mis or self._blocked():
+            return []
+        pos = self.e.ex.positions()
+        if any(p.symbol in mis.symbols for p in pos):
+            return []  # уже есть открытая позиция миссии — ждём её исхода
+        room = self.m.risk_room(mis, pos, self.fee)
+        if room <= max(0.02 * mis.budget, 1.0):
+            return []  # бюджет почти исчерпан — mission_tick завершит миссию
+        cap = (mis.budget + mis.realized) * self.s.mission_max_leverage
+        used = sum(p.qty * p.entry for p in pos if p.symbol in mis.symbols)
+        lev = min(self.s.mission_max_leverage, self.s.chat_max_leverage * 2, 10.0)
+        held = {p.symbol for p in pos}
+        for cand in self._rank_for_mission():
+            sym = cand["symbol"]
+            if sym in held:
+                continue
+            try:
+                info = self._analyze(sym)
+                sig = info.get("rule_signal")
+                if not sig:
+                    continue
+                entry = self.e.ex.last_price(sym)
+                stop = float(sig["stop"])
+                dist = abs(entry - stop)
+                if dist <= 0:
+                    continue
+                qty_risk = (room * 0.95) / (dist + 2 * entry * self.fee)
+                qty_cap = max(0.0, cap - used) / entry
+                qty = min(qty_risk, qty_cap)
+                if qty <= 0:
+                    continue
+                res = self._place({"symbol": sym, "side": sig["side"], "qty": qty, "stop": stop,
+                                   "take_profit": sig.get("t2"), "leverage": lev,
+                                   "reason": "правило: сигнал стратега (миссия, без Claude)"})
+            except Exception as exc:
+                log.warning("mission_drive %s: %s", sym, exc)
+                continue
+            if res.get("ok"):
+                return [f"🎯 Миссия: открыл {res['symbol']} по правилам "
+                        f"({'LONG' if sig['side'] == 'Buy' else 'SHORT'} {res['qty']:g}, "
+                        f"стоп {res['stop']:g}), риск ~{res['max_loss_usdt']:.2f} USDT"]
+        return []
+
     # ================================================================ цикл Claude
     def _cost(self, usage) -> float:
         pin, pout = PRICES.get(self.s.claude_model, (4.0, 20.0))

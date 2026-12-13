@@ -16,7 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebAp
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import autopilot, backtest, charts, config, research, voice
+from . import autopilot, backtest, charts, config, mission_api, research, voice
 from .agents import REGIMES_RU
 from .engine import Engine
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
@@ -343,10 +343,34 @@ def menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+# Шаблоны миссий: (бюджет USDT, цель USDT). Бюджет = максимальный убыток.
+MISSION_PRESETS = [(5, 50), (10, 100), (20, 200), (50, 500)]
+
+
+def mission_kb() -> InlineKeyboardMarkup:
+    active = AGENT.m.active()
+    rows = []
+    if active:
+        rows.append([InlineKeyboardButton("🛑 Остановить миссию", callback_data="misstop|1")])
+    else:
+        row = []
+        for b, t in MISSION_PRESETS:
+            if b > S.mission_max_budget:
+                continue
+            row.append(InlineKeyboardButton(f"{b}→{t}$", callback_data=f"mis|{b}:{t}"))
+            if len(row) == 2:
+                rows.append(row); row = []
+        if row:
+            rows.append(row)
+    rows.append([InlineKeyboardButton("⬅️ Меню", callback_data="scr|home")])
+    return InlineKeyboardMarkup(rows)
+
+
 def mission_text() -> str:
     m = AGENT.m.last()
     if not m:
-        return "Миссии ещё не было. Напишите боту задачу, например «Возьми 10$ и попробуй сделать 100»."
+        return ("Миссии ещё не было. Выберите шаблон кнопкой ниже — например «10→100$»: "
+                "бот возьмёт бюджет как максимальный убыток и будет вести миссию к цели.")
     pos = ENG.ex.positions()
     eq = AGENT.m.equity(m, pos) if m.status == "active" else m.budget + m.realized
     rows = [["Статус", m.status], ["Капитал миссии", f"{eq:.2f} USDT"], ["Цель", f"{m.target:g} USDT"],
@@ -370,8 +394,9 @@ async def show_screen(q, name: str):
     else:
         text = "Меню"
     text += f"\n<i>обновлено {charts.now_str()}</i>"
+    kb = await run(mission_kb) if name == "mission" else menu_kb()
     try:
-        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=menu_kb())
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
     except Exception as e:  # "message is not modified"
         if "not modified" not in str(e):
             raise
@@ -436,6 +461,21 @@ async def _on_button(u: Update, ctx, q):
     elif kind == "kill":
         closed = await run(ENG.kill)
         await q.edit_message_text(f"🛑 Бот остановлен. Закрыто: {', '.join(closed) or 'позиций не было'}. /resume — включить.")
+    elif kind == "mis":
+        b, _, t = arg.partition(":")
+        res = await run(AGENT.start_template_mission, float(b), float(t))
+        if res.get("ok"):
+            drive = "" if S.anthropic_enabled else " Веду миссию по правилам (без Claude)."
+            await q.edit_message_text(
+                f"🎯 Миссия #{res['mission_id']} запущена: взять {res['budget']:g}$ → цель {res['target']:g}$.\n"
+                f"Агенты сами найдут пару и будут вести миссию к цели в рамках бюджета-риска (paper).{drive}\n"
+                f"Прогресс: /menu → Миссия.", reply_markup=await run(mission_kb))
+        else:
+            await q.message.reply_text("✖ " + E(res.get("error", "не удалось создать миссию")))
+    elif kind == "misstop":
+        closed = await run(AGENT.finish_mission, "stopped", "остановлено кнопкой")
+        await q.edit_message_text(f"🛑 Миссия остановлена. Закрыто позиций: {', '.join(closed) or 'нет'}.",
+                                  reply_markup=await run(mission_kb))
 
 
 @guard
@@ -557,11 +597,16 @@ async def job_report(ctx: ContextTypes.DEFAULT_TYPE):
 
 async def job_mission(ctx: ContextTypes.DEFAULT_TYPE):
     try:
-        r = await run(AGENT.mission_think)
-        if r:
-            reply, actions = r
-            if actions:
-                await notify(ctx, E("🎯 Миссия: " + reply + "\n⚙️ " + "\n⚙️ ".join(actions))[:3900])
+        if S.anthropic_enabled:
+            r = await run(AGENT.mission_think)
+            if r:
+                reply, actions = r
+                if actions:
+                    await notify(ctx, E("🎯 Миссия: " + reply + "\n⚙️ " + "\n⚙️ ".join(actions))[:3900])
+        else:
+            # Без Claude миссию ведёт правило-движок (SCOUT + стратег + риск-менеджер).
+            for m in await run(AGENT.mission_drive):
+                await notify(ctx, E(m))
     except Exception as e:
         log.exception("mission think failed")
         await notify(ctx, f"⚠️ Ошибка миссии: {E(str(e))[:500]}")
@@ -661,6 +706,7 @@ def main():
                     log.exception("notify failed")
         web_app = webapp.build_app(S, ENG, AGENT, web_notify, app_.bot.username)
         autopilot.register_routes(web_app, AUTO, web_notify)   # бэкенд-эндпоинты, не трогая webapp.py
+        mission_api.register_routes(web_app, AGENT, web_notify)  # шаблонные миссии для Mini App
         app_.bot_data["web"] = await webapp.start_server(web_app, S.port)
         if S.webapp_url:
             try:

@@ -899,7 +899,7 @@ function report({ report: r, symbol: s, ts }) {
   }
   const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
   $("result").innerHTML = `<div class="panel">
-    <div class="row"><h3>${esc(s)} · ${period(r.interval)}</h3><small>${date(ts)}</small></div>
+    <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${date(ts)}</small></div>
     <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
     <div>${row("Базовая стратегия", r.baseline)}
     ${r.check ? row("Выбранный вариант", r.check) + row("Расходы ×2", r.stress) : ""}</div>
@@ -929,8 +929,11 @@ function autopilotAccountReady() {
 function foregroundAutopilotView() {
   return !autopilotPageSuspended && !document.hidden && tab === "lab" && $("gate").hidden;
 }
+function paperAutopilotControlView() {
+  return foregroundAutopilotView() && account?.mode === "paper";
+}
 function paperAutopilotView() {
-  return foregroundAutopilotView() && autopilotAccountReady();
+  return paperAutopilotControlView() && autopilotAccountReady();
 }
 const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
 function autopilotAccountStale() {
@@ -938,11 +941,35 @@ function autopilotAccountStale() {
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
 }
 function autopilotStartBlocked() {
-  return autopilotAccountStale() || !!(account?.halted || account?.paused);
+  return !autopilotAccountReady() || autopilotAccountStale() || !!(account.halted || account.paused);
+}
+function autopilotPairs(status) {
+  const positions = status?.positions;
+  return Array.isArray(positions) && positions.length > 0 && positions.length <= 50 &&
+    positions.every(symbol => typeof symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(symbol))
+    ? [...new Set(positions)] : [];
 }
 function autopilotReadinessText() {
+  if (!autopilotAccountReady()) return "Состояние счёта недоступно. Запуск заблокирован до его обновления.";
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
   if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
+  const status = autopilotStatus;
+  if (status?.paper_control === true && status.enabled === true) {
+    if (status.max_orders_per_day === 0)
+      return "Лимит демо-заявок установлен в 0. Новые позиции не открываются.";
+    if (status.max_positions === 0)
+      return "Лимит демо-позиций установлен в 0. Новые позиции не открываются.";
+    if (status.scan_top === 0)
+      return "Число пар за проход установлено в 0. Новые позиции не открываются.";
+    if (status.orders_today >= status.max_orders_per_day)
+      return "Дневной лимит исчерпан: за текущие сутки UTC новые демо-позиции не открываются.";
+    // An empty list also represents a failed position read. Only positive,
+    // validated position evidence can establish an occupied limit.
+    const open = autopilotPairs(status).length;
+    if (Number.isSafeInteger(status.max_positions) && status.max_positions > 0 &&
+        open >= status.max_positions)
+      return `Лимит открытых демо-позиций занят: ${open} из ${status.max_positions} по последнему статусу.`;
+  }
   return "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция.";
 }
 function updateAutopilotAvailability() {
@@ -957,7 +984,7 @@ function updateAutopilotAvailability() {
 }
 function updateAutopilotToggle() {
   const b = $("autopilotToggle");
-  b.hidden = !paperAutopilotView() || autopilotStatus?.paper_control !== true;
+  b.hidden = !paperAutopilotControlView() || autopilotStatus?.paper_control !== true;
   b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && autopilotStartBlocked());
   const label = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
   if (b.textContent !== label) b.textContent = label;
@@ -1004,21 +1031,30 @@ function suspendAutopilotPage() {
   // Only retire this visit's read and unsubmitted confirmation.
   // An already-admitted write keeps its existing completion and reconciliation.
   invalidateAutopilotStatus();
+  retireLabReport();
   $("autopilotData").replaceChildren();
   $("autopilotRefresh").disabled = false;
+}
+function showAutopilotSaving() {
+  const target = $("autopilotData");
+  const text = "Сохраняем настройку демо-автотрейда…";
+  if (target.textContent !== text) target.textContent = text;
+  $("autopilotRefresh").disabled = true;
 }
 async function loadAutopilotStatus(manual = false) {
   let view = autopilotView;
   const present = () => view === autopilotView && foregroundAutopilotView();
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
-  if (account.mode !== "paper" || stateError || account.account_error) {
-    target.textContent = account.mode !== "paper" ? "Сводка доступна только на демосчёте." : "Статус недоступен";
+  if (account?.mode !== "paper") {
+    target.textContent = "Сводка доступна только на демосчёте.";
     if (autopilotRequest || autopilotStatus) invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
-  if (autopilotSaving || autopilotRequest?.view === view) return;
+  updateAutopilotAvailability();
+  if (autopilotSaving) { showAutopilotSaving(); return; }
+  if (autopilotRequest?.view === view) return;
   if (manual) {
     invalidateAutopilotStatus();
     view = autopilotView;
@@ -1031,7 +1067,7 @@ async function loadAutopilotStatus(manual = false) {
   if (manual || !target.textContent) target.textContent = "Читаем статус…";
   try {
     const status = await api("autopilot", undefined, {signal: controller.signal, current: present});
-    if (!present() || account.mode !== "paper" || stateError || account.account_error) return;
+    if (!present() || !paperAutopilotControlView()) return;
     if (typeof status.enabled !== "boolean" ||
         ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error("Некорректный статус");
@@ -1043,11 +1079,7 @@ async function loadAutopilotStatus(manual = false) {
     renderAutopilotDetails(status);
     updateAutopilotAvailability();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
-    const positions = status.positions;
-    // The server also returns [] if the read failed. Do not label it "zero positions".
-    const pairs = Array.isArray(positions) && positions.length && positions.length <= 50 &&
-      positions.every(symbol => typeof symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(symbol))
-      ? [...new Set(positions)] : [];
+    const pairs = autopilotPairs(status);
     const focusedPair = target.querySelector("[data-autopilot-pair]:focus")?.dataset.autopilotPair;
     const pairLinks = pairs.length
       ? '<p class="muted">Пары демо-автотрейда</p><div class="autopilot-pairs">' +
@@ -1057,7 +1089,7 @@ async function loadAutopilotStatus(manual = false) {
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
-      ${status.paper_control === true ? pairLinks : ""}
+      ${status.paper_control === true && autopilotAccountReady() ? pairLinks : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
       const pair = button.dataset.autopilotPair;
@@ -1081,12 +1113,12 @@ async function loadAutopilotStatus(manual = false) {
   }
 }
 $("autopilotRefresh").onclick = () => {
-  if (autopilotAccountStale()) void loadState();
+  if (autopilotAccountStale() || (account?.mode === "paper" && !autopilotAccountReady())) void loadState();
   void loadAutopilotStatus(true);
 };
 $("autopilotToggle").onclick = () => {
   const snapshot = autopilotStatus, view = autopilotView;
-  if (!paperAutopilotView() || snapshot?.paper_control !== true || autopilotSaving) return;
+  if (!paperAutopilotControlView() || snapshot?.paper_control !== true || autopilotSaving) return;
   const enabled = !snapshot.enabled;
   if (enabled && autopilotStartBlocked()) {
     updateAutopilotAvailability();
@@ -1096,7 +1128,7 @@ $("autopilotToggle").onclick = () => {
     enabled ? "Запустить демо-автотрейд?" : "Остановить демо-автотрейд?",
     `<p>${enabled
       ? "Робот будет проверять рынок в фоне и при подходящем сигнале открывать виртуальную позицию. Реальные средства не используются."
-      : "Новые виртуальные позиции больше не будут открываться этим режимом. Уже открытые позиции не закрываются автоматически этой кнопкой."}</p>
+      : "Автотрейд перестанет запускать новые демо-операции. При этом уже начатая демо-операция может завершиться, а открытые позиции не закрываются."}</p>
       <button type="button" class="primary" id="autopilotConfirm" data-intent="${enabled ? "start" : "stop"}">Подтвердить</button>
       <button type="button" class="secondary" id="autopilotCancel">Отмена</button>`,
   );
@@ -1105,12 +1137,16 @@ $("autopilotToggle").onclick = () => {
     const button = event.currentTarget;
     if (!sheet.open || !sheet.contains(button) || view !== autopilotView) return;
     return submit(button, async (active) => {
-      if (!active() || view !== autopilotView || !paperAutopilotView() || autopilotSaving ||
+      if (!active() || view !== autopilotView || !paperAutopilotControlView() || autopilotSaving ||
           autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
           (enabled && autopilotStartBlocked())) {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
       }
       autopilotSaving = true;
+      showAutopilotSaving();
+      button.textContent = "Сохраняем…";
+      // Closing this sheet does not cancel the already admitted request.
+      $("autopilotCancel").textContent = "Закрыть";
       abortAutopilotRead();
       autopilotView++;
       autopilotStatus = null;
@@ -1124,7 +1160,7 @@ $("autopilotToggle").onclick = () => {
         if (result?.paper_control !== true || result.enabled !== enabled)
           throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
         if (active()) sheet.close();
-        toast(enabled ? "Демо-режим включён. Ожидается фоновая проверка." : "Демо-режим выключен.");
+        toast(enabled ? "Настройка демо-автотрейда включена. Фоновый запуск не подтверждён." : "Настройка демо-автотрейда выключена.");
       } catch (e) {
         // A lost reply is not evidence that the request failed. Do not replay it.
         if (active()) sheet.close();
@@ -1151,14 +1187,30 @@ function retireLabReport() {
   $("result").replaceChildren();
 }
 function labReportVisible(pair) {
-  return tab === "lab" && symbol === pair && $("labResearch").open && $("gate").hidden;
+  return foregroundAutopilotView() && symbol === pair && $("labResearch").open;
 }
+// Intervals emitted by the history experiment (engine.INTERVAL_MIN).
+const LAB_INTERVALS = new Set(["1", "3", "5", "15", "30", "60", "120", "240", "360", "720", "D"]);
 function validLabReport(reading) {
   const r = reading?.report;
-  return !!r && typeof reading.symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(reading.symbol) &&
-    Number.isFinite(reading.ts) && typeof r.interval === "string" && typeof r.summary === "string" &&
-    Array.isArray(r.trials) && Number.isFinite(r.baseline?.ret_pct) &&
-    Number.isFinite(r.assumptions?.fee_bps) && Number.isFinite(r.assumptions?.slip_bps);
+  const nonnegative = (n) => Number.isFinite(n) && n >= 0;
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  const validDate = (ms) => nonnegative(ms) && ms <= 8.64e15;
+  const summary = (row) => Number.isFinite(row?.ret_pct) && count(row.trades);
+  const regimes = (list) => Array.isArray(list) && list.length > 0 &&
+    list.every((name) => Object.prototype.hasOwnProperty.call(regimeNames, name));
+  if (!r || typeof reading.symbol !== "string" || !/^[A-Z0-9._-]{1,24}$/.test(reading.symbol) ||
+      !nonnegative(reading.ts) || !validDate(reading.ts * 1000) ||
+      !LAB_INTERVALS.has(r.interval) || typeof r.summary !== "string" ||
+      !validDate(r.holdout_ts) || !validDate(r.last_ts) || r.holdout_ts > r.last_ts ||
+      !count(r.min_trades) || !nonnegative(r.max_dd) || !count(r.bars) ||
+      !summary(r.baseline) || !nonnegative(r.assumptions?.fee_bps) || !nonnegative(r.assumptions?.slip_bps) ||
+      !Array.isArray(r.trials) || !r.trials.every((t) =>
+        regimes(t?.regimes) && Number.isFinite(t.first?.ret_pct) && Number.isFinite(t.second?.ret_pct))) return false;
+  if (r.selected == null) return r.check == null && r.stress == null;
+  return regimes(r.selected) && summary(r.check) && summary(r.stress) &&
+    nonnegative(r.check.winrate) && r.check.winrate <= 1 &&
+    nonnegative(r.check.max_dd_pct) && Number.isFinite(r.check.avg_r);
 }
 function emptyLabReport(reading) {
   // The API returns an empty object when no report was saved.
@@ -1173,6 +1225,7 @@ function showLabReport(reading, pair) {
   report(reading);
 }
 function refreshLabReport() {
+  if (!labReportVisible(symbol)) return;
   if (labRunningPair !== null) {
     $("result").innerHTML = empty(labRunningPair === symbol
       ? "Загружаю историю и сравниваю варианты…"
@@ -1581,9 +1634,11 @@ async function start() {
   });
   const resume = () => {
     if (document.hidden) return;
+    const wasSuspended = autopilotPageSuspended;
     autopilotPageSuspended = false;
     tick = 0;
     refresh();
+    if (wasSuspended && labReportVisible(symbol)) refreshLabReport();
   };
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && autopilotPageSuspended) resume();

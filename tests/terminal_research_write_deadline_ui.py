@@ -59,7 +59,9 @@ async def main():
                         if reply_kind == "gateway":
                             return await r.fulfill(status=502, body="Bad Gateway")
                         if reply_kind == "malformed":
-                            return await r.fulfill(json={"ok": True})
+                            incomplete = reading("BTCUSDT")
+                            del incomplete["report"]["baseline"]["trades"]
+                            return await r.fulfill(json=incomplete)
                         await release.wait()
                         try:
                             return await r.fulfill(json=saved)

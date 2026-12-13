@@ -27,7 +27,7 @@ async def check(width, applied):
                 Object.defineProperty(AbortSignal, 'timeout', {value: undefined});
                 const realTimeout = window.setTimeout;
                 window.setTimeout = (fn, ms, ...args) =>
-                    realTimeout(fn, ms === 20000 ? 170 : ms, ...args);
+                    realTimeout(fn, ms === 20000 ? 900 : ms, ...args);
             """)
             proof = json.dumps(header()["X-Init-Data"])
 
@@ -59,7 +59,25 @@ async def check(width, applied):
                 await page.click("#autopilotToggle")
                 await page.click("#autopilotConfirm")
                 await asyncio.wait_for(attempted.wait(), 2)
-                await page.get_by_text("Проверьте статус перед повтором:").wait_for(timeout=1500)
+                pending = await page.evaluate("""() => {
+                    const state = document.querySelector("#autopilotData").textContent;
+                    const close = document.querySelector("#autopilotCancel");
+                    const closeLabel = close.textContent;
+                    close.click();
+                    document.querySelector('body > nav [data-go=markets]').click();
+                    document.querySelector('body > nav [data-go=lab]').click();
+                    return {state, closeLabel, returned: document.querySelector("#autopilotData").textContent,
+                      refreshDisabled: document.querySelector("#autopilotRefresh").disabled,
+                      toggleHidden: document.querySelector("#autopilotToggle").hidden};
+                }""")
+                assert pending == {
+                    "state": "Сохраняем настройку демо-автотрейда…",
+                    "closeLabel": "Закрыть",
+                    "returned": "Сохраняем настройку демо-автотрейда…",
+                    "refreshDisabled": True,
+                    "toggleHidden": True,
+                }
+                await page.get_by_text("Проверьте статус перед повтором:").wait_for(timeout=1700)
                 status = "Разрешён настройками" if applied else "Выключен настройками"
                 await page.get_by_text(status).wait_for(timeout=1500)
                 label = "Остановить демо-автотрейд" if applied else "Запустить демо-автотрейд"

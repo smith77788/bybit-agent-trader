@@ -11,11 +11,11 @@ import secrets
 import time
 from dataclasses import asdict
 from pathlib import Path
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
-from . import terminal, research
+from . import book_stream, terminal, research
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
 
 log = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ def verify_init_data(init_data: str, bot_token: str, max_age: int = MAX_AGE) -> 
         return None
 
 
-def build_app(S, ENG, AGENT, notify, bot_name="") -> web.Application:
+def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.upstream) -> web.Application:
     app = web.Application(client_max_size=256 * 1024)
 
     actions = {
@@ -159,6 +159,74 @@ def build_app(S, ENG, AGENT, notify, bot_name="") -> web.Application:
         raw = await cached("book", symbol, 2, ENG.ex.orderbook, symbol, 25)
         return web.json_response(dict(bids=raw.get("b", [])[:12], asks=raw.get("a", [])[:12],
                                       ts=raw.get("ts"), server_ts=time.time_ns() // 1_000_000))
+
+    hub = book_stream.Hub(book_connect)
+    app.on_shutdown.append(hub.shutdown)
+
+    async def book_socket(request):
+        # Browser WebSocket has no custom headers. Require same origin and a
+        # signed first frame; never put Telegram credentials in a URL.
+        try:
+            origin = urlsplit(request.headers.get("Origin", ""))
+            if origin.netloc != request.host or origin.scheme not in {"https", "http"}:
+                return web.Response(status=403)
+        except ValueError:
+            return web.Response(status=403)
+        if len(hub.sockets) >= 24:
+            return web.Response(status=503)
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8192)
+        if not ws.can_prepare(request).ok:
+            return web.Response(status=400)
+        hub.sockets.add(ws)
+        symbol = None
+        try:
+            await ws.prepare(request)
+            msg = await ws.receive(timeout=3)
+            if msg.type != WSMsgType.TEXT:
+                return ws
+            hello = json.loads(msg.data)
+            if not isinstance(hello, dict) or not isinstance(hello.get("init"), str):
+                return ws
+            user = verify_init_data(hello["init"], S.telegram_token)
+            if not user or user["id"] not in S.allowed_user_ids:
+                await ws.close(code=1008)
+                return ws
+            wanted = terminal.symbol_of(hello.get("symbol"))
+            book = hub.acquire(wanted)
+            if not book:
+                await ws.close(code=1013)
+                return ws
+            symbol = wanted
+            loop = asyncio.get_running_loop()
+            # Periodically re-authenticate long sessions; the browser opens a
+            # fresh socket only while the selected market is visible.
+            deadline = loop.time() + 300
+            last = object()
+            while loop.time() < deadline:
+                data = book.payload()
+                version = (book.u, book.seq, book.ts) if data else None
+                if version != last:
+                    await asyncio.wait_for(ws.send_json(data or {"type": "unavailable", "symbol": symbol}), 3)
+                    last = version
+                try:
+                    # Receive control frames/peer close; never accept any commands
+                    # after the single authenticated selection.
+                    msg = await ws.receive(timeout=0.25)
+                except TimeoutError:
+                    continue
+                if msg.type in {WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR}:
+                    break
+                await ws.close(code=1008)
+                break
+        except (ValueError, TypeError, TimeoutError, terminal.InputError, ConnectionError):
+            pass
+        finally:
+            if symbol:
+                await hub.release(symbol)
+            hub.sockets.discard(ws)
+            if ws.prepared and not ws.closed:
+                await ws.close()
+        return ws
 
     async def lab(request):
         if request.method == "GET":
@@ -363,6 +431,7 @@ def build_app(S, ENG, AGENT, notify, bot_name="") -> web.Application:
     app.router.add_static("/static/", STATIC, show_index=False)
     app.router.add_get("/api/markets", market)
     app.router.add_get("/api/book", book)
+    app.router.add_get("/market-stream", book_socket)
     app.router.add_get("/api/lab", lab)
     app.router.add_post("/api/lab", lab)
     app.router.add_get("/api/favorites", favorites)

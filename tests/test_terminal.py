@@ -56,12 +56,16 @@ class Quotes:
                    for side, sign in (("b", -1), ("a", 1))}}
 
 
-def terminal_app(tmp):
+async def no_book_network(_book):
+    await asyncio.Event().wait()
+
+
+def terminal_app(tmp, *, book_connect=no_book_network):
     s = Settings(telegram_token="test-local", allowed_user_ids={42, 43}, data_dir=tmp)
     ex = PaperExchange(Quotes(), tmp / "paper.json", 1000, s.fee_bps)
     engine = Engine(s, ex)
     agent = TraderAgent(engine)
-    app = webapp.build_app(s, engine, agent, AsyncMock(), "test_bot")
+    app = webapp.build_app(s, engine, agent, AsyncMock(), "test_bot", book_connect=book_connect)
     return app, engine, agent
 
 

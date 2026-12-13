@@ -170,12 +170,13 @@ function gate(message) {
   }
 }
 $("retry").onclick = () => location.reload();
-async function api(path, body) {
+async function api(path, body, options = {}) {
   if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
-  const signal =
+  const signal = options.signal ?? (
     typeof AbortSignal.timeout === "function"
       ? AbortSignal.timeout(path === "lab" || path === "chat" ? 180000 : 20000)
-      : undefined;
+      : undefined
+  );
   const r = await fetch("/api/" + path, {
     signal,
     method: body === undefined ? "GET" : "POST",
@@ -190,6 +191,7 @@ async function api(path, body) {
     );
   });
   const data = await r.json().catch(() => null);
+  if (options.current && !options.current()) throw Error("Запрос больше не актуален");
   if (r.status === 403) {
     $("sheet").close();
     gate("Вход недоступен. Откройте новую ссылку через /app с разрешённого Telegram-аккаунта.");
@@ -252,10 +254,7 @@ function navigation(next, preserveScroll = false) {
   if (!account) return;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
-  if (next !== tab) {
-    autopilotView++;
-    autopilotStatus = null;
-  }
+  if (next !== tab) invalidateAutopilotStatus();
   tab = next;
   if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
@@ -873,6 +872,7 @@ function report({ report: r, symbol: s, ts }) {
     <small>${r.bars} свечей · комиссия ${r.assumptions.fee_bps} б.п. · проскальзывание ${r.assumptions.slip_bps} б.п. на сторону. Фандинг исключён. Симуляция не меняет торговлю и не гарантирует прибыль.</small>
   </div>`;
 }
+const AUTOPILOT_READ_TIMEOUT_MS = 12000;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
 function autopilotAccountReady() {
   return account?.mode === "paper" && !stateError && !account.account_error;
@@ -898,9 +898,13 @@ function updateAutopilotToggle() {
   b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && !!(account?.halted || account?.paused));
   b.textContent = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
 }
+function abortAutopilotRead() {
+  autopilotRequest?.controller.abort();
+  autopilotRequest = null;
+}
 function invalidateAutopilotStatus() {
   autopilotView++;
-  autopilotRequest = null;
+  abortAutopilotRead();
   autopilotStatus = null;
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
@@ -921,16 +925,22 @@ async function loadAutopilotStatus(manual = false) {
     invalidateAutopilotStatus();
     view = autopilotView;
   }
-  const request = {view};
+  const controller = new AbortController();
+  const request = {view, controller};
+  const timeout = setTimeout(() => controller.abort(), AUTOPILOT_READ_TIMEOUT_MS);
   autopilotRequest = request;
   refresh.disabled = true;
   if (manual || !target.textContent) target.textContent = "Читаем статус…";
   try {
-    const status = await api("autopilot");
+    const status = await api("autopilot", undefined, {signal: controller.signal, current: present});
     if (!present() || account.mode !== "paper" || stateError || account.account_error) return;
     if (typeof status.enabled !== "boolean" ||
         ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error("Некорректный статус");
+    // Observed permission or intent changes supersede the open confirmation.
+    // A normal poll with unchanged controls must not interrupt the user.
+    if (sheet.open && sheet.querySelector("#autopilotConfirm") &&
+        (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
     autopilotStatus = status;
     updateAutopilotToggle();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
@@ -945,6 +955,7 @@ async function loadAutopilotStatus(manual = false) {
       target.textContent = "Статус недоступен";
     }
   } finally {
+    clearTimeout(timeout);
     if (autopilotRequest === request) autopilotRequest = null;
     if (present()) refresh.disabled = false;
   }
@@ -970,7 +981,7 @@ $("autopilotToggle").onclick = () => {
       throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
     }
     autopilotSaving = true;
-    autopilotRequest = null;
+    abortAutopilotRead();
     autopilotView++;
     autopilotStatus = null;
     updateAutopilotToggle();

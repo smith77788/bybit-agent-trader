@@ -24,6 +24,7 @@ async def check():
             auth = json.dumps(header()["X-Init-Data"])
             writes,errors=[],[]
             hold_status = fail_state = pause_state = fail_status = False
+            status_override = None
             pending, release = asyncio.Event(), asyncio.Event()
             page.on("pageerror",lambda e:errors.append(str(e)))
             async def route(r):
@@ -35,6 +36,9 @@ async def check():
                         return await r.fulfill(response=response, json={**await response.json(), "paused":True})
                     if fail_status and r.request.method == "GET" and r.request.url.endswith("/api/autopilot"):
                         return await r.fulfill(status=503, json={"error":"test status failure"})
+                    if status_override is not None and r.request.method == "GET" and r.request.url.endswith("/api/autopilot"):
+                        response = await r.fetch()
+                        return await r.fulfill(response=response, json={**await response.json(), **status_override})
                     if hold_status and r.request.method == "GET" and r.request.url.endswith("/api/autopilot"):
                         pending.set()
                         await release.wait()
@@ -78,6 +82,21 @@ async def check():
             await page.get_by_text("Выключен настройками").wait_for()
             assert not await page.locator("#autopilotConfirm").is_visible()
             assert not writes
+            await button.click()
+            await page.evaluate("loadAutopilotStatus()")
+            assert await page.locator("#autopilotConfirm").is_visible(), "Unchanged status dismissed valid confirmation"
+            await page.click("#autopilotCancel")
+            # A second session or a changed permission can supersede local consent.
+            for changed_status in ({"enabled": True}, {"paper_control": False}):
+                await button.click()
+                status_override = changed_status
+                await page.evaluate("loadAutopilotStatus()")
+                assert not await page.locator("#autopilotConfirm").is_visible(), "Changed status retained obsolete confirmation"
+                status_override = None
+                await page.evaluate("loadAutopilotStatus()")
+                await page.get_by_text("Выключен настройками").wait_for()
+                assert not await page.locator("#autopilotConfirm").is_visible()
+                assert not writes
             await button.click()
             fail_state = True
             await page.evaluate("loadState()")

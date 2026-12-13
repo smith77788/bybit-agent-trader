@@ -931,6 +931,10 @@ async function loadAutopilotStatus(manual = false) {
     if (typeof status.enabled !== "boolean" ||
         ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error("Некорректный статус");
+    // Observed permission or intent changes supersede the open confirmation.
+    // A normal poll with unchanged controls must not interrupt the user.
+    if (sheet.open && sheet.querySelector("#autopilotConfirm") &&
+        (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
     autopilotStatus = status;
     updateAutopilotToggle();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";

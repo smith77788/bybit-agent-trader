@@ -1093,7 +1093,7 @@ async function loadAutopilotStatus(manual = false) {
   }
 }
 $("autopilotRefresh").onclick = () => {
-  if (autopilotAccountStale()) void loadState();
+  if (autopilotAccountStale() || (account?.mode === "paper" && !autopilotAccountReady())) void loadState();
   void loadAutopilotStatus(true);
 };
 $("autopilotToggle").onclick = () => {

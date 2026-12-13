@@ -252,6 +252,7 @@ function navigation(next, preserveScroll = false) {
   if (!account) return;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
+  if (next !== tab) autopilotView++;
   tab = next;
   if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
@@ -272,7 +273,9 @@ function navigation(next, preserveScroll = false) {
   if (tab === "lab") {
     $("labSymbol").innerHTML = pair(symbol);
     $("labInterval").textContent = period(account.interval) + " · до 5000 свечей";
-    if (!running) lastExperiment();
+    if ($("labResearch").open && !running) lastExperiment();
+    $("autopilotData").replaceChildren();
+    loadAutopilotStatus();
   }
   if (!preserveScroll) window.scrollTo(0, 0);
 }
@@ -320,11 +323,13 @@ async function loadState() {
     $("mode").classList.toggle("live", account.mode === "live");
     if (tab === "account") renderAccount();
     if (tab === "agent" && !sending) renderAgent();
+    if (tab === "lab" && (account.mode !== "paper" || account.account_error)) loadAutopilotStatus();
     if (tab === "trade" && tool === "positions") renderTool();
   } catch (e) {
     stateError = "Состояние счёта не обновлено. " + e.message;
     if (!account) gate(stateError);
     else if (tab === "account") renderAccount();
+    else if (tab === "lab") loadAutopilotStatus();
   } finally {
     accountBusy = false;
     warnings();
@@ -591,7 +596,7 @@ function renderTool() {
     ${line("Риск стратегии", pct(account.limits.risk_per_trade_pct).replace("+", ""))}
     ${line("Дневной лимит потерь", account.limits.daily_loss_pct + "%")}
     ${line("Ордеров за день", account.orders_today + " / " + account.limits.max_orders_per_day)}
-    <p>${esc(a.why)}</p><button class="secondary" data-go="lab">Проверить на истории</button></div>`;
+    <p>${esc(a.why)}</p><button class="secondary" data-go="lab" data-research>Проверить на истории</button></div>`;
   $("insight").innerHTML = html;
 }
 
@@ -840,7 +845,48 @@ function report({ report: r, symbol: s, ts }) {
     <small>${r.bars} свечей · комиссия ${r.assumptions.fee_bps} б.п. · проскальзывание ${r.assumptions.slip_bps} б.п. на сторону. Фандинг исключён. Симуляция не меняет торговлю и не гарантирует прибыль.</small>
   </div>`;
 }
+let autopilotView = 0, autopilotRequest = null;
+async function loadAutopilotStatus(manual = false) {
+  const view = autopilotView;
+  const present = () => view === autopilotView && tab === "lab" && $("gate").hidden;
+  const target = $("autopilotData"), refresh = $("autopilotRefresh");
+  if (!present()) return;
+  if (account.mode !== "paper" || stateError || account.account_error) {
+    target.textContent = account.mode !== "paper" ? "Сводка доступна только на демосчёте." : "Статус недоступен";
+    refresh.disabled = false;
+    return;
+  }
+  if (autopilotRequest?.view === view) return;
+  const request = {view};
+  autopilotRequest = request;
+  refresh.disabled = true;
+  if (manual || !target.textContent) target.textContent = "Читаем статус…";
+  try {
+    const status = await api("autopilot");
+    if (!present() || account.mode !== "paper" || stateError || account.account_error) return;
+    if (typeof status.enabled !== "boolean" ||
+        ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
+      throw new Error("Некорректный статус");
+    const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
+    target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
+      ${facts([["Пар за проход (лимит)", status.scan_top],
+        ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
+      <p class="muted">${account.halted || account.paused
+        ? "Счёт на паузе. Это не подтверждение работы сканера."
+        : "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция."}</p>`;
+  } catch {
+    if (present()) target.textContent = "Статус недоступен";
+  } finally {
+    if (autopilotRequest === request) autopilotRequest = null;
+    if (present()) refresh.disabled = false;
+  }
+}
+$("autopilotRefresh").onclick = () => loadAutopilotStatus(true);
+
 let labRequest = 0;
+$("labResearch").addEventListener("toggle", () => {
+  if (tab === "lab" && $("labResearch").open && !running) lastExperiment();
+});
 async function lastExperiment() {
   const id = ++labRequest;
   try {
@@ -1055,6 +1101,7 @@ document.addEventListener("click", (event) => {
   if (!b || !account) return;
   const d = b.dataset;
   if (d.go) navigation(d.go);
+  if (d.research !== undefined && tab === "lab") $("labResearch").open = true;
   if (d.symbol) choose(d.symbol, tab === "markets" && pageBeforeMarkets === "lab" ? "lab" : "trade",
     !!b.closest("#marketRail"));
   if (d.iv && d.iv !== interval) {
@@ -1099,11 +1146,12 @@ document.addEventListener("click", (event) => {
         ["Закрытие", date(a.close_time)],
       ])}
       <p>Это сигнал правил по закрытой свече до проверки размера позиции и лимитов счёта.</p>
-      <button id="checkInLab" class="primary">В лабораторию</button>`,
+      <button id="checkInLab" class="primary">Проверка на истории</button>`,
     );
     $("checkInLab").onclick = () => {
       sheet.close();
       navigation("lab");
+      $("labResearch").open = true;
     };
   }
   if (d.prompt != null) {
@@ -1139,6 +1187,7 @@ async function start() {
     if (tick % 5 === 0) {
       loadState();
       if (tab === "trade") loadChart();
+      else if (tab === "lab") loadAutopilotStatus();
     }
     if (tick % 3 === 0 && (tab === "markets" || tab === "trade")) loadMarkets();
     if (tab === "trade" && tool === "book") {

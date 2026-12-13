@@ -10,13 +10,15 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright
 
 from test_terminal import terminal_app, header
+from tradebot.autopilot import Autopilot, register_routes
 
 
 async def check():
     with TemporaryDirectory() as d, TemporaryDirectory() as images:
         target = Path(os.getenv("SCREENSHOTS", images))
         target.mkdir(parents=True, exist_ok=True)
-        app, engine, _ = terminal_app(Path(d))
+        app, engine, agent = terminal_app(Path(d))
+        register_routes(app, Autopilot(engine, agent), None)
         async with TestServer(app) as server, async_playwright() as pw:
             browser = await pw.chromium.launch(executable_path=shutil.which("chromium"))
             page = await browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
@@ -106,6 +108,8 @@ async def check():
             await page.click("nav [data-go=agent]")
             await snap("agent")
             await page.click("nav [data-go=lab]")
+            await page.get_by_text("Выключен настройками").wait_for()
+            await page.click("#labResearch > summary")
             await page.click("#experiment")
             await page.wait_for_selector("#result details")
             await snap("lab")

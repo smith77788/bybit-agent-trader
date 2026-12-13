@@ -186,8 +186,16 @@
         </form>
       </section>
       <section id="lab" class="page" hidden>
-        <h1>Лаборатория</h1>
-        <div class="panel">
+        <h1>Автотрейдинг</h1>
+        <div class="panel autopilot-summary">
+          <div class="row">
+            <h2>Демо · состояние</h2>
+            <button type="button" id="autopilotRefresh" class="secondary">Обновить</button>
+          </div>
+          <div id="autopilotData" aria-live="polite"></div>
+        </div>
+        <details id="labResearch" class="panel">
+          <summary>Проверка стратегии на истории</summary>
           <div class="row">
             <button id="labSymbol" data-go="markets"></button><span class="muted" id="labInterval"></span>
           </div>
@@ -196,8 +204,8 @@
             повторим расчёт с удвоенными расходами.
           </p>
           <button class="primary block" id="experiment">Запустить проверку</button>
-        </div>
-        <div id="result" aria-live="polite"></div>
+          <div id="result" aria-live="polite"></div>
+        </details>
       </section>
       <section id="account" class="page" hidden>
         <div class="row">
@@ -229,7 +237,7 @@
         <svg><use href="#spark" /></svg>Агент
       </button>
       <button data-go="lab">
-        <svg><use href="#flask" /></svg>Лаборатория
+        <svg><use href="#flask" /></svg>Автотрейд
       </button>
       <button data-go="account">
         <svg><use href="#wallet" /></svg>Активы

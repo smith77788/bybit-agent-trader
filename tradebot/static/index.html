@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#0b0e14" />
+    <meta name="theme-color" content="#0e1518" />
     <meta name="bot" content="__BOT_NAME__" />
     <meta name="release" content="__BUILD__" />
     <title>BITCHANGE · Торговый терминал</title>
@@ -19,8 +19,8 @@
   <body>
     <svg hidden xmlns="http://www.w3.org/2000/svg">
       <symbol id="mark" viewBox="0 0 36 36">
-        <path fill="#87dcff" d="M10 3h17l6 6-5 8H15l3-6h6l1-2H7z" />
-        <path fill="#4d8aff" d="M6 13h9L8 27h13l2-3H12l3-5h14l3 5-6 9H2l-2-7z" />
+        <path fill="#b6eee1" d="M10 3h17l6 6-5 8H15l3-6h6l1-2H7z" />
+        <path fill="#67baad" d="M6 13h9L8 27h13l2-3H12l3-5h14l3 5-6 9H2l-2-7z" />
       </symbol>
       <symbol id="candles" viewBox="0 0 24 24">
         <path d="M7 3v4m0 9v5M17 3v7m0 8v3" />
@@ -83,6 +83,20 @@
       <div id="warning" role="status" hidden></div>
       <section id="trade">
         <div class="workspace">
+          <aside id="marketRail" class="market-rail" aria-label="Быстрый выбор инструмента">
+            <header class="rail-heading">
+              <div><span class="rail-kicker">BYBIT · PERPETUAL</span><h2>Рынки</h2></div>
+              <button class="icon" data-go="markets" aria-label="Открыть полный список рынков">
+                <svg><use href="#arrow" /></svg>
+              </button>
+            </header>
+            <label class="rail-search">
+              <svg aria-hidden="true"><use href="#search" /></svg>
+              <input id="railQuery" type="search" placeholder="Найти пару" aria-label="Поиск пары в терминале" autocomplete="off" />
+            </label>
+            <div class="rail-meta"><span>Пара / цена</span><span>24 ч</span></div>
+            <div id="railPairs"></div>
+          </aside>
           <div class="chartPane">
             <div class="row pairhead">
               <button id="pair" data-go="markets" aria-label="Выбрать инструмент"></button>

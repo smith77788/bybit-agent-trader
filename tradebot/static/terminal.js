@@ -66,8 +66,8 @@ const release = document.querySelector("meta[name=release]").content;
 tg?.ready();
 tg?.expand();
 if (tg?.isVersionAtLeast?.("6.9")) {
-  tg.setHeaderColor("#0b0e14");
-  tg.setBackgroundColor("#0b0e14");
+  tg.setHeaderColor("#0e1518");
+  tg.setBackgroundColor("#0e1518");
 }
 
 function gate(message) {
@@ -158,7 +158,7 @@ function warnings() {
         account?.mission_full?.status === "active"),
   );
 }
-function navigation(next) {
+function navigation(next, preserveScroll = false) {
   if (!account) return;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
@@ -183,7 +183,7 @@ function navigation(next) {
     $("labInterval").textContent = period(account.interval) + " · до 5000 свечей";
     if (!running) lastExperiment();
   }
-  window.scrollTo(0, 0);
+  if (!preserveScroll) window.scrollTo(0, 0);
 }
 function back() {
   if ($("sheet").open) {
@@ -197,7 +197,7 @@ function back() {
   navigation("trade");
 }
 tg?.BackButton?.onClick(back);
-function choose(sym, target = "trade") {
+function choose(sym, target = "trade", preserveScroll = false) {
   if (symbol !== sym) {
     symbol = sym;
     book = null;
@@ -208,7 +208,7 @@ function choose(sym, target = "trade") {
     chart?.reset();
   }
   $("filter").value = "";
-  navigation(target);
+  navigation(target, preserveScroll);
 }
 
 async function loadState() {
@@ -266,8 +266,39 @@ function renderQuote() {
   $("quote").innerHTML = `<div><div class="price">${px(q?.price)}</div>
     <div class="change"><span class="badge ${tone(change)}">${pct(change)}</span>за 24 ч</div></div>
     <div class="stat">${stats.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("")}</div>`;
+  renderMarketRail();
   warnings();
 }
+const desktopRail = matchMedia("(min-width: 1180px)");
+function renderMarketRail() {
+  if (!desktopRail.matches || document.body.classList.contains("wide")) return;
+  const host = $("railPairs");
+  const query = $("railQuery").value.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  const focus = host.contains(document.activeElement) ? document.activeElement.dataset.symbol : "";
+  const scroll = host.scrollTop;
+  const fav = new Set(favorites);
+  const filtered = tickers.filter((t) => t.symbol.includes(query));
+  const rows = [
+    ...filtered.filter((t) => fav.has(t.symbol)),
+    ...filtered.filter((t) => !fav.has(t.symbol)),
+  ].slice(0, 40);
+  const age = Date.now() / 1000 - marketTime;
+  host.innerHTML = marketError || !Number.isFinite(age) || age >= 25 || age < -5
+    ? empty(marketError ? "Котировки недоступны" : "Ожидаем свежие котировки")
+    : rows.map((t) => {
+      const current = t.symbol === symbol;
+      const change = missing(t.change) ? null : t.change * 100;
+      return `<button class="rail-pair" data-symbol="${esc(t.symbol)}" aria-current="${current}">
+        <span><b>${esc(t.symbol.slice(0, -4))} <small>USDT</small></b><small>${px(t.price)}</small></span>
+        <span class="badge ${tone(change)}">${pct(change)}</span></button>`;
+    }).join("") || empty("Пары не найдены");
+  if (focus) [...host.querySelectorAll("button")].find((b) => b.dataset.symbol === focus)?.focus({preventScroll:true});
+  host.scrollTop = scroll;
+}
+$("railQuery").oninput = renderMarketRail;
+desktopRail.addEventListener("change", () => {
+  if (tab === "trade" && account) renderMarketRail();
+});
 function renderMarkets() {
   const query = $("filter")
     .value.replace(/[^a-z0-9]/gi, "")
@@ -351,7 +382,10 @@ $("wide").onclick = () => {
   $("wide").innerHTML = icon(wide ? "close" : "expand");
   $("wide").setAttribute("aria-label", wide ? "Свернуть график" : "Развернуть график");
   if (wide) tg?.BackButton?.show();
-  else tg?.BackButton?.hide();
+  else {
+    tg?.BackButton?.hide();
+    renderMarketRail();
+  }
   window.scrollTo(0, 0);
 };
 $("indicator").onclick = () => {
@@ -895,7 +929,8 @@ document.addEventListener("click", (event) => {
   if (!b || !account) return;
   const d = b.dataset;
   if (d.go) navigation(d.go);
-  if (d.symbol) choose(d.symbol, tab === "markets" && pageBeforeMarkets === "lab" ? "lab" : "trade");
+  if (d.symbol) choose(d.symbol, tab === "markets" && pageBeforeMarkets === "lab" ? "lab" : "trade",
+    !!b.closest("#marketRail"));
   if (d.iv && d.iv !== interval) {
     interval = d.iv;
     candles = null;
@@ -977,8 +1012,10 @@ async function start() {
     }
     if (tick % 3 === 0 && (tab === "markets" || tab === "trade")) loadMarkets();
     if (tab === "trade" && tool === "book") loadBook();
-    if (tab === "trade" && tool === "context" && Date.now() / 1000 - marketTime >= 25
-        && $("insight").querySelector(".market-context")) renderTool();
+    if (tab === "trade" && Date.now() / 1000 - marketTime >= 25) {
+      if (tool === "context" && $("insight").querySelector(".market-context")) renderTool();
+      if ($("railPairs").querySelector(".rail-pair")) renderMarketRail();
+    }
     tick++;
   }
   setInterval(refresh, 2000);

@@ -3,25 +3,28 @@
 function createMarketChart(root, legend) {
   const L = window.LightweightCharts;
   if (!L) throw Error("Не загрузился график. Переоткройте терминал.");
+  const css = getComputedStyle(document.documentElement);
+  const palette = (token) => css.getPropertyValue(token).trim();
+  const up = palette("--green"), down = palette("--red"), accent = palette("--blue");
   const chart = L.createChart(root, {
     autoSize: true,
     layout: {
-      background: { color: "#0b0e14" },
-      textColor: "#8190a7",
+      background: { color: palette("--bg") },
+      textColor: palette("--quiet"),
       fontFamily: "Inter, sans-serif",
       fontSize: 10,
     },
-    grid: { vertLines: { color: "#151b24" }, horzLines: { color: "#1a202a" } },
+    grid: { vertLines: { color: "#1a282d" }, horzLines: { color: "#223238" } },
     timeScale: { timeVisible: true, secondsVisible: false, borderVisible: false, rightOffset: 4 },
     rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.12, bottom: 0.24 } },
     handleScroll: { vertTouchDrag: false },
     localization: { locale: "ru-RU" },
   });
   const candles = chart.addCandlestickSeries({
-    upColor: "#2bd4a1",
-    downColor: "#ff5974",
-    wickUpColor: "#2bd4a1",
-    wickDownColor: "#ff5974",
+    upColor: up,
+    downColor: down,
+    wickUpColor: up,
+    wickDownColor: down,
     borderVisible: false,
   });
   const volume = chart.addHistogramSeries({
@@ -31,7 +34,7 @@ function createMarketChart(root, legend) {
   });
   volume.priceScale().applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
   const moving = [
-    [20, "#f3b85c"],
+    [20, palette("--gold")],
     [50, "#a890ff"],
   ].map(([period, color]) => ({
     period,
@@ -106,7 +109,7 @@ function createMarketChart(root, legend) {
           return {
             time,
             position: buy ? "belowBar" : "aboveBar",
-            color: "#76a8ff",
+            color: accent,
             shape: buy ? "arrowUp" : "arrowDown",
             text: buy ? "L" : "S",
           };
@@ -114,7 +117,7 @@ function createMarketChart(root, legend) {
         return {
           time,
           position: "aboveBar",
-          color: m.pnl >= 0 ? "#2bd4a1" : "#ff647c",
+          color: m.pnl >= 0 ? up : down,
           shape: "circle",
           text: m.text,
         };
@@ -124,9 +127,9 @@ function createMarketChart(root, legend) {
     lines = [];
     if (data.position) {
       for (const [field, color, title] of [
-        ["entry", "#7baaff", "Вход"],
-        ["stop", "#ff647c", "SL"],
-        ["tp", "#2bd4a1", "TP"],
+        ["entry", accent, "Вход"],
+        ["stop", down, "SL"],
+        ["tp", up, "TP"],
       ]) {
         const price = data.position[field];
         if (price > 0) lines.push(candles.createPriceLine({ price, color, lineWidth: 1, title }));

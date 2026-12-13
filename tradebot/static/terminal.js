@@ -1172,10 +1172,24 @@ function labReportVisible(pair) {
 }
 function validLabReport(reading) {
   const r = reading?.report;
-  return !!r && typeof reading.symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(reading.symbol) &&
-    Number.isFinite(reading.ts) && typeof r.interval === "string" && typeof r.summary === "string" &&
-    Array.isArray(r.trials) && Number.isFinite(r.baseline?.ret_pct) &&
-    Number.isFinite(r.assumptions?.fee_bps) && Number.isFinite(r.assumptions?.slip_bps);
+  const nonnegative = (n) => Number.isFinite(n) && n >= 0;
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  const validDate = (ms) => nonnegative(ms) && ms <= 8.64e15;
+  const summary = (row) => Number.isFinite(row?.ret_pct) && count(row.trades);
+  const regimes = (list) => Array.isArray(list) && list.length > 0 &&
+    list.every((name) => Object.prototype.hasOwnProperty.call(regimeNames, name));
+  if (!r || typeof reading.symbol !== "string" || !/^[A-Z0-9._-]{1,24}$/.test(reading.symbol) ||
+      !nonnegative(reading.ts) || !validDate(reading.ts * 1000) ||
+      typeof r.interval !== "string" || !r.interval || typeof r.summary !== "string" ||
+      !validDate(r.holdout_ts) || !validDate(r.last_ts) || r.holdout_ts > r.last_ts ||
+      !count(r.min_trades) || !nonnegative(r.max_dd) || !count(r.bars) ||
+      !summary(r.baseline) || !nonnegative(r.assumptions?.fee_bps) || !nonnegative(r.assumptions?.slip_bps) ||
+      !Array.isArray(r.trials) || !r.trials.every((t) =>
+        regimes(t?.regimes) && Number.isFinite(t.first?.ret_pct) && Number.isFinite(t.second?.ret_pct))) return false;
+  if (r.selected == null) return r.check == null && r.stress == null;
+  return regimes(r.selected) && summary(r.check) && summary(r.stress) &&
+    nonnegative(r.check.winrate) && r.check.winrate <= 1 &&
+    nonnegative(r.check.max_dd_pct) && Number.isFinite(r.check.avg_r);
 }
 function emptyLabReport(reading) {
   // The API returns an empty object when no report was saved.

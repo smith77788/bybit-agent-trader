@@ -16,7 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebAp
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import backtest, charts, config, research, voice
+from . import autopilot, backtest, charts, config, research, voice
 from .agents import REGIMES_RU
 from .engine import Engine
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
@@ -30,6 +30,7 @@ MODE_RU = {"paper": "📝 БУМАЖНЫЙ (виртуальные деньги)
 S: config.Settings
 ENG: Engine
 AGENT: TraderAgent
+AUTO: autopilot.Autopilot
 APP: Application
 PENDING: dict[str, tuple[str, float]] = {}   # id -> (symbol, время создания)
 
@@ -610,13 +611,25 @@ async def job_scan(ctx: ContextTypes.DEFAULT_TYPE):
             await notify(ctx, f"⚠️ {sym}: ошибка сканирования: {E(str(e))[:300]}")
 
 
+async def job_autopilot(ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        for m in await run(AUTO.tick):
+            await notify(ctx, E(m))
+        await run(AUTO.cleanup, await run(ENG.ex.positions))
+    except Exception as e:
+        if denied(e):
+            return
+        log.exception("autopilot failed")
+
+
 def main():
-    global S, ENG, AGENT, APP
+    global S, ENG, AGENT, AUTO, APP
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     S = config.load()
     ENG = Engine(S)
     AGENT = TraderAgent(ENG)
+    AUTO = autopilot.Autopilot(ENG, AGENT)
     for w in ENG.preflight():
         log.warning(w)
     log.info("Режим: %s", S.mode)
@@ -637,6 +650,7 @@ def main():
     app.job_queue.run_repeating(job_mission, interval=S.mission_tick_min * 60, first=120)
     app.job_queue.run_repeating(job_manage, interval=60, first=15)
     app.job_queue.run_repeating(job_scan, interval=S.scan_every_min * 60, first=60)
+    app.job_queue.run_repeating(job_autopilot, interval=S.scan_every_min * 60, first=90)
 
     async def hello(app_):
         async def web_notify(text):
@@ -645,7 +659,9 @@ def main():
                     await app_.bot.send_message(uid, text[:3900])
                 except Exception:
                     log.exception("notify failed")
-        app_.bot_data["web"] = await webapp.start_server(webapp.build_app(S, ENG, AGENT, web_notify, app_.bot.username), S.port)
+        web_app = webapp.build_app(S, ENG, AGENT, web_notify, app_.bot.username)
+        autopilot.register_routes(web_app, AUTO, web_notify)   # бэкенд-эндпоинты, не трогая webapp.py
+        app_.bot_data["web"] = await webapp.start_server(web_app, S.port)
         if S.webapp_url:
             try:
                 await app_.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Терминал", WebAppInfo(S.webapp_url)))

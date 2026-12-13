@@ -331,8 +331,11 @@ async function loadState() {
   if (accountBusy) return;
   accountBusy = true;
   const autopilotWasReady = autopilotAccountReady();
+  // Telegram WebViews without AbortSignal.timeout still need a bounded read.
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 20000);
   try {
-    const snapshot = await api("state");
+    const snapshot = await api("state", undefined, {signal:controller.signal});
     if (!Object.prototype.hasOwnProperty.call(modes, snapshot.mode) || !Array.isArray(snapshot.symbols))
       throw Error("Не получено состояние счёта");
     account = snapshot;
@@ -359,6 +362,7 @@ async function loadState() {
     if (tab === "account") renderAccount();
     else if (tab === "lab") loadAutopilotStatus();
   } finally {
+    clearTimeout(deadline);
     accountBusy = false;
     warnings();
   }

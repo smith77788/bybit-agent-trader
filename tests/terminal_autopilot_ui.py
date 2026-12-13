@@ -21,7 +21,7 @@ async def check():
             errors, traffic = [], []
             page.on("pageerror", lambda e: errors.append(str(e)))
             auth = json.dumps(header()["X-Init-Data"])
-            flags = {"enabled":False,"failed":False,"held":False,"bad":False}
+            flags = {"enabled":False,"failed":False,"held":False,"bad":False,"limits":{}}
             waiting = asyncio.Event()
             release = asyncio.Event()
             async def route(r):
@@ -38,7 +38,7 @@ async def check():
                         return await r.fulfill(json={"enabled":"false"})
                     return await r.fulfill(json={"enabled":flags["enabled"],"max_positions":2,
                         "max_orders_per_day":6,"orders_today":1,"min_turnover_musd":50,
-                        "scan_top":8,"max_spread_bps":8,"positions":[]})
+                        "scan_top":8,"max_spread_bps":8,"positions":[], **flags["limits"]})
                 if r.request.url.startswith("https://telegram.org/"):
                     return await r.fulfill(content_type="application/javascript",body=
                         "window.Telegram={WebApp:{ready(){},expand(){},initData:"+auth+"}}")
@@ -51,11 +51,29 @@ async def check():
             await page.get_by_role("heading", name="Автотрейдинг", exact=True).wait_for(timeout=900)
             await page.get_by_text("Выключен настройками").wait_for()
             assert "1 / 6" in await page.inner_text("#autopilotData")
+            rules = page.locator("#autopilotRules")
+            summary = rules.get_by_text("Правила отбора", exact=True)
+            assert await page.locator("#autopilotReceipt time").get_attribute("datetime")
+            assert await summary.is_visible(), "supported filter settings are missing from the demo UI"
+            assert not await rules.locator("div").first.is_visible()
+            await summary.click()
+            await rules.get_by_text("50 млн USDT", exact=True).wait_for()
+            await rules.get_by_text("8 б.п.", exact=True).wait_for()
+            await summary.focus()
+            flags["limits"] = {"max_positions":0,"min_turnover_musd":None,"max_spread_bps":"8"}
+            await page.evaluate("loadAutopilotStatus()")
+            assert await summary.evaluate("(el) => document.activeElement === el && el.parentElement.open")
+            assert await rules.get_by_text("0", exact=True).is_visible()
+            assert await rules.get_by_text("Не получено", exact=True).count() == 2
+            assert not await rules.get_by_text("50 млн USDT", exact=True).is_visible()
+            flags["limits"] = {}
             assert not await page.locator("#experiment").is_visible()
             flags["failed"] = True
             await page.click("#autopilotRefresh")
             await page.get_by_text("Статус недоступен").wait_for()
             assert "1 / 6" not in await page.inner_text("#autopilotData")
+            assert not await rules.is_visible()
+            assert await page.locator("#autopilotReceipt time").count() == 0
             flags.update(failed=False,bad=True)
             await page.click("#autopilotRefresh")
             await page.get_by_text("Статус недоступен").wait_for()
@@ -72,6 +90,8 @@ async def check():
             for width,height in [(320,667),(390,844),(430,932),(1280,840)]:
                 await page.set_viewport_size({"width":width,"height":height})
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert await summary.is_visible()
+                assert await rules.get_by_text("50 млн USDT", exact=True).is_visible()
             await page.locator("#labResearch > summary").click()
             assert await page.locator("#experiment").is_visible()
             assert all(method=="GET" for method,_ in traffic) and not errors and not engine.ex.positions()

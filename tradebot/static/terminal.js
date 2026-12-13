@@ -170,12 +170,13 @@ function gate(message) {
   }
 }
 $("retry").onclick = () => location.reload();
-async function api(path, body) {
+async function api(path, body, options = {}) {
   if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
-  const signal =
+  const signal = options.signal ?? (
     typeof AbortSignal.timeout === "function"
       ? AbortSignal.timeout(path === "lab" || path === "chat" ? 180000 : 20000)
-      : undefined;
+      : undefined
+  );
   const r = await fetch("/api/" + path, {
     signal,
     method: body === undefined ? "GET" : "POST",
@@ -190,6 +191,7 @@ async function api(path, body) {
     );
   });
   const data = await r.json().catch(() => null);
+  if (options.current && !options.current()) throw Error("Запрос больше не актуален");
   if (r.status === 403) {
     $("sheet").close();
     gate("Вход недоступен. Откройте новую ссылку через /app с разрешённого Telegram-аккаунта.");
@@ -252,7 +254,7 @@ function navigation(next, preserveScroll = false) {
   if (!account) return;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
-  if (next !== tab) autopilotView++;
+  if (next !== tab) invalidateAutopilotStatus();
   tab = next;
   if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
@@ -315,6 +317,7 @@ function choose(sym, target = "trade", preserveScroll = false) {
 async function loadState() {
   if (accountBusy) return;
   accountBusy = true;
+  const autopilotWasReady = autopilotAccountReady();
   try {
     account = await api("state");
     lastState = Date.now();
@@ -323,7 +326,10 @@ async function loadState() {
     $("mode").classList.toggle("live", account.mode === "live");
     if (tab === "account") renderAccount();
     if (tab === "agent" && !sending) renderAgent();
-    if (tab === "lab" && (account.mode !== "paper" || account.account_error)) loadAutopilotStatus();
+    if (tab === "lab") {
+      if (!autopilotWasReady || !autopilotAccountReady()) loadAutopilotStatus();
+      else updateAutopilotAvailability();
+    }
     if (tab === "trade" && tool === "positions") renderTool();
   } catch (e) {
     stateError = "Состояние счёта не обновлено. " + e.message;
@@ -714,6 +720,27 @@ $("privacy").onclick = () => {
   $("privacy").setAttribute("aria-pressed", String(hiddenMoney));
   renderAccount();
 };
+const MISSION_PRESETS = [
+  [5, 50],
+  [10, 100],
+  [20, 200],
+  [50, 500],
+];
+function missionControls(active) {
+  if (active)
+    return '<div class="panel"><h3>Задачи-миссии</h3><small>Идёт миссия — дождитесь её завершения или остановите её выше.</small></div>';
+  const presets = MISSION_PRESETS.map(
+    ([b, t]) => `<button data-mstart="${b}:${t}">${b}→${t}$</button>`,
+  ).join("");
+  return `<div class="panel"><h3>Задачи-миссии</h3>
+    <small>Возьми X → сделай Y. Бюджет — это максимальный убыток; агенты сами найдут пару и поведут миссию к цели (paper).</small>
+    <div class="segments mission-presets">${presets}</div>
+    <div class="row mission-custom">
+      <input id="mBudget" inputmode="decimal" autocomplete="off" placeholder="бюджет $" />
+      <input id="mTarget" inputmode="decimal" autocomplete="off" placeholder="цель $" />
+      <button class="primary" data-mstart="custom">Старт</button>
+    </div></div>`;
+}
 function renderAgent() {
   const s = account,
     m = s.mission_full;
@@ -742,7 +769,7 @@ function renderAgent() {
     ${line("Claude · агент", lastCall("chat"))}
     ${line("Claude · комитет", lastCall("committee"))}</div>
     <small>Сканер проверяет пары по расписанию. Комитет вызывается для оценки сделки. Просмотр графика не запускает Claude.</small></div>`;
-  $("mission").innerHTML = m
+  $("mission").innerHTML = (m
     ? `<div class="panel"><div class="row"><h3>Миссия №${m.id}</h3><span class="tag">${esc({ active: "Активна", done: "Выполнена", stopped: "Остановлена", failed: "Убыток", expired: "Срок истёк" }[m.status] || m.status)}</span></div>
     <b>${esc(m.goal)}</b>
     ${facts([
@@ -758,7 +785,7 @@ function renderAgent() {
       .map((l) => line(date(l.ts), l.text))
       .join("")}</details>
     ${m.status === "active" ? '<button class="danger" data-action="stop">Остановить миссию</button>' : ""}</div>`
-    : "";
+    : "") + missionControls(m?.status === "active");
   const messages = s.chat.concat(
     sending
       ? [
@@ -845,43 +872,181 @@ function report({ report: r, symbol: s, ts }) {
     <small>${r.bars} свечей · комиссия ${r.assumptions.fee_bps} б.п. · проскальзывание ${r.assumptions.slip_bps} б.п. на сторону. Фандинг исключён. Симуляция не меняет торговлю и не гарантирует прибыль.</small>
   </div>`;
 }
-let autopilotView = 0, autopilotRequest = null;
+const AUTOPILOT_READ_TIMEOUT_MS = 12000;
+let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
+function autopilotAccountReady() {
+  return account?.mode === "paper" && !stateError && !account.account_error;
+}
+function paperAutopilotView() {
+  return tab === "lab" && $("gate").hidden && autopilotAccountReady();
+}
+const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
+function autopilotAccountStale() {
+  const age = Date.now() - lastState;
+  return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
+}
+function autopilotStartBlocked() {
+  return autopilotAccountStale() || !!(account?.halted || account?.paused);
+}
+function autopilotReadinessText() {
+  if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
+  if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
+  return "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция.";
+}
+function updateAutopilotAvailability() {
+  updateAutopilotToggle();
+  if (autopilotStartBlocked() && !autopilotSaving && sheet.open &&
+      sheet.querySelector('#autopilotConfirm[data-intent="start"]')) sheet.close();
+  const note = $("autopilotData").querySelector("[data-autopilot-readiness]");
+  if (note) {
+    const next = autopilotReadinessText();
+    if (note.textContent !== next) note.textContent = next;
+  }
+}
+function updateAutopilotToggle() {
+  const b = $("autopilotToggle");
+  b.hidden = !paperAutopilotView() || autopilotStatus?.paper_control !== true;
+  b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && autopilotStartBlocked());
+  const label = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
+  if (b.textContent !== label) b.textContent = label;
+}
+const autopilotNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 6 });
+function renderAutopilotDetails(status) {
+  const rules = $("autopilotRules"), values = $("autopilotRuleValues"), receipt = $("autopilotReceipt");
+  if (!status) {
+    rules.hidden = receipt.hidden = true;
+    values.replaceChildren();
+    receipt.replaceChildren();
+    return;
+  }
+  const reading = (value, unit = "", integral = false) =>
+    Number.isFinite(value) && value >= 0 && (!integral || Number.isSafeInteger(value))
+      ? autopilotNumber.format(value) + unit
+      : "Не получено";
+  values.innerHTML =
+    line("Лимит демо-позиций", reading(status.max_positions, "", true)) +
+    line("Мин. оборот пары за 24 ч", reading(status.min_turnover_musd, " млн USDT")) +
+    line("Макс. спред", reading(status.max_spread_bps, " б.п."));
+  const now = new Date(), time = document.createElement("time");
+  time.dateTime = now.toISOString();
+  time.textContent = now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  receipt.replaceChildren("Статус получен в ", time);
+  rules.hidden = receipt.hidden = false;
+}
+function abortAutopilotRead() {
+  autopilotRequest?.controller.abort();
+  autopilotRequest = null;
+}
+function invalidateAutopilotStatus() {
+  autopilotView++;
+  abortAutopilotRead();
+  autopilotStatus = null;
+  renderAutopilotDetails(null);
+  if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
+  updateAutopilotToggle();
+}
 async function loadAutopilotStatus(manual = false) {
-  const view = autopilotView;
+  let view = autopilotView;
   const present = () => view === autopilotView && tab === "lab" && $("gate").hidden;
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
   if (account.mode !== "paper" || stateError || account.account_error) {
     target.textContent = account.mode !== "paper" ? "Сводка доступна только на демосчёте." : "Статус недоступен";
+    if (autopilotRequest || autopilotStatus) invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
-  if (autopilotRequest?.view === view) return;
-  const request = {view};
+  if (autopilotSaving || autopilotRequest?.view === view) return;
+  if (manual) {
+    invalidateAutopilotStatus();
+    view = autopilotView;
+  }
+  const controller = new AbortController();
+  const request = {view, controller};
+  const timeout = setTimeout(() => controller.abort(), AUTOPILOT_READ_TIMEOUT_MS);
   autopilotRequest = request;
   refresh.disabled = true;
   if (manual || !target.textContent) target.textContent = "Читаем статус…";
   try {
-    const status = await api("autopilot");
+    const status = await api("autopilot", undefined, {signal: controller.signal, current: present});
     if (!present() || account.mode !== "paper" || stateError || account.account_error) return;
     if (typeof status.enabled !== "boolean" ||
         ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error("Некорректный статус");
+    // Observed permission or intent changes supersede the open confirmation.
+    // A normal poll with unchanged controls must not interrupt the user.
+    if (sheet.open && sheet.querySelector("#autopilotConfirm") &&
+        (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
+    autopilotStatus = status;
+    renderAutopilotDetails(status);
+    updateAutopilotAvailability();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
-      <p class="muted">${account.halted || account.paused
-        ? "Счёт на паузе. Это не подтверждение работы сканера."
-        : "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция."}</p>`;
+      <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
   } catch {
-    if (present()) target.textContent = "Статус недоступен";
+    if (present()) {
+      invalidateAutopilotStatus();
+      view = autopilotView;
+      target.textContent = "Статус недоступен";
+    }
   } finally {
+    clearTimeout(timeout);
     if (autopilotRequest === request) autopilotRequest = null;
     if (present()) refresh.disabled = false;
   }
 }
-$("autopilotRefresh").onclick = () => loadAutopilotStatus(true);
+$("autopilotRefresh").onclick = () => {
+  if (autopilotAccountStale()) void loadState();
+  void loadAutopilotStatus(true);
+};
+$("autopilotToggle").onclick = () => {
+  const snapshot = autopilotStatus, view = autopilotView;
+  if (!paperAutopilotView() || snapshot?.paper_control !== true || autopilotSaving) return;
+  const enabled = !snapshot.enabled;
+  if (enabled && autopilotStartBlocked()) {
+    updateAutopilotAvailability();
+    return;
+  }
+  modal(
+    enabled ? "Запустить демо-автотрейд?" : "Остановить демо-автотрейд?",
+    `<p>${enabled
+      ? "Робот будет проверять рынок в фоне и при подходящем сигнале открывать виртуальную позицию. Реальные средства не используются."
+      : "Новые виртуальные позиции больше не будут открываться этим режимом. Уже открытые позиции не закрываются автоматически этой кнопкой."}</p>
+      <button type="button" class="primary" id="autopilotConfirm" data-intent="${enabled ? "start" : "stop"}">Подтвердить</button>
+      <button type="button" class="secondary" id="autopilotCancel">Отмена</button>`,
+  );
+  $("autopilotCancel").onclick = () => sheet.close();
+  $("autopilotConfirm").onclick = (event) => submit(event.currentTarget, async (active) => {
+    if (!active() || view !== autopilotView || !paperAutopilotView() || autopilotSaving ||
+        autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
+        (enabled && autopilotStartBlocked())) {
+      throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
+    }
+    autopilotSaving = true;
+    abortAutopilotRead();
+    autopilotView++;
+    autopilotStatus = null;
+    renderAutopilotDetails(null);
+    updateAutopilotToggle();
+    try {
+      const result = await api("autopilot", {enabled});
+      if (result?.paper_control !== true || result.enabled !== enabled)
+        throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
+      if (active()) sheet.close();
+      toast(enabled ? "Демо-режим включён. Ожидается фоновая проверка." : "Демо-режим выключен.");
+    } catch (e) {
+      // A lost reply is not evidence that the request failed. Do not replay it.
+      if (active()) sheet.close();
+      toast("Проверьте статус перед повтором: " + e.message);
+    } finally {
+      autopilotSaving = false;
+      loadAutopilotStatus(true);
+    }
+  });
+};
+
 
 let labRequest = 0;
 $("labResearch").addEventListener("toggle", () => {
@@ -1135,6 +1300,21 @@ document.addEventListener("click", (event) => {
     });
   if (d.action === "stop")
     confirmAction("Завершить миссию?", "Все позиции этой миссии будут закрыты по рынку.", "mission/stop");
+  if (d.mstart) {
+    let budget, target;
+    if (d.mstart === "custom") {
+      budget = parseFloat($("mBudget").value);
+      target = parseFloat($("mTarget").value);
+      if (!(budget > 0) || !(target > budget))
+        return toast("Нужно: бюджет больше 0 и цель больше бюджета");
+    } else [budget, target] = d.mstart.split(":").map(Number);
+    confirmAction(
+      "Запустить миссию?",
+      `Взять ${budget}$ и попробовать сделать ${target}$. Бюджет — это максимальный убыток; агенты сами поведут миссию к цели (paper).`,
+      "mission/start",
+      { budget, target },
+    );
+  }
   if (d.action === "analysis" && candles?.analysis) {
     const a = candles.analysis;
     modal(
@@ -1184,6 +1364,7 @@ async function start() {
   let tick = 0;
   function refresh() {
     if (document.hidden || !$("gate").hidden) return;
+    if (tab === "lab") updateAutopilotAvailability();
     if (tick % 5 === 0) {
       loadState();
       if (tab === "trade") loadChart();

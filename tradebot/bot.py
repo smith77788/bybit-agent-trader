@@ -116,7 +116,7 @@ HELP = """<b>Команды</b>
 async def cmd_start(u: Update, ctx):
     await u.message.reply_text(f"Режим: {MODE_RU[S.mode]}\nСимволы: {', '.join(S.symbols)}\n"
                                f"Комитет Claude: {'вкл' if S.anthropic_enabled else 'выкл'}\n\n{HELP}",
-                               parse_mode=ParseMode.HTML)
+                               parse_mode=ParseMode.HTML, reply_markup=menu_kb())
 
 
 def status_text() -> str:
@@ -451,12 +451,15 @@ async def send_trade_cards(ctx):
             iv = "5" if span <= 12 * 3_600_000 else ("15" if span <= 48 * 3_600_000 else "60")
             bars = min(1000, int(span * 1.6 / (int(iv) * 60_000)) + 20)
             c = await run(ENG.ex.candles, sym, iv, bars, t_out + int(span * 0.3))
-            png = await run(charts.trade_card, sym, e.get("side", "Buy") if e.get("side") in ("Buy", "Sell") else
-                            ("Buy" if e.get("side") == "Sell" else "Buy"),
-                            c, float(e.get("avgEntryPrice") or e.get("entry") or 0),
-                            float(e.get("avgExitPrice") or e.get("exit") or 0), t_in, t_out,
-                            float(e.get("closedPnl") or 0), float(e.get("qty") or e.get("closedSize") or 0),
-                            None, S.mode)
+            entry = float(e.get("avgEntryPrice") or e.get("entry") or 0)
+            exit_ = float(e.get("avgExitPrice") or e.get("exit") or 0)
+            pnl = float(e.get("closedPnl") or 0)
+            # направление позиции выводим из цен и PnL (у Bybit поле side в closed-pnl — сторона закрывающего ордера)
+            direction = "Buy" if exit_ == entry and e.get("side") != "Sell" else ("Buy" if (exit_ - entry) * pnl > 0 else "Sell")
+            if e.get("reason"):            # бумажный счёт хранит сторону позиции
+                direction = e.get("side", direction)
+            png = await run(charts.trade_card, sym, direction, c, entry, exit_, t_in, t_out, pnl,
+                            float(e.get("qty") or e.get("closedSize") or 0), None, S.mode)
             for uid in S.allowed_user_ids:
                 await ctx.bot.send_photo(uid, png, caption=f"{sym}: {float(e.get('closedPnl') or 0):+.2f} USDT")
         except Exception:

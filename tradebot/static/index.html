@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Торговый терминал</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <style>
   :root {
     --bg: var(--tg-theme-bg-color, #0f1115); --fg: var(--tg-theme-text-color, #e8eaed);
@@ -15,7 +16,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; font: 15px/1.45 -apple-system, system-ui, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); }
   header { display: flex; gap: 6px; padding: 8px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
-  header button { flex: 1; padding: 8px 4px; border: 0; border-radius: 10px; background: var(--card); color: var(--fg); font-size: 14px; }
+  header button { flex: 1; padding: 8px 2px; font-size: 13px; border: 0; border-radius: 10px; background: var(--card); color: var(--fg); font-size: 14px; }
   header button.on { background: var(--accent); color: var(--accent-fg); }
   section { display: none; padding: 8px 10px 90px; }
   section.on { display: block; }
@@ -44,6 +45,7 @@
 <body>
 <header>
   <button data-tab="chat" class="on">💬 Агент</button>
+  <button data-tab="chart">📈 График</button>
   <button data-tab="mission">🎯 Миссия</button>
   <button data-tab="account">💼 Счёт</button>
 </header>
@@ -58,6 +60,19 @@
   <div id="msgs"></div>
 </section>
 
+<section id="chart">
+  <div class="card">
+    <div class="row"><select id="sym" style="flex:1;padding:8px;border-radius:10px;background:var(--bg);color:var(--fg);border:1px solid var(--hint)"></select></div>
+    <div class="chips" id="ivs">
+      <button class="chip" data-iv="1">1м</button><button class="chip" data-iv="5">5м</button>
+      <button class="chip" data-iv="15">15м</button><button class="chip" data-iv="60">1ч</button>
+      <button class="chip" data-iv="240">4ч</button><button class="chip" data-iv="D">1д</button>
+    </div>
+  </div>
+  <div id="chartBox" style="height:360px;border-radius:12px;overflow:hidden"></div>
+  <div class="hint" id="chartInfo" style="margin-top:6px">▲ вход агента · ● закрытие с PnL · линии: вход / стоп / тейк открытой позиции</div>
+</section>
+
 <section id="mission">
   <div id="missionBox" class="card">Миссии пока нет. Напишите агенту цель, например: «Возьми 10$ и попытайся сделать из них 100».</div>
   <div id="missionLog"></div>
@@ -70,6 +85,14 @@
     <div class="hint" id="brakes"></div>
   </div>
   <div id="positions"></div>
+  <div class="card" id="keysCard" style="display:none">
+    <b>🔑 Ключи Bybit</b>
+    <div class="hint" id="keysInfo"></div>
+    <input id="kKey" placeholder="API Key" autocomplete="off" style="width:100%;margin-top:8px;padding:9px;border-radius:10px;border:1px solid var(--hint);background:var(--bg);color:var(--fg)">
+    <input id="kSec" placeholder="API Secret" type="password" autocomplete="off" style="width:100%;margin-top:6px;padding:9px;border-radius:10px;border:1px solid var(--hint);background:var(--bg);color:var(--fg)">
+    <div class="hint" style="margin-top:6px">Только права на торговлю (Contract/Derivatives), без Withdraw. Ключи шифруются и обратно не показываются.</div>
+    <button class="btn" id="keysBtn" style="width:100%;margin-top:8px">Проверить и сохранить</button>
+  </div>
   <div class="card">
     <button class="btn red" id="killBtn" style="width:100%">🛑 Аварийно закрыть всё и остановить</button>
     <button class="btn gray" id="resumeBtn" style="width:100%;margin-top:8px">▶️ Снять остановку</button>
@@ -100,7 +123,7 @@ document.querySelectorAll("header button").forEach(b => b.onclick = () => {
   document.querySelectorAll("header button").forEach(x => x.classList.toggle("on", x === b));
   document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
   $("composer").classList.toggle("on", b.dataset.tab === "chat");
-  refresh();
+  if (b.dataset.tab === "chart") loadChart(); else refresh();
 });
 document.querySelectorAll(".chip").forEach(c => c.onclick = () => { $("input").value = c.dataset.q; send(); });
 
@@ -153,23 +176,88 @@ async function refresh() {
 async function send() {
   const text = $("input").value.trim();
   if (!text || busy) return;
-  busy = true; $("input").value = "";
+  busy = true; $("input").value = ""; $("send").disabled = true;
   const st = await api("/api/state").catch(() => ({ chat: [] }));
   renderChat([...(st.chat || []), { role: "user", text }]);
   try { await api("/api/chat", { text }); }
   catch (e) { tg?.showAlert ? tg.showAlert("Ошибка: " + e.message) : alert(e.message); }
-  busy = false; refresh();
+  busy = false; $("send").disabled = false; refresh();
 }
 $("send").onclick = send;
+
+// ---------- график
+let chart, series, iv = "15", priceLines = [];
+async function initSymbols() {
+  const r = await api("/api/symbols").catch(() => ({ symbols: [] }));
+  const cur = $("sym").value;
+  $("sym").innerHTML = r.symbols.map(s => `<option ${s === cur ? "selected" : ""}>${esc(s)}</option>`).join("");
+}
+$("sym").onchange = () => loadChart(true);
+document.querySelectorAll("#ivs .chip").forEach(c => c.onclick = () => { iv = c.dataset.iv; loadChart(true); });
+async function loadChart(fit) {
+  if (!window.LightweightCharts) { $("chartInfo").textContent = "Библиотека графика не загрузилась"; return; }
+  if (!$("sym").value) await initSymbols();
+  document.querySelectorAll("#ivs .chip").forEach(c => c.style.background = c.dataset.iv === iv ? "var(--accent)" : "none");
+  if (!chart) {
+    const st = getComputedStyle(document.body);
+    chart = LightweightCharts.createChart($("chartBox"), {
+      height: 360, layout: { background: { color: st.getPropertyValue("--card") || "#181b21" }, textColor: st.getPropertyValue("--hint") || "#8a8f98" },
+      grid: { vertLines: { color: "rgba(128,128,128,.12)" }, horzLines: { color: "rgba(128,128,128,.12)" } },
+      timeScale: { timeVisible: true, secondsVisible: false }, rightPriceScale: { borderVisible: false } });
+    series = chart.addCandlestickSeries({ upColor: "#16a34a", downColor: "#dc2626", wickUpColor: "#16a34a", wickDownColor: "#dc2626", borderVisible: false });
+    new ResizeObserver(() => chart.applyOptions({ width: $("chartBox").clientWidth })).observe($("chartBox"));
+  }
+  try {
+    const d = await api(`/api/chart?symbol=${encodeURIComponent($("sym").value)}&interval=${iv}`);
+    series.setData(d.candles);
+    const t0 = d.candles.length ? d.candles[0].time : 0;
+    const snap = (t) => { let best = d.candles[0]?.time || t; for (const c of d.candles) if (c.time <= t) best = c.time; return best; };
+    series.setMarkers(d.markers.filter(m => m.time >= t0).map(m => m.kind === "entry"
+      ? { time: snap(m.time), position: m.side === "Buy" ? "belowBar" : "aboveBar", color: "#2f80ed", shape: m.side === "Buy" ? "arrowUp" : "arrowDown", text: m.text }
+      : { time: snap(m.time), position: "aboveBar", color: m.pnl >= 0 ? "#16a34a" : "#dc2626", shape: "circle", text: m.text }));
+    priceLines.forEach(l => series.removePriceLine(l)); priceLines = [];
+    if (d.position) {
+      const add = (price, color, title) => price && priceLines.push(series.createPriceLine({ price, color, lineWidth: 1, lineStyle: 2, title }));
+      add(d.position.entry, "#2f80ed", "вход"); add(d.position.stop, "#dc2626", "стоп"); add(d.position.tp, "#16a34a", "тейк");
+    }
+    if (fit) chart.timeScale().fitContent();
+  } catch (e) { $("chartInfo").textContent = "Ошибка графика: " + e.message; }
+}
+
+// ---------- ключи
+async function loadSettings() {
+  const s = await api("/api/settings").catch(() => null);
+  if (!s || s.mode === "paper") return;
+  $("keysCard").style.display = "block";
+  $("keysInfo").textContent = !s.vault ? "Сохранение ключей выключено (нет VAULT_KEY) — задайте ключи переменными в Railway."
+    : (s.keys_set ? "Ключ задан: " + s.key_hint : "Ключи не заданы — торговля невозможна.");
+  $("keysBtn").disabled = !s.vault;
+}
+$("keysBtn").onclick = async () => {
+  $("keysBtn").disabled = true;
+  try { await api("/api/keys", { key: $("kKey").value, secret: $("kSec").value }); $("kKey").value = $("kSec").value = "";
+        tg?.showAlert ? tg.showAlert("Ключи проверены и сохранены") : alert("OK"); loadSettings(); refresh(); }
+  catch (e) { tg?.showAlert ? tg.showAlert("Ошибка: " + e.message) : alert(e.message); }
+  $("keysBtn").disabled = false;
+};
+loadSettings();
 $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
 
-function confirmDo(text, fn) { tg?.showConfirm ? tg.showConfirm(text, ok => ok && fn()) : (confirm(text) && fn()); }
+let acting = false;   // защита от двойного нажатия на кнопки действий
+function confirmDo(text, fn) {
+  if (acting) return;
+  const go = async () => { acting = true; try { await fn(); } catch (e) { tg?.showAlert?.("Ошибка: " + e.message); } acting = false; };
+  tg?.showConfirm ? tg.showConfirm(text, ok => ok && go()) : (confirm(text) && go());
+}
 window.closePos = (s) => confirmDo(`Закрыть ${s} по рынку?`, async () => { await api("/api/close", { symbol: s }); refresh(); });
 window.stopMission = () => confirmDo("Остановить миссию и закрыть её позиции?", async () => { await api("/api/mission/stop", {}); refresh(); });
 $("killBtn").onclick = () => confirmDo("Закрыть ВСЕ позиции по рынку и остановить бота?", async () => { await api("/api/kill", {}); refresh(); });
 $("resumeBtn").onclick = () => confirmDo("Снять остановку и разрешить новые сделки?", async () => { await api("/api/resume", {}); refresh(); });
 
-refresh(); setInterval(() => { if (!busy) refresh(); }, 15000);
+refresh();
+setInterval(() => {
+  if (document.querySelector("#chart.on")) loadChart(false); else if (!busy) refresh();
+}, 10000);
 </script>
 </body>
 </html>

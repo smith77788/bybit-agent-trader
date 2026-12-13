@@ -717,6 +717,27 @@ $("privacy").onclick = () => {
   $("privacy").setAttribute("aria-pressed", String(hiddenMoney));
   renderAccount();
 };
+const MISSION_PRESETS = [
+  [5, 50],
+  [10, 100],
+  [20, 200],
+  [50, 500],
+];
+function missionControls(active) {
+  if (active)
+    return '<div class="panel"><h3>Задачи-миссии</h3><small>Идёт миссия — дождитесь её завершения или остановите её выше.</small></div>';
+  const presets = MISSION_PRESETS.map(
+    ([b, t]) => `<button data-mstart="${b}:${t}">${b}→${t}$</button>`,
+  ).join("");
+  return `<div class="panel"><h3>Задачи-миссии</h3>
+    <small>Возьми X → сделай Y. Бюджет — это максимальный убыток; агенты сами найдут пару и поведут миссию к цели (paper).</small>
+    <div class="segments mission-presets">${presets}</div>
+    <div class="row mission-custom">
+      <input id="mBudget" inputmode="decimal" autocomplete="off" placeholder="бюджет $" />
+      <input id="mTarget" inputmode="decimal" autocomplete="off" placeholder="цель $" />
+      <button class="primary" data-mstart="custom">Старт</button>
+    </div></div>`;
+}
 function renderAgent() {
   const s = account,
     m = s.mission_full;
@@ -745,7 +766,7 @@ function renderAgent() {
     ${line("Claude · агент", lastCall("chat"))}
     ${line("Claude · комитет", lastCall("committee"))}</div>
     <small>Сканер проверяет пары по расписанию. Комитет вызывается для оценки сделки. Просмотр графика не запускает Claude.</small></div>`;
-  $("mission").innerHTML = m
+  $("mission").innerHTML = (m
     ? `<div class="panel"><div class="row"><h3>Миссия №${m.id}</h3><span class="tag">${esc({ active: "Активна", done: "Выполнена", stopped: "Остановлена", failed: "Убыток", expired: "Срок истёк" }[m.status] || m.status)}</span></div>
     <b>${esc(m.goal)}</b>
     ${facts([
@@ -761,7 +782,7 @@ function renderAgent() {
       .map((l) => line(date(l.ts), l.text))
       .join("")}</details>
     ${m.status === "active" ? '<button class="danger" data-action="stop">Остановить миссию</button>' : ""}</div>`
-    : "";
+    : "") + missionControls(m?.status === "active");
   const messages = s.chat.concat(
     sending
       ? [
@@ -1196,6 +1217,21 @@ document.addEventListener("click", (event) => {
     });
   if (d.action === "stop")
     confirmAction("Завершить миссию?", "Все позиции этой миссии будут закрыты по рынку.", "mission/stop");
+  if (d.mstart) {
+    let budget, target;
+    if (d.mstart === "custom") {
+      budget = parseFloat($("mBudget").value);
+      target = parseFloat($("mTarget").value);
+      if (!(budget > 0) || !(target > budget))
+        return toast("Нужно: бюджет больше 0 и цель больше бюджета");
+    } else [budget, target] = d.mstart.split(":").map(Number);
+    confirmAction(
+      "Запустить миссию?",
+      `Взять ${budget}$ и попробовать сделать ${target}$. Бюджет — это максимальный убыток; агенты сами поведут миссию к цели (paper).`,
+      "mission/start",
+      { budget, target },
+    );
+  }
   if (d.action === "analysis" && candles?.analysis) {
     const a = candles.analysis;
     modal(

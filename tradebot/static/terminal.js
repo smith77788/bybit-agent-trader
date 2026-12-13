@@ -1219,7 +1219,23 @@ function emptyLabReport(reading) {
 }
 function showLabReport(reading, pair) {
   if (reading.report && reading.symbol !== pair) {
-    $("result").innerHTML = empty("Последняя сохранённая проверка относится к другой паре.");
+    const target = $("result"), savedPair = reading.symbol;
+    target.innerHTML = empty("Последняя сохранённая проверка относится к другой паре.");
+    // This terminal's pair controls display USDT markets. Do not offer
+    // navigation for a saved report outside that namespace.
+    if (/^[A-Z0-9._-]+USDT$/.test(savedPair)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary";
+      button.textContent = "Открыть отчёт " + savedPair;
+      button.onclick = () => {
+        if (!button.isConnected || !labReportVisible(pair) || labRunningPair !== null) return;
+        // Switching pair performs the normal saved-report GET, never a new run.
+        choose(savedPair, "lab", true);
+        $("labSymbol").focus({preventScroll: true});
+      };
+      target.append(button);
+    }
     return;
   }
   report(reading);

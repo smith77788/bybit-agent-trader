@@ -4,19 +4,21 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import html
+import json
 import logging
 import os
 import tempfile
 import time
+from dataclasses import asdict
 from functools import wraps
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, Update, WebAppInfo
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import backtest, charts, config, voice
+from . import backtest, charts, config, research, voice
 from .agents import REGIMES_RU
-from .engine import Engine
+from .engine import INTERVAL_MIN, Engine
 from .trader_agent import TraderAgent
 from . import webapp
 
@@ -104,6 +106,7 @@ HELP = """<b>Команды</b>
 /scan — прогон по всем символам из SYMBOLS
 /auto on|off — автоисполнение сигналов
 /exam BTCUSDT — бэктест стратегий бота на истории (с комиссиями)
+/lab BTCUSDT — сравнение режимов на истории · /lab last — последний отчёт
 /journal — последние ордера и закрытия
 /limits — лимиты риска
 /pause — запретить новые сделки · /resume — снять остановку
@@ -228,22 +231,66 @@ async def cmd_auto(u: Update, ctx):
     await u.message.reply_text("Использование: /auto on или /auto off")
 
 
+_history_lock = asyncio.Lock()
+
+
+def history_job(fn):
+    """Один тяжёлый расчёт за раз, без очереди перед аварийными командами."""
+    @wraps(fn)
+    async def inner(u, ctx):
+        if _history_lock.locked():
+            await u.message.reply_text("Уже идёт расчёт на истории. Повторите после завершения.")
+            return
+        async with _history_lock:
+            await fn(u, ctx)
+    return inner
+
+
+def _history(symbol: str):
+    if S.interval not in INTERVAL_MIN:
+        raise ValueError(f"Неподдерживаемый интервал {S.interval}")
+    candles, _ = ENG.closed_candles(symbol, 5000)
+    bpy = 365 * 1440 / INTERVAL_MIN[S.interval]
+    model = research.Assumptions(S.risk.risk_per_trade_pct, S.risk.max_position_pct, S.fee_bps, 3.0, bpy)
+    return candles[-5000:], model
+
+
 @guard
+@history_job
+async def cmd_lab(u: Update, ctx):
+    if ctx.args and ctx.args[0].lower() == "last":
+        rows = ENG.j.recent(("research",), 1)
+        text = json.loads(rows[0][3])["summary"] if rows else "Нет расчётов. Запустите /lab BTCUSDT."
+        await u.message.reply_text(text)
+        return
+    sym = _sym(ctx)
+    await u.message.reply_text(f"🔬 Сравниваю фильтры стратегии для {sym} по закрытым свечам…")
+    candles, model = await run(_history, sym)
+    report = await run(research.run, candles, sym, S.interval, model, S.risk.max_drawdown_pct)
+    ENG.j.log("research", sym, **report)
+    await u.message.reply_text(report["summary"])
+
+
+@guard
+@history_job
 async def cmd_exam(u: Update, ctx):
     sym = _sym(ctx)
-    await u.message.reply_text(f"⏳ Бэктест {sym}: загружаю ~5000 свечей {S.interval}…")
-    c = await run(ENG.ex.candles, sym, S.interval, 5000)
-    bpy = 365 * 1440 / {"15": 15, "60": 60, "240": 240, "D": 1440}.get(S.interval, 60)
-    full, a, b = await run(backtest.run, c, sym, S.risk.risk_per_trade_pct, S.risk.max_position_pct, S.fee_bps, 3.0, bpy)
+    await u.message.reply_text(f"⏳ Бэктест {sym}: загружаю до 5000 закрытых свечей {S.interval}…")
+    c, model = await run(_history, sym)
+    full, a, b = await run(backtest.run, c, sym, **asdict(model))
 
     def row(n, r):
         return (f"{n}: {r.days:.0f} дн · сделок {r.trades} · винрейт {r.winrate:.0%} · средн. {r.avg_r:+.2f}R · "
-                f"доходность {r.ret_pct:+.1f}% · макс. просадка {r.max_dd_pct:.1f}% · Sharpe {r.sharpe:.2f} · "
+                f"доходность {r.ret_pct:+.3f}% · макс. просадка {r.max_dd_pct:.2f}% · Sharpe {r.sharpe:.2f} · "
                 f"купи-и-держи {r.bh_ret_pct:+.1f}% (просадка {r.bh_dd_pct:.1f}%)")
-    verdict = ("✅ стратегия прибыльна на обеих половинах истории" if a.ret_pct > 0 and b.ret_pct > 0 else
-               "⚠️ результат нестабилен: на одной из половин истории убыток. Повод не повышать риск.")
-    await u.message.reply_text(f"<b>Экзамен {sym}</b> (риск {S.risk.risk_per_trade_pct}% на сделку, комиссии и "
-                               f"проскальзывание учтены)\n{E(row('Всё', full))}\n{E(row('1-я половина', a))}\n"
+    if not a.trades or not b.trades:
+        verdict = "Недостаточно данных: есть период без закрытых сделок."
+    elif a.ret_pct > 0 and b.ret_pct > 0:
+        verdict = "На обеих половинах истории доходность положительная."
+    else:
+        verdict = "На одной или обеих половинах нет прибыли."
+    await u.message.reply_text(f"<b>Экзамен {E(sym)}</b> (риск {S.risk.risk_per_trade_pct}% на сделку, комиссии и "
+                               f"проскальзывание учтены, фандинг исключён)\n{E(row('Всё', full))}\n{E(row('1-я половина', a))}\n"
                                f"{E(row('2-я половина', b))}\n{verdict}\n"
                                "Прошлые результаты не гарантируют будущих.", parse_mode=ParseMode.HTML)
 
@@ -471,8 +518,7 @@ async def job_report(ctx: ContextTypes.DEFAULT_TYPE):
         text = await run(status_text)
         day_ago = time.time() - 86400
         closed = [r for r in ENG.j.recent(("closed",), 50) if r[0] >= day_ago]
-        import json as _json
-        pnls = [float(_json.loads(r[3]).get("closedPnl", 0)) for r in closed]
+        pnls = [float(json.loads(r[3]).get("closedPnl", 0)) for r in closed]
         rows = [["Сделок за сутки", str(len(pnls))], ["Прибыльных", str(sum(1 for x in pnls if x > 0))],
                 ["Итог за сутки", f"{sum(pnls):+.2f} USDT"]]
         text = f"☀️ <b>Утренний отчёт</b>\n<pre>{E(charts.table(rows))}</pre>\n" + text
@@ -539,9 +585,11 @@ def main():
     app = APP = Application.builder().token(S.telegram_token).build()
     for name, fn in [("start", cmd_start), ("help", cmd_start), ("status", cmd_status), ("positions", cmd_positions),
                      ("regime", cmd_regime), ("analyze", cmd_analyze), ("scan", cmd_scan), ("auto", cmd_auto),
-                     ("exam", cmd_exam), ("journal", cmd_journal), ("limits", cmd_limits), ("pause", cmd_pause),
+                     ("journal", cmd_journal), ("limits", cmd_limits), ("pause", cmd_pause),
                      ("resume", cmd_resume), ("kill", cmd_kill), ("app", cmd_app), ("menu", cmd_menu)]:
         app.add_handler(CommandHandler(name, fn))
+    app.add_handler(CommandHandler("exam", cmd_exam, block=False))
+    app.add_handler(CommandHandler("lab", cmd_lab, block=False))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
@@ -563,6 +611,7 @@ def main():
             await app_.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Терминал", WebAppInfo(S.webapp_url)))
         await app_.bot.set_my_commands([("menu", "меню"), ("status", "состояние"), ("scan", "сканировать рынок"),
                                         ("analyze", "анализ символа"), ("positions", "позиции"),
+                                        ("exam", "бэктест"), ("lab", "сравнить стратегии"),
                                         ("auto", "автоторговля on/off"), ("app", "открыть терминал"),
                                         ("kill", "аварийная остановка")])
         for uid in S.allowed_user_ids:

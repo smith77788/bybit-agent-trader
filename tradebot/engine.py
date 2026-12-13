@@ -34,6 +34,7 @@ class Analysis:
 class Engine:
     def __init__(self, s: Settings, ex=None):
         self.s = s
+        self._started_ms = int(time.time() * 1000)
         s.data_dir.mkdir(parents=True, exist_ok=True)
         self.j = Journal(s.data_dir / "journal.sqlite")
         self.risk = RiskManager(s, self.j)
@@ -155,20 +156,21 @@ class Engine:
         msgs = []
         if isinstance(self.ex, PaperExchange):
             self.ex.check_exits()          # виртуальные стопы/тейки; закрытия попадут в closed_pnl ниже
-        seen = set(self.j.get("seen_closed", []))
+        seen = dict.fromkeys(self.j.get("seen_closed", []))
         first = not self.j.get("closed_init")
         for e in reversed(self.ex.closed_pnl(20)):
             oid = e.get("orderId") or f"{e.get('symbol')}-{e.get('updatedTime')}"
             if oid in seen:
                 continue
-            seen.add(oid)
-            if first:
-                continue                   # при первом запуске старую историю не объявляем
+            seen[oid] = None
+            # До первого минутного опроса уже могла закрыться новая позиция.
+            if first and int(e.get("updatedTime") or 0) < self._started_ms:
+                continue
             pnl = float(e.get("closedPnl", 0))
             why = {"stop": " по стопу", "take_profit": " по тейку"}.get(e.get("reason", ""), "")
             msgs.append(f"📕 {e['symbol']}: позиция закрыта{why}, PnL {pnl:+.2f} USDT")
             self.closed_events.append(e)
-            self.j.log("closed", e["symbol"], **e)
+            self.j.log("closed", **e)
             if (m := self.risk.record_closed(pnl)):
                 msgs.append("⏸ " + m)
         self.j.set("seen_closed", list(seen)[-300:])

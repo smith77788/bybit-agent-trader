@@ -44,53 +44,120 @@ def regimes_series(candles: list[Candle], confirm: int = 3) -> list[str]:
     return out
 
 
+WARMUP = 251  # первая оценка на закрытии свечи с индексом 250
+
+
+@dataclass(frozen=True)
+class Frame:
+    bar: Candle
+    signal: agents.Signal | None  # известен до открытия bar
+
+
+def prepare(candles: list[Candle], symbol: str) -> list[Frame]:
+    """Считаем сигналы один раз для всех вариантов, включая периоды открытых позиций."""
+    if len(candles) <= WARMUP:
+        raise ValueError(f"Нужно минимум {WARMUP + 1} закрытых свечей")
+    step = candles[1].ts - candles[0].ts
+    for i, c in enumerate(candles):
+        if step <= 0 or (i and c.ts - candles[i - 1].ts != step):
+            raise ValueError("В истории есть пропуски или повторяющиеся свечи")
+        if not (0 < c.low <= min(c.open, c.close) <= max(c.open, c.close) <= c.high
+                and all(math.isfinite(x) for x in (c.open, c.high, c.low, c.close))):
+            raise ValueError("Недопустимые цены в истории")
+    regs = regimes_series(candles)
+    frames = []
+    for i in range(WARMUP, len(candles)):
+        signal, _, _ = agents.strategist(symbol, candles[max(0, i - WINDOW):i], regs[i - 1])
+        frames.append(Frame(candles[i], signal))
+    return frames
+
+
+@dataclass
+class _Position:
+    direction: int
+    entry: float
+    qty: float
+    stop: float
+    t1: float
+    t2: float
+    risk: float
+
+    def exit_price(self, bar: Candle) -> float | None:
+        long = self.direction == 1
+        # При гэпе стоп исполняется по худшему открытию. Если порядок
+        # касаний внутри свечи неизвестен, приоритет у стопа.
+        if (bar.low <= self.stop if long else bar.high >= self.stop):
+            return min(self.stop, bar.open) if long else max(self.stop, bar.open)
+        if (bar.high >= self.t2 if long else bar.low <= self.t2):
+            return self.t2
+        if (bar.high >= self.t1 if long else bar.low <= self.t1):
+            self.stop = self.entry  # действует со следующей свечи
+        return None
+
+
+def _stats(curve: list[float], rs: list[float], px: list[float], bars_per_year: float) -> BTResult:
+    rets = [y / x - 1 for x, y in zip(curve, curve[1:]) if x > 0]
+    m = sum(rets) / len(rets) if rets else 0
+    sd = math.sqrt(sum((x - m) ** 2 for x in rets) / (len(rets) - 1)) if len(rets) > 1 else 0
+    return BTResult(len(rs), sum(x > 0 for x in rs) / len(rs) if rs else 0, sum(rs) / len(rs) if rs else 0,
+                    (curve[-1] / curve[0] - 1) * 100 if curve[0] else 0, _dd(curve),
+                    m / sd * math.sqrt(bars_per_year) if sd else 0,
+                    (px[-1] / px[0] - 1) * 100, _dd(px), (len(curve) - 1) / bars_per_year * 365)
+
+
+def simulate(frames: list[Frame], risk_pct: float = 0.5, max_pos_pct: float = 20.0,
+             fee_bps: float = 5.5, slip_bps: float = 3.0, bars_per_year: float = 8760,
+             *, regimes: tuple[str, ...] | None = None) -> tuple[BTResult, BTResult, BTResult]:
+    """Один независимый счёт. Две половины — срезы той же кривой, сделки по дате выхода."""
+    if not frames:
+        raise ValueError("Нет свечей для моделирования")
+    if (not all(math.isfinite(x) and x >= 0 for x in (risk_pct, max_pos_pct, fee_bps, slip_bps))
+            or not math.isfinite(bars_per_year) or bars_per_year <= 0):
+        raise ValueError("Некорректные параметры бэктеста")
+    cost = (fee_bps + slip_bps) / 1e4
+    cash = 1000.0
+    curve = [cash]
+    px = [frames[0].bar.open]
+    trades: list[tuple[int, float]] = []
+    pos = None
+    for i, frame in enumerate(frames, 1):
+        bar, sig = frame.bar, frame.signal
+        if pos is None and cash > 0 and sig and (regimes is None or sig.regime in regimes):
+            entry = bar.open
+            direction = 1 if sig.side == "Buy" else -1
+            per_unit = direction * (entry - sig.stop)
+            reward = direction * (sig.t2 - entry)
+            if (sig.stop > 0 and per_unit > 0 and reward >= 1.5 * per_unit
+                    and direction * (sig.t1 - entry) > 0):
+                qty = min(cash * risk_pct / 100 * sig.size_mult / per_unit, cash * max_pos_pct / 100 / entry)
+                if qty > 0:
+                    pos = _Position(direction, entry, qty, sig.stop, sig.t1, sig.t2, qty * per_unit)
+                    cash -= entry * qty * cost
+
+        mark = cash
+        if pos:
+            exit_px = pos.exit_price(bar)
+            if exit_px is None and i == len(frames):
+                exit_px = bar.close  # оцениваем ликвидацию остатка с расходами на выход
+            if exit_px is not None:
+                settlement = ((exit_px - pos.entry) * pos.direction - exit_px * cost) * pos.qty
+                cash += settlement
+                net = settlement - pos.entry * pos.qty * cost
+                trades.append((i, net / pos.risk))
+                mark = cash
+                pos = None
+            else:
+                mark += (bar.close - pos.entry) * pos.qty * pos.direction
+        curve.append(mark)
+        px.append(bar.close)
+
+    h = (len(frames) + 1) // 2
+    full = _stats(curve, [r for _, r in trades], px, bars_per_year)
+    first = _stats(curve[:h + 1], [r for k, r in trades if k <= h], px[:h + 1], bars_per_year)
+    second = _stats(curve[h:], [r for k, r in trades if k > h], px[h:], bars_per_year)
+    return full, first, second
+
+
 def run(candles: list[Candle], symbol: str, risk_pct: float = 0.5, max_pos_pct: float = 20.0,
         fee_bps: float = 5.5, slip_bps: float = 3.0, bars_per_year: float = 8760) -> tuple[BTResult, BTResult, BTResult]:
-    regs = regimes_series(candles)
-    cost = (fee_bps + slip_bps) / 1e4
-    eq = 1000.0
-    curve, rs, pos = [eq], [], None
-    for i in range(250, len(candles) - 1):
-        bar = candles[i]
-        if pos:  # сопровождение позиции на свече i
-            long = pos["side"] == "Buy"
-            exit_px = None
-            if (bar.low <= pos["stop"]) if long else (bar.high >= pos["stop"]):
-                exit_px = pos["stop"]
-            elif (bar.high >= pos["t2"]) if long else (bar.low <= pos["t2"]):
-                exit_px = pos["t2"]
-            elif not pos["be"] and ((bar.high >= pos["t1"]) if long else (bar.low <= pos["t1"])):
-                pos["stop"], pos["be"] = pos["entry"], True
-            if exit_px is not None:
-                pnl = (exit_px - pos["entry"]) * pos["qty"] * (1 if long else -1) - exit_px * pos["qty"] * cost
-                eq += pnl
-                rs.append((len(curve), pnl / pos["risk"]))
-                pos = None
-        if not pos:
-            sig, _, _ = agents.strategist(symbol, candles[max(0, i + 1 - WINDOW):i + 1], regs[i])
-            if sig and sig.reward_risk >= 1.5:
-                entry = candles[i + 1].open
-                per_unit = abs(entry - sig.stop)
-                if per_unit > 0 and ((sig.stop < entry) if sig.side == "Buy" else (sig.stop > entry)):
-                    qty = min(eq * risk_pct / 100 * sig.size_mult / per_unit, eq * max_pos_pct / 100 / entry)
-                    eq -= entry * qty * cost
-                    pos = {"side": sig.side, "entry": entry, "stop": sig.stop, "t1": sig.t1, "t2": sig.t2,
-                           "qty": qty, "risk": qty * per_unit, "be": False}
-        mark = eq + ((candles[i + 1].close - pos["entry"]) * pos["qty"] * (1 if pos["side"] == "Buy" else -1)
-                     if pos else 0)
-        curve.append(mark)
-
-    def stats(c: list[float], r: list[float], px: list[float]) -> BTResult:
-        rets = [c[k] / c[k - 1] - 1 for k in range(1, len(c))]
-        m = sum(rets) / len(rets) if rets else 0
-        sd = math.sqrt(sum((x - m) ** 2 for x in rets) / max(1, len(rets) - 1)) if rets else 0
-        return BTResult(len(r), sum(1 for x in r if x > 0) / len(r) if r else 0, sum(r) / len(r) if r else 0,
-                        (c[-1] / c[0] - 1) * 100, _dd(c), m / sd * math.sqrt(bars_per_year) if sd else 0,
-                        (px[-1] / px[0] - 1) * 100, _dd(px), len(c) / bars_per_year * 365)
-
-    px = [c.close for c in candles[250:]]
-    full = stats(curve, [r for _, r in rs], px)
-    h = len(curve) // 2
-    first = stats(curve[:h + 1], [r for k, r in rs if k <= h], px[:h + 1])
-    second = stats(curve[h:], [r for k, r in rs if k > h], px[h:])
-    return full, first, second
+    return simulate(prepare(candles, symbol), risk_pct, max_pos_pct, fee_bps, slip_bps, bars_per_year)

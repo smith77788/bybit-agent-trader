@@ -45,6 +45,7 @@ class Position:
     t1: float = 0.0
     be_moved: bool = False
     opened: int = 0    # время открытия, мс
+    entry_fee: float | None = None  # None у старых бумажных позиций
 
 
 class ExchangeError(RuntimeError):
@@ -291,8 +292,10 @@ class PaperExchange:
             if symbol in self.pos:
                 raise ExchangeError("позиция по символу уже открыта")
             px = self.m.last_price(symbol)
-            self.cash -= px * qty * self.fee
-            self.pos[symbol] = Position(symbol, side, qty, px, stop, take_profit, opened=int(time.time() * 1000))
+            entry_fee = px * qty * self.fee
+            self.cash -= entry_fee
+            self.pos[symbol] = Position(symbol, side, qty, px, stop, take_profit,
+                                        opened=int(time.time() * 1000), entry_fee=entry_fee)
             self._save()
             return {"orderId": "paper-" + link_id, "avgPrice": px}
 
@@ -306,8 +309,11 @@ class PaperExchange:
         pass
 
     def _close(self, p: Position, px: float, why: str):
-        pnl = self._upnl(p, px) - px * p.qty * self.fee
-        self.cash += pnl
+        # Комиссия входа уже списана с cash. Для старых файлов доступна только текущая ставка.
+        entry_fee = p.entry_fee if p.entry_fee is not None else p.entry * p.qty * self.fee
+        settlement = self._upnl(p, px) - px * p.qty * self.fee
+        self.cash += settlement
+        pnl = settlement - entry_fee
         self.closed.append({"symbol": p.symbol, "side": p.side, "qty": p.qty, "entry": p.entry, "exit": px,
                             "closedPnl": pnl, "reason": why, "updatedTime": int(time.time() * 1000),
                             "createdTime": p.opened, "avgEntryPrice": p.entry, "avgExitPrice": px})
@@ -331,10 +337,19 @@ class PaperExchange:
                 bars = [c for c in self.m.candles(p.symbol, "1", 500) if c.ts + 60_000 > self.last_check]
                 for c in bars:
                     long = p.side == "Buy"
-                    hit_stop = c.low <= p.stop if long else c.high >= p.stop
-                    hit_tp = p.take_profit and (c.high >= p.take_profit if long else c.low <= p.take_profit)
+                    if c.ts + 60_000 <= p.opened:
+                        continue
+                    # Экстремумы первой неполной минуты могли быть до входа.
+                    # В ней используем только последнюю наблюдаемую цену.
+                    if c.ts < p.opened:
+                        low = high = opening = c.close
+                    else:
+                        low, high, opening = c.low, c.high, c.open
+                    hit_stop = low <= p.stop if long else high >= p.stop
+                    hit_tp = p.take_profit and (high >= p.take_profit if long else low <= p.take_profit)
                     if hit_stop:  # консервативно: если в одной свече и стоп, и тейк, считаем стоп
-                        self._close(p, p.stop, "stop")
+                        fill = min(opening, p.stop) if long else max(opening, p.stop)
+                        self._close(p, fill, "stop")
                         events.append(self.closed[-1])
                         break
                     if hit_tp:

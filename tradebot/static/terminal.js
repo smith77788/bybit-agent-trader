@@ -929,8 +929,11 @@ function autopilotAccountReady() {
 function foregroundAutopilotView() {
   return !autopilotPageSuspended && !document.hidden && tab === "lab" && $("gate").hidden;
 }
+function paperAutopilotControlView() {
+  return foregroundAutopilotView() && account?.mode === "paper";
+}
 function paperAutopilotView() {
-  return foregroundAutopilotView() && autopilotAccountReady();
+  return paperAutopilotControlView() && autopilotAccountReady();
 }
 const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
 function autopilotAccountStale() {
@@ -938,9 +941,10 @@ function autopilotAccountStale() {
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
 }
 function autopilotStartBlocked() {
-  return autopilotAccountStale() || !!(account?.halted || account?.paused);
+  return !autopilotAccountReady() || autopilotAccountStale() || !!(account.halted || account.paused);
 }
 function autopilotReadinessText() {
+  if (!autopilotAccountReady()) return "Состояние счёта недоступно. Запуск заблокирован до его обновления.";
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
   if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
   return "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция.";
@@ -957,7 +961,7 @@ function updateAutopilotAvailability() {
 }
 function updateAutopilotToggle() {
   const b = $("autopilotToggle");
-  b.hidden = !paperAutopilotView() || autopilotStatus?.paper_control !== true;
+  b.hidden = !paperAutopilotControlView() || autopilotStatus?.paper_control !== true;
   b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && autopilotStartBlocked());
   const label = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
   if (b.textContent !== label) b.textContent = label;
@@ -1012,12 +1016,13 @@ async function loadAutopilotStatus(manual = false) {
   const present = () => view === autopilotView && foregroundAutopilotView();
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
-  if (account.mode !== "paper" || stateError || account.account_error) {
-    target.textContent = account.mode !== "paper" ? "Сводка доступна только на демосчёте." : "Статус недоступен";
+  if (account?.mode !== "paper") {
+    target.textContent = "Сводка доступна только на демосчёте.";
     if (autopilotRequest || autopilotStatus) invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
+  updateAutopilotAvailability();
   if (autopilotSaving || autopilotRequest?.view === view) return;
   if (manual) {
     invalidateAutopilotStatus();
@@ -1031,7 +1036,7 @@ async function loadAutopilotStatus(manual = false) {
   if (manual || !target.textContent) target.textContent = "Читаем статус…";
   try {
     const status = await api("autopilot", undefined, {signal: controller.signal, current: present});
-    if (!present() || account.mode !== "paper" || stateError || account.account_error) return;
+    if (!present() || !paperAutopilotControlView()) return;
     if (typeof status.enabled !== "boolean" ||
         ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error("Некорректный статус");
@@ -1057,7 +1062,7 @@ async function loadAutopilotStatus(manual = false) {
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
-      ${status.paper_control === true ? pairLinks : ""}
+      ${status.paper_control === true && autopilotAccountReady() ? pairLinks : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
       const pair = button.dataset.autopilotPair;
@@ -1086,7 +1091,7 @@ $("autopilotRefresh").onclick = () => {
 };
 $("autopilotToggle").onclick = () => {
   const snapshot = autopilotStatus, view = autopilotView;
-  if (!paperAutopilotView() || snapshot?.paper_control !== true || autopilotSaving) return;
+  if (!paperAutopilotControlView() || snapshot?.paper_control !== true || autopilotSaving) return;
   const enabled = !snapshot.enabled;
   if (enabled && autopilotStartBlocked()) {
     updateAutopilotAvailability();
@@ -1105,7 +1110,7 @@ $("autopilotToggle").onclick = () => {
     const button = event.currentTarget;
     if (!sheet.open || !sheet.contains(button) || view !== autopilotView) return;
     return submit(button, async (active) => {
-      if (!active() || view !== autopilotView || !paperAutopilotView() || autopilotSaving ||
+      if (!active() || view !== autopilotView || !paperAutopilotControlView() || autopilotSaving ||
           autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
           (enabled && autopilotStartBlocked())) {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");

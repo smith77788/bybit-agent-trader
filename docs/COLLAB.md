@@ -9,8 +9,8 @@
 
 | Зона | Экраны / файлы | Кто ведёт | Префикс веток |
 |---|---|---|---|
-| **Фронт · Главная + Рынки** | модуль `tradebot/static/ui-home/**` (ui-home.js, ui-home.css, bridge.js, coins/), секции `#home` и `#markets`, `tests/test_ui_home.py`, `tests/ui_home_smoke.py` | тред A | `ui-home/*` (текущая ветка — `claude/project-thread-6wa9bu`, её имя задано средой) |
-| **Фронт · График + Торговать + Активы** | график и ордер-тикет в `#trade`, секция `#account`, их логика/стили | тред B | `ui-trade/*` |
+| **Фронт · Главная + Рынки** | модуль `tradebot/static/ui-home/**` (ui-home.js, ui-home.css, bridge.js, coins/), секции `#home` и `#markets`, `tests/test_ui_home.py`, `tests/ui_home_smoke.py` | тред A | `ui-home/*` |
+| **Фронт · График + Торговать + Активы** | свои файлы: `tradebot/static/ui-trade/**` (`ui-trade.js`, `ui-trade.css`, стенд `preview.html`), `tests/ui_trade_screens.py`. Модуль `window.UITrade = {chart, trade, assets}`, у каждого `mount(el, ctx)`/`unmount()`; оболочку и чужие экраны не правит | тред B | `ui-trade/*` |
 | **Фронт · Терминал + автотрейд** | оболочка терминала, `tradebot/terminal.py`, экран Автотрейдинга (секция `#lab`/`/api/autopilot`) | GPT dots | `dot/*` |
 | **Бэкенд: торговля, агенты, API** | `agents.py`, `trader_agent.py`, `engine.py`, `exchange.py`, `risk.py`, `missions.py`, `autopilot.py`, `mission_api.py`, `indicators.py`, `backtest.py`, `research.py`, `charts.py`, `journal.py`, `vault.py`, `voice.py` | бэкенд (я), точка интеграции API | `eng/*` |
 | **Общие (менять согласованно через почтовый ящик)** | `webapp.py`, `bot.py`, `config.py`, `docs/*`, `Dockerfile`, `requirements*.txt`, `railway.json`, каркас `index.html`/`terminal.css` | по согласованию | — |

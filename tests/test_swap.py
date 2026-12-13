@@ -16,7 +16,7 @@ async def client(aiohttp_client, env, providers=None):
     S, eng, agent, _ = env
     async def notify(_): pass
     app = webapp.build_app(S, eng, agent, notify)
-    agg = swap.register_routes(app, eng, providers)
+    agg = swap.register_routes(app, eng, providers if providers is not None else swap.demo_providers(swap.market_price(eng)))
     return await aiohttp_client(app), agg
 
 
@@ -79,7 +79,7 @@ async def test_slow_or_broken_provider_does_not_block(aiohttp_client, env, monke
     price = lambda c: 1.0 if c in swap.STABLE else 100.0
     slow = swap.MockProvider("slow", "Медленный", "instant", fee_pct=0, spread_bps=0, net_fee_usd=0, eta_min=1,
                              fixed=False, min_usd=1, price=price, delay=1)
-    fast = swap.build_providers(price)[1]
+    fast = swap.demo_providers(price)[1]
     cl, _ = await client(aiohttp_client, env, [Broken(), slow, fast])
     r = await (await cl.get("/api/swap/quotes?from=USDT&to=ETH&amount=100", headers=H)).json()
     assert [q["provider"] for q in r["quotes"]] == ["demo-instant"]
@@ -130,7 +130,7 @@ def test_quotes_cached():
     def price(c):
         calls.append(c)
         return 1.0 if c in swap.STABLE else 100.0
-    agg = swap.Aggregator(swap.build_providers(price))
+    agg = swap.Aggregator(swap.demo_providers(price))
     req = agg.request("USDT", "ETH", 100)
     first = asyncio.run(agg.quotes(req))
     n = len(calls)

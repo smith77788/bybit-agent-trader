@@ -8,9 +8,9 @@
 Custodial-ветки (приём монет на наши адреса) здесь нет и быть не должно: агрегатор отказывается регистрировать
 провайдера с `custodial = True`, а ответ `prepare` проверяется на отсутствие наших адресов.
 
-Сейчас подключены только демо-провайдеры (`demo = True`): курс считается от рыночной цены Bybit с выдуманными
-спредом и комиссией, адресов депозита они не выдают. Реальный провайдер — подкласс `SwapProvider` с HTTP-клиентом
-к его API, ключом и партнёрским id из переменных окружения; добавляется в `build_providers()`.
+Реальные провайдеры — в `swap_providers.py` (LI.FI без ключа; ChangeNOW и Exolix — при наличии партнёрских
+ключей). Демо-провайдеры (`demo = True`, курс от цены Bybit с выдуманной комиссией, без адресов) включаются
+переменной `SWAP_DEMO=1` — для локальной проверки без сети.
 
 Эндпоинты регистрируются из bot.py (`swap.register_routes(app, ENG)`), не трогая webapp.py. Подпись Telegram
 проверяет общий middleware build_app.
@@ -87,13 +87,14 @@ class Quote:
     amount_in: float
     amount_out: float  # сколько получит пользователь после всех комиссий провайдера и сети
     rate: float  # dst за 1 src, эффективный
-    fee_pct: float  # комиссия провайдера, % (включает нашу партнёрскую долю — её платит провайдер)
-    network_fee: float  # в монетах dst
+    fee_pct: float | None  # комиссия провайдера, %; None — уже включена в курс (так у мгновенных обменников)
+    network_fee: float | None  # в монетах dst, вычтена из amount_out; None — неизвестна/включена
     eta_min: int
     fixed_rate: bool
     min_amount: float
     demo: bool
     best: bool = False
+    gas_usd: float | None = None  # газ, который отправитель платит сам из кошелька (DEX/мосты)
 
 
 @dataclass
@@ -108,6 +109,10 @@ class Handoff:
     redirect_url: str | None  # страница провайдера / deeplink кошелька
     steps: list[str] = field(default_factory=list)
     demo: bool = True
+    deposit_extra_id: str | None = None  # memo/tag к адресу провайдера, если сеть его требует
+    order_id: str | None = None  # номер заявки у провайдера
+    status_url: str | None = None  # страница статуса заявки у провайдера
+    transaction: dict | None = None  # готовая к подписи транзакция (DEX): пользователь подписывает её сам
 
 
 class SwapProvider:
@@ -271,8 +276,8 @@ def market_price(ENG):
     return price
 
 
-def build_providers(price) -> list[SwapProvider]:
-    """Список провайдеров. Пока только демо; реальные добавляются сюда, когда появятся партнёрские ключи."""
+def demo_providers(price) -> list[SwapProvider]:
+    """Демо-провайдеры без сети: для локальной проверки и тестов."""
     return [
         MockProvider("demo-dex", "Демо DEX-агрегатор", "dex", fee_pct=0.25, spread_bps=15, net_fee_usd=1.5,
                      eta_min=2, fixed=False, min_usd=10, price=price,
@@ -284,8 +289,28 @@ def build_providers(price) -> list[SwapProvider]:
     ]
 
 
+def build_providers(ENG, env=None) -> list[SwapProvider]:
+    """Реальные провайдеры по переменным окружения (+ демо при SWAP_DEMO=1)."""
+    import os
+
+    from . import swap_providers
+
+    env = os.environ if env is None else env
+    out = swap_providers.from_env(env)
+    if env.get("SWAP_DEMO", "").strip() in ("1", "true", "yes") or not out:
+        out += demo_providers(market_price(ENG))
+    return out
+
+
 def register_routes(app, ENG, providers: list[SwapProvider] | None = None) -> Aggregator:
-    agg = Aggregator(providers if providers is not None else build_providers(market_price(ENG)))
+    agg = Aggregator(providers if providers is not None else build_providers(ENG))
+
+    async def close_clients(_app):
+        for p in agg.providers.values():
+            closer = getattr(p, "close", None)
+            if closer:
+                await closer()
+    app.on_cleanup.append(close_clients)
 
     def endpoint(fn):
         async def handler(request):

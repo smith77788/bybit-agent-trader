@@ -14,7 +14,7 @@
 | **Фронт · Терминал + автотрейд** | оболочка терминала, `tradebot/terminal.py`, экран Автотрейдинга (секция `#lab`/`/api/autopilot`) | GPT dots | `dot/*` |
 | **Бэкенд: торговля, агенты, API** | `agents.py`, `trader_agent.py`, `engine.py`, `exchange.py`, `risk.py`, `missions.py`, `autopilot.py`, `mission_api.py`, `indicators.py`, `backtest.py`, `research.py`, `charts.py`, `journal.py`, `vault.py`, `voice.py` | бэкенд (я), точка интеграции API | `eng/*` |
 | **Фронт · Услуги + Центр пользователя + Настройки** | `tradebot/static/services.js`, `tradebot/static/services.css`, `tradebot/services_api.py` (свои эндпоинты через `register_routes`), `tests/test_services_api.py`, `docs/FEATURE_AUDIT.md`; общая библиотека иконок/кнопок `window.Services` | тред «Услуги/профиль» | `claude/project-thread-nkxlv8` (зона `ui-services`) |
-| **Обмен (своп), только non-custodial** | `tradebot/swap.py` (агрегатор котировок, интерфейс `SwapProvider`, эндпоинты `/api/swap/*` через `register_routes`), `tradebot/static/swap/**` (`swap.js`, `swap.css`, `window.Swap.open()`), `tests/test_swap.py`, `tests/swap_ui.py` | тред «Встроенный своп» | `claude/project-thread-rcolt3` (зона `swap`) |
+| **Обмен (своп), только non-custodial** | `tradebot/swap.py`, `tradebot/swap_providers.py` (агрегатор котировок, интерфейс `SwapProvider`, эндпоинты `/api/swap/*` через `register_routes`), `tradebot/static/swap/**` (`swap.js`, `swap.css`, `window.Swap.open()`), `tests/test_swap.py`, `tests/test_swap_providers.py`, `tests/swap_ui.py` | тред «Встроенный своп» | `claude/project-thread-rcolt3` (зона `swap`) |
 | **Общие (менять согласованно через почтовый ящик)** | `webapp.py`, `bot.py`, `config.py`, `docs/*`, `Dockerfile`, `requirements*.txt`, `railway.json`, каркас `index.html`/`terminal.css` | по согласованию | — |
 
 > `index.html`, `terminal.js`, `terminal.css` общие для всех фронт-тредов. Правьте только блоки своего экрана,
@@ -86,7 +86,8 @@ setSymbol(sym), go(screen) }`. Иконки монет — общий помощ
 Приложение опрашивает внешних провайдеров/агрегаторов обмена и показывает лучшую цену; обмен идёт напрямую между
 кошельком пользователя и провайдером. **Средства никогда не проходят через кошельки проекта** — custodial-ветка
 (приём монет на наши адреса) запрещена владельцем: агрегатор не регистрирует провайдера с `custodial = True`.
-Доход — партнёрская комиссия провайдера. Пока подключены только демо-провайдеры, UI помечен «ДЕМО».
+Доход — партнёрская комиссия провайдера. Провайдеры (`swap_providers.py`): LI.FI без ключа, ChangeNOW по
+`CHANGENOW_API_KEY`, Exolix (ключ `EXOLIX_API_KEY` по желанию); переменные — в `.env.example`. Демо — `SWAP_DEMO=1`.
 Точки подключения в чужих файлах: строка `swap.register_routes(web_app, ENG)` в `bot.py` и два тега
 `swap.css/js` в `static/index.html`. Кнопка «Обмен» в шапке добавляется из `swap.js`. Другие экраны открывают обмен
 через `window.Swap.open({from, to, amount})`.

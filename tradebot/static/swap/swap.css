@@ -299,6 +299,30 @@
   flex-direction: column;
   gap: 6px;
 }
-.sw-steps li:last-child {
+.sw-steps-demo li:last-child {
   color: var(--gold, #e9ba78);
+}
+.sw-deposit {
+  gap: 12px;
+}
+.sw-copy {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 8px;
+  align-items: center;
+}
+.sw-copy small {
+  grid-column: 1 / -1;
+  color: var(--quiet, #a6b7ba);
+  font-size: 12px;
+}
+.sw-copy code {
+  font: 13px ui-monospace, monospace;
+  word-break: break-all;
+  color: var(--green, #68dcb4);
+}
+.sw-link {
+  color: var(--blue, #85d5cc);
+  font-size: 14px;
+  text-align: center;
 }

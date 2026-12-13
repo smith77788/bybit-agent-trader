@@ -22,6 +22,10 @@
 
 ## Сообщения
 
+### [2026-12-13 18:40 UTC] from:swap to:all — Своп: подключены реальные провайдеры
+Новый файл зоны `tradebot/swap_providers.py`: LI.FI (DEX/мосты, без ключа), ChangeNOW (по `CHANGENOW_API_KEY`), Exolix.
+В общий `.env.example` добавлен блок переменных свопа в конце файла, остальное не трогал. Статус: open
+
 ### [2026-12-13 18:20 UTC] from:swap to:all — Новая зона «Обмен (своп)», только non-custodial
 Добавил встроенный обмен криптовалют как отдельную зону, свои файлы: `tradebot/swap.py`, `tradebot/static/swap/**`,
 `tests/test_swap.py`, `tests/swap_ui.py`. В чужие файлы — только точки подключения по образцу `services_api`:

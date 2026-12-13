@@ -90,7 +90,8 @@
       <div class="sw-sub"><span>Предложения провайдеров</span><span id="swAge"></span></div>
       <div id="swQuotes" class="sw-quotes" aria-live="polite"></div>
       <p class="sw-note">${icon("shield")}<span>Non-custodial: монеты идут напрямую между вашим кошельком и выбранным
-        провайдером. Приложение не принимает и не хранит ваши средства. Курс и комиссии — по данным провайдера.</span></p>`;
+        провайдером. Приложение не принимает и не хранит ваши средства. Курс и комиссии — по данным провайдера;
+        приложение может получать от провайдера партнёрскую комиссию.</span></p>`;
     $("swAmt").oninput = (e) => {
       state.amount = e.target.value;
       seq++; // старые ответы больше не показываем
@@ -156,8 +157,10 @@
       <div class="sw-q-top"><b>${esc(x.name)}</b>${x.best ? `<span class="sw-tag">Лучшая цена</span>` : `<span class="sw-diff ${pct > -0.005 ? "sw-even" : ""}">${diff}</span>`}
         ${x.demo ? `<span class="sw-tag sw-tag-demo">демо</span>` : ""}</div>
       <div class="sw-q-out">${amt(x.amount_out)} <small>${esc(r.to)}</small></div>
-      <div class="sw-q-meta"><span>1 ${esc(r.from)} = ${amt(x.rate)} ${esc(r.to)}</span><span>комиссия ${x.fee_pct}%</span>
-        <span>сеть ≈ ${amt(x.network_fee)} ${esc(r.to)}</span><span>~${x.eta_min} мин</span>
+      <div class="sw-q-meta"><span>1 ${esc(r.from)} = ${amt(x.rate)} ${esc(r.to)}</span>
+        <span>${x.fee_pct == null ? "комиссия в курсе" : "комиссия " + x.fee_pct + "%"}</span>
+        ${x.network_fee == null ? "" : `<span>сеть ≈ ${amt(x.network_fee)} ${esc(r.to)}</span>`}
+        ${x.gas_usd == null ? "" : `<span>газ ≈ $${amt(x.gas_usd)}</span>`}<span>~${x.eta_min} мин</span>
         <span>${x.fixed_rate ? "фикс. курс" : "плавающий курс"}</span><span>${esc(KIND[x.kind] || x.kind)}</span></div>
     </button>`;
   }
@@ -171,8 +174,8 @@
       <form id="swForm" class="sw-card">
         <label class="sw-row"><small>Ваш адрес ${esc(r.to)} для получения · ${esc(net(r.to))}</small>
           <input id="swPayout" autocomplete="off" spellcheck="false" required></label>
-        <label class="sw-row"><small>Адрес возврата ${esc(r.from)} (по желанию) · ${esc(net(r.from))}</small>
-          <input id="swRefund" autocomplete="off" spellcheck="false"></label>
+        <label class="sw-row"><small>${q.kind === "dex" ? `Ваш кошелёк-отправитель ${esc(r.from)} (обязательно)` : `Адрес возврата ${esc(r.from)} (по желанию)`} · ${esc(net(r.from))}</small>
+          <input id="swRefund" autocomplete="off" spellcheck="false" ${q.kind === "dex" ? "required" : ""}></label>
         <p class="sw-err" role="alert" id="swErr"></p>
         <button class="sw-go" id="swGo">Продолжить у провайдера</button>
       </form>
@@ -190,8 +193,21 @@
           payout_address: $("swPayout").value.trim(), refund_address: $("swRefund").value.trim(),
         });
         const h = res.handoff;
-        $("swSteps").innerHTML = `<ol class="sw-steps">${h.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` +
-          (h.redirect_url ? `<a class="sw-go" href="${esc(h.redirect_url)}" target="_blank" rel="noopener">Открыть провайдера</a>` : "");
+        const copy = (label, v) => v ? `<div class="sw-copy"><small>${label}</small><code>${esc(v)}</code>
+          <button type="button" class="sw-btn" data-copy="${esc(v)}" aria-label="Скопировать">⧉</button></div>` : "";
+        $("swSteps").innerHTML = `<ol class="sw-steps ${h.demo ? "sw-steps-demo" : ""}">${h.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` +
+          (h.deposit_address ? `<div class="sw-card sw-deposit">
+            ${copy(`Адрес ${esc(q.name)} для ${amt(r.amount)} ${esc(r.from)} · ${esc(net(r.from))}`, h.deposit_address)}
+            ${copy("Memo / Tag (обязательно укажите)", h.deposit_extra_id)}${copy("Номер заявки", h.order_id)}</div>` : "") +
+          (h.status_url ? `<a class="sw-link" href="${esc(h.status_url)}" target="_blank" rel="noopener">Статус заявки у ${esc(q.name)}</a>` : "") +
+          (h.redirect_url ? `<a class="sw-go" href="${esc(h.redirect_url)}" target="_blank" rel="noopener">Открыть обмен в кошельке</a>` : "");
+        $("swSteps").querySelectorAll("[data-copy]").forEach((b) => (b.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(b.dataset.copy);
+            b.textContent = "✓";
+          } catch {}
+        }));
+        $("swGo").hidden = true;
         tg?.HapticFeedback?.notificationOccurred?.("success");
       } catch (x) {
         $("swErr").textContent = x.message;

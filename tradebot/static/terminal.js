@@ -1116,9 +1116,15 @@ $("autopilotToggle").onclick = () => {
 };
 
 
-let labRequest = 0, labRunningPair = null;
+const LAB_REPORT_TIMEOUT_MS = 12000;
+let labRequest = 0, labRunningPair = null, labRead = null;
+function abortLabRead() {
+  labRead?.abort();
+  labRead = null;
+}
 function retireLabReport() {
   labRequest++;
+  abortLabRead();
   $("result").replaceChildren();
 }
 function labReportVisible(pair) {
@@ -1148,12 +1154,27 @@ $("labResearch").addEventListener("toggle", () => {
 async function lastExperiment() {
   const pair = symbol, id = ++labRequest;
   const current = () => id === labRequest && labReportVisible(pair);
-  $("result").innerHTML = empty("Читаем сохранённый отчёт…");
+  abortLabRead();
+  const controller = new AbortController();
+  labRead = controller;
+  const deadline = setTimeout(() => controller.abort(), LAB_REPORT_TIMEOUT_MS);
+  const target = $("result");
+  target.innerHTML = empty("Читаем сохранённый отчёт…");
   try {
-    const reading = await api("lab", undefined, {current});
+    const reading = await api("lab", undefined, {current, signal: controller.signal});
     if (current()) showLabReport(reading, pair);
-  } catch (e) {
-    if (current()) $("result").textContent = e.message;
+  } catch {
+    if (!current()) return;
+    target.innerHTML = empty("Не удалось прочитать сохранённый отчёт.");
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "secondary";
+    retry.textContent = "Повторить чтение";
+    retry.onclick = () => { if (current()) refreshLabReport(); };
+    target.append(retry);
+  } finally {
+    clearTimeout(deadline);
+    if (labRead === controller) labRead = null;
   }
 }
 $("experiment").onclick = async () => {
@@ -1162,6 +1183,7 @@ $("experiment").onclick = async () => {
   labRunningPair = pair;
   b.disabled = true;
   const id = ++labRequest;
+  abortLabRead();
   const current = () => id === labRequest && labReportVisible(pair);
   b.textContent = "Проверяю " + pair + "…";
   $("result").innerHTML = empty("Загружаю историю и сравниваю варианты…");

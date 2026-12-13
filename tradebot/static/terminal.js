@@ -880,23 +880,35 @@ function autopilotAccountReady() {
 function paperAutopilotView() {
   return tab === "lab" && $("gate").hidden && autopilotAccountReady();
 }
+const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
+function autopilotAccountStale() {
+  const age = Date.now() - lastState;
+  return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
+}
+function autopilotStartBlocked() {
+  return autopilotAccountStale() || !!(account?.halted || account?.paused);
+}
 function autopilotReadinessText() {
-  return account.halted || account.paused
-    ? "Счёт на паузе. Это не подтверждение работы сканера."
-    : "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция.";
+  if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
+  if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
+  return "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция.";
 }
 function updateAutopilotAvailability() {
   updateAutopilotToggle();
-  if ((account.halted || account.paused) && !autopilotSaving && sheet.open &&
+  if (autopilotStartBlocked() && !autopilotSaving && sheet.open &&
       sheet.querySelector('#autopilotConfirm[data-intent="start"]')) sheet.close();
   const note = $("autopilotData").querySelector("[data-autopilot-readiness]");
-  if (note) note.textContent = autopilotReadinessText();
+  if (note) {
+    const next = autopilotReadinessText();
+    if (note.textContent !== next) note.textContent = next;
+  }
 }
 function updateAutopilotToggle() {
   const b = $("autopilotToggle");
   b.hidden = !paperAutopilotView() || autopilotStatus?.paper_control !== true;
-  b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && !!(account?.halted || account?.paused));
-  b.textContent = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
+  b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && autopilotStartBlocked());
+  const label = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
+  if (b.textContent !== label) b.textContent = label;
 }
 const autopilotNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 6 });
 function renderAutopilotDetails(status) {
@@ -967,7 +979,7 @@ async function loadAutopilotStatus(manual = false) {
         (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
     autopilotStatus = status;
     renderAutopilotDetails(status);
-    updateAutopilotToggle();
+    updateAutopilotAvailability();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
@@ -985,11 +997,18 @@ async function loadAutopilotStatus(manual = false) {
     if (present()) refresh.disabled = false;
   }
 }
-$("autopilotRefresh").onclick = () => loadAutopilotStatus(true);
+$("autopilotRefresh").onclick = () => {
+  if (autopilotAccountStale()) void loadState();
+  void loadAutopilotStatus(true);
+};
 $("autopilotToggle").onclick = () => {
   const snapshot = autopilotStatus, view = autopilotView;
   if (!paperAutopilotView() || snapshot?.paper_control !== true || autopilotSaving) return;
   const enabled = !snapshot.enabled;
+  if (enabled && autopilotStartBlocked()) {
+    updateAutopilotAvailability();
+    return;
+  }
   modal(
     enabled ? "Запустить демо-автотрейд?" : "Остановить демо-автотрейд?",
     `<p>${enabled
@@ -1002,7 +1021,7 @@ $("autopilotToggle").onclick = () => {
   $("autopilotConfirm").onclick = (event) => submit(event.currentTarget, async (active) => {
     if (!active() || view !== autopilotView || !paperAutopilotView() || autopilotSaving ||
         autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
-        (enabled && (account.halted || account.paused))) {
+        (enabled && autopilotStartBlocked())) {
       throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
     }
     autopilotSaving = true;
@@ -1345,6 +1364,7 @@ async function start() {
   let tick = 0;
   function refresh() {
     if (document.hidden || !$("gate").hidden) return;
+    if (tab === "lab") updateAutopilotAvailability();
     if (tick % 5 === 0) {
       loadState();
       if (tab === "trade") loadChart();

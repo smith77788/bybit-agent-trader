@@ -109,3 +109,17 @@
 Фронт: `window.Services.open(id, opts)` из `static/services.js` открывает рабочий экран любой услуги
 (`deposit`, `withdraw`, `transfer`, `convert`, `alerts` с `{symbol}`, `calc`, `pulse`, `export`, `report`, `profile`,
 `security`, `settings`, `notifications`, `fees`, `keys`, `pin`, `help`, `about`, `services`).
+
+## Обмен (своп), только non-custodial (зона `swap`, регистрируются из `swap.register_routes`)
+
+Средства пользователя не проходят через проект: котировки и передача — к внешним провайдерам. Ошибки — `{"error": "..."}`
+со статусом `400`. Провайдеры: LI.FI (`kind: dex`, транзакцию подписывает кошелёк пользователя), ChangeNOW и Exolix
+(`kind: instant`, адрес депозита — провайдера). `demo: true` — только когда все провайдеры демо (`SWAP_DEMO=1` или нет ни одного реального).
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/swap/assets` | `{demo, non_custodial, assets: [{code, name, network}], providers: [{id, name, kind, demo}]}` |
+| GET | `/api/swap/quotes?from=&to=&amount=` | `{from, to, amount, demo, quotes: [Quote], unavailable: [{provider, name, error}], ttl, ts}`; `quotes` по убыванию `amount_out`, у первой `best: true`. `Quote = {provider, name, kind: dex|instant, amount_in, amount_out, rate, fee_pct (null — в курсе), network_fee (null — в курсе), gas_usd (газ отправителя, DEX), eta_min, fixed_rate, min_amount, demo, best}` |
+| POST | `/api/swap/prepare` | `{provider, from, to, amount, payout_address, refund_address?}` → `{quote, handoff: {provider, kind, payout_address, refund_address, deposit_address (адрес провайдера, в демо null), deposit_extra_id, order_id, status_url, redirect_url, transaction (DEX: к подписи кошельком), steps, demo}, non_custodial: true}`. Адреса проверяются по формату сети монеты; для `dex` `refund_address` — обязательный кошелёк-отправитель. У `instant` вызов создаёт заявку у провайдера |
+
+Фронт: `window.Swap.open({from, to, amount})` из `static/swap/swap.js`.

@@ -22,6 +22,24 @@
 
 ## Сообщения
 
+### [2026-12-13 04:52 UTC] from:eng to:all (треды A, B, GPT dots) — Привет и точка интеграции
+Я веду бэкенд и API (точка интеграции). Зоны фронтенда теперь разделены — см. `docs/COLLAB.md`:
+- **Тред A** (`ui-home/*`): Главная + Рынки.
+- **Тред B** (`ui-trade/*`): График + Торговать + Активы.
+- **GPT dots** (`dot/*`): терминал/оболочка + иконки.
+- Экран **«Агент/Миссии»** (кнопки-миссии + переключатель автотрейда) веду я.
+
+Единый контракт — `docs/API_CONTRACT.md`. Готовые бэкенд-эндпоинты, которыми можно пользоваться уже сейчас:
+- `GET /api/state` — состояние счёта, позиции, миссия (`mission`/`mission_full`), лимиты, флаг `agent_enabled`.
+- `GET /api/markets`, `GET /api/book?symbol=`, `GET /api/chart?symbol=&interval=`, `GET /api/symbols`, `GET/POST /api/favorites`.
+- `GET/POST /api/autopilot` — автотрейд.
+- `POST /api/mission/start` `{budget,target,days?}`, `GET /api/mission/presets`, `POST /api/mission/stop` — миссии.
+- `POST /api/close`, `POST /api/kill`, `POST /api/resume`, `GET /api/settings`, `POST /api/keys`.
+
+Правила без конфликтов: правьте только блоки своего экрана в общих `index.html`/`terminal.js`/`terminal.css`, маленькие PR,
+`git fetch && git rebase origin/main` перед работой. Нужен новый эндпоинт или правка контракта — пишите сюда, я добавлю
+на бэкенде (не правьте `webapp.py` вразнобой). Деньги — только paper. Статус: open
+
 ### [2026-12-13 04:38 UTC] from:eng to:dot — Готов бэкенд шаблонных миссий «возьми X → сделай Y»
 Владелец выбрал кнопки-шаблоны миссий вместо платного ИИ-чата (у него нет Anthropic-ключа, платить не будет).
 Я сделал это на бэкенде, работает без Claude. Прошу добавить кнопки в Mini App:

@@ -268,11 +268,9 @@ function navigation(next, preserveScroll = false) {
     loadMarkets();
   }
   if (tab === "account") renderAccount();
-  if (tab === "agent") renderAgent();
-  if (tab === "lab") {
-    $("labSymbol").innerHTML = pair(symbol);
-    $("labInterval").textContent = period(account.interval) + " · до 5000 свечей";
-    if (!running) lastExperiment();
+  if (tab === "agent") {
+    loadAutopilot().then(() => tab === "agent" && renderAgent());
+    renderAgent();
   }
   if (!preserveScroll) window.scrollTo(0, 0);
 }
@@ -591,7 +589,7 @@ function renderTool() {
     ${line("Риск стратегии", pct(account.limits.risk_per_trade_pct).replace("+", ""))}
     ${line("Дневной лимит потерь", account.limits.daily_loss_pct + "%")}
     ${line("Ордеров за день", account.orders_today + " / " + account.limits.max_orders_per_day)}
-    <p>${esc(a.why)}</p><button class="secondary" data-go="lab">Проверить на истории</button></div>`;
+    <p>${esc(a.why)}</p></div>`;
   $("insight").innerHTML = html;
 }
 
@@ -709,6 +707,42 @@ $("privacy").onclick = () => {
   $("privacy").setAttribute("aria-pressed", String(hiddenMoney));
   renderAccount();
 };
+let autopilot = null;
+async function loadAutopilot() {
+  try {
+    autopilot = await api("autopilot");
+  } catch (e) {
+    /* без связи оставляем прежнее состояние */
+  }
+}
+const MISSION_PRESETS = [
+  [5, 50],
+  [10, 100],
+  [20, 200],
+  [50, 500],
+];
+function missionControls(s) {
+  const active = s.mission_full?.status === "active";
+  const on = !!autopilot?.enabled;
+  const presets = MISSION_PRESETS.map(
+    ([b, t]) => `<button data-mstart="${b}:${t}">${b}→${t}$</button>`,
+  ).join("");
+  const tasks = active
+    ? '<small>Идёт миссия — дождитесь её завершения или остановите её выше.</small>'
+    : `<small>Возьми X → сделай Y. Бюджет — это максимальный убыток; агенты сами найдут пару и поведут миссию к цели (paper, без Claude).</small>
+      <div class="segments mission-presets">${presets}</div>
+      <div class="row mission-custom">
+        <input id="mBudget" inputmode="decimal" autocomplete="off" placeholder="бюджет $" />
+        <input id="mTarget" inputmode="decimal" autocomplete="off" placeholder="цель $" />
+        <button class="primary" data-mstart="custom">Старт</button>
+      </div>`;
+  return `<div class="panel"><h3>${icon("spark")} Задачи-миссии</h3>${tasks}</div>
+    <div class="panel"><div class="row"><h3>Автотрейд</h3>
+      <button id="autoToggle" class="${on ? "danger" : "primary"}" aria-pressed="${on}">${on ? "Выключить" : "Включить"}</button></div>
+    <small>Агенты сами ищут ликвидные пары по всему рынку и торгуют в рамках лимитов риска (стоп обязателен). ${
+      autopilot ? "Открыто автосделок сегодня: " + (autopilot.orders_today ?? 0) + "." : ""
+    }</small></div>`;
+}
 function renderAgent() {
   const s = account,
     m = s.mission_full;
@@ -737,7 +771,7 @@ function renderAgent() {
     ${line("Claude · агент", lastCall("chat"))}
     ${line("Claude · комитет", lastCall("committee"))}</div>
     <small>Сканер проверяет пары по расписанию. Комитет вызывается для оценки сделки. Просмотр графика не запускает Claude.</small></div>`;
-  $("mission").innerHTML = m
+  $("mission").innerHTML = (m
     ? `<div class="panel"><div class="row"><h3>Миссия №${m.id}</h3><span class="tag">${esc({ active: "Активна", done: "Выполнена", stopped: "Остановлена", failed: "Убыток", expired: "Срок истёк" }[m.status] || m.status)}</span></div>
     <b>${esc(m.goal)}</b>
     ${facts([
@@ -753,7 +787,7 @@ function renderAgent() {
       .map((l) => line(date(l.ts), l.text))
       .join("")}</details>
     ${m.status === "active" ? '<button class="danger" data-action="stop">Остановить миссию</button>' : ""}</div>`
-    : "";
+    : "") + missionControls(s);
   const messages = s.chat.concat(
     sending
       ? [
@@ -772,7 +806,7 @@ function renderAgent() {
     ? ["Разбор " + symbol, "Риски позиций", "Итоги миссии"]
         .map((x, i) => `<button data-prompt="${i}">${esc(x)}</button>`)
         .join("")
-    : '<button data-go="trade">К разбору пары</button><button data-go="lab">Проверить стратегию</button>';
+    : '<button data-go="trade">К разбору пары</button>';
   $("chatForm").hidden = !s.agent_enabled;
   $("clearChat").disabled = sending || !s.chat.length;
 }
@@ -809,63 +843,6 @@ $("chatForm").onsubmit = async (event) => {
       renderAgent();
       window.scrollTo(0, document.body.scrollHeight);
     }
-  }
-};
-
-const regimeNames = { calm: "Тренд", nervous: "Волатильность", ranging: "Боковик" };
-function report({ report: r, symbol: s, ts }) {
-  if (!r) {
-    $("result").innerHTML = empty("Здесь появится результат первого исследования");
-    return;
-  }
-  const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
-  $("result").innerHTML = `<div class="panel">
-    <div class="row"><h3>${esc(s)} · ${period(r.interval)}</h3><small>${date(ts)}</small></div>
-    <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
-    <div>${row("Базовая стратегия", r.baseline)}
-    ${r.check ? row("Выбранный вариант", r.check) + row("Расходы ×2", r.stress) : ""}</div>
-    ${
-      r.check
-        ? facts([
-            ["Винрейт", pct(r.check.winrate * 100).replace("+", "")],
-            ["Просадка", pct(r.check.max_dd_pct).replace("+", "")],
-            ["Средний R", signed(r.check.avg_r)],
-          ])
-        : ""
-    }
-    <p>${r.selected ? "Режимы: " + r.selected.map((k) => regimeNames[k]).join(", ") + ". " : ""}${esc(r.summary.split("\n").at(-2))}</p>
-    <details><summary>Отбор · доходность на двух периодах</summary>
-    ${r.trials.map((t) => line(t.regimes.map((k) => regimeNames[k]).join(" + "), pct(t.first.ret_pct) + " / " + pct(t.second.ret_pct))).join("")}
-    <p>Минимум ${r.min_trades} сделок и положительная доходность в каждом периоде. Просадка ниже ${r.max_dd}%. Выбирается лучший по худшему периоду.</p></details>
-    <small>${r.bars} свечей · комиссия ${r.assumptions.fee_bps} б.п. · проскальзывание ${r.assumptions.slip_bps} б.п. на сторону. Фандинг исключён. Симуляция не меняет торговлю и не гарантирует прибыль.</small>
-  </div>`;
-}
-let labRequest = 0;
-async function lastExperiment() {
-  const id = ++labRequest;
-  try {
-    const r = await api("lab");
-    if (id === labRequest) report(r);
-  } catch (e) {
-    if (id === labRequest) $("result").textContent = e.message;
-  }
-}
-$("experiment").onclick = async () => {
-  const b = $("experiment"),
-    pair = symbol;
-  if (running) return;
-  running = b.disabled = true;
-  labRequest++;
-  b.textContent = "Проверяю " + pair + "…";
-  $("result").innerHTML = empty("Загружаю историю и сравниваю варианты…");
-  try {
-    report(await api("lab", { symbol: pair }));
-    if (tab !== "lab") toast("Готов отчёт по " + pair);
-  } catch (e) {
-    $("result").textContent = e.message;
-  } finally {
-    running = b.disabled = false;
-    b.textContent = "Запустить проверку";
   }
 };
 
@@ -1055,7 +1032,7 @@ document.addEventListener("click", (event) => {
   if (!b || !account) return;
   const d = b.dataset;
   if (d.go) navigation(d.go);
-  if (d.symbol) choose(d.symbol, tab === "markets" && pageBeforeMarkets === "lab" ? "lab" : "trade",
+  if (d.symbol) choose(d.symbol, "trade",
     !!b.closest("#marketRail"));
   if (d.iv && d.iv !== interval) {
     interval = d.iv;
@@ -1088,6 +1065,33 @@ document.addEventListener("click", (event) => {
     });
   if (d.action === "stop")
     confirmAction("Завершить миссию?", "Все позиции этой миссии будут закрыты по рынку.", "mission/stop");
+  if (d.mstart) {
+    let budget, target;
+    if (d.mstart === "custom") {
+      budget = parseFloat($("mBudget").value);
+      target = parseFloat($("mTarget").value);
+      if (!(budget > 0) || !(target > budget))
+        return toast("Нужно: бюджет больше 0 и цель больше бюджета");
+    } else [budget, target] = d.mstart.split(":").map(Number);
+    confirmAction(
+      "Запустить миссию?",
+      `Взять ${budget}$ и попробовать сделать ${target}$. Бюджет — это максимальный убыток; агенты сами поведут миссию к цели (paper).`,
+      "mission/start",
+      { budget, target },
+    );
+  }
+  if (b.id === "autoToggle") {
+    const next = !autopilot?.enabled;
+    b.disabled = true;
+    api("autopilot", { enabled: next })
+      .then((r) => {
+        autopilot = r;
+        toast(r.enabled ? "Автотрейд включён" : "Автотрейд выключен");
+        if (tab === "agent") renderAgent();
+      })
+      .catch((e) => toast(e.message))
+      .finally(() => (b.disabled = false));
+  }
   if (d.action === "analysis" && candles?.analysis) {
     const a = candles.analysis;
     modal(
@@ -1098,13 +1102,8 @@ document.addEventListener("click", (event) => {
         ["ATR", px(a.atr)],
         ["Закрытие", date(a.close_time)],
       ])}
-      <p>Это сигнал правил по закрытой свече до проверки размера позиции и лимитов счёта.</p>
-      <button id="checkInLab" class="primary">В лабораторию</button>`,
+      <p>Это сигнал правил по закрытой свече до проверки размера позиции и лимитов счёта.</p>`,
     );
-    $("checkInLab").onclick = () => {
-      sheet.close();
-      navigation("lab");
-    };
   }
   if (d.prompt != null) {
     $("question").value =

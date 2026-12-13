@@ -1008,6 +1008,7 @@ function suspendAutopilotPage() {
   // Only retire this visit's read and unsubmitted confirmation.
   // An already-admitted write keeps its existing completion and reconciliation.
   invalidateAutopilotStatus();
+  retireLabReport();
   $("autopilotData").replaceChildren();
   $("autopilotRefresh").disabled = false;
 }
@@ -1167,7 +1168,7 @@ function retireLabReport() {
   $("result").replaceChildren();
 }
 function labReportVisible(pair) {
-  return tab === "lab" && symbol === pair && $("labResearch").open && $("gate").hidden;
+  return foregroundAutopilotView() && symbol === pair && $("labResearch").open;
 }
 function validLabReport(reading) {
   const r = reading?.report;
@@ -1189,6 +1190,7 @@ function showLabReport(reading, pair) {
   report(reading);
 }
 function refreshLabReport() {
+  if (!labReportVisible(symbol)) return;
   if (labRunningPair !== null) {
     $("result").innerHTML = empty(labRunningPair === symbol
       ? "Загружаю историю и сравниваю варианты…"
@@ -1597,9 +1599,11 @@ async function start() {
   });
   const resume = () => {
     if (document.hidden) return;
+    const wasSuspended = autopilotPageSuspended;
     autopilotPageSuspended = false;
     tick = 0;
     refresh();
+    if (wasSuspended && labReportVisible(symbol)) refreshLabReport();
   };
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && autopilotPageSuspended) resume();

@@ -65,6 +65,78 @@ let stateError = "",
   bookPending = null;
 const mobile = matchMedia("(width < 950px)");
 const BOOK_MAX_AGE_MS = 8_000;
+let bookSocket, streamNext = 0, streamDelay = 1_000;
+function onBookView() {
+  return tab === "trade" && tool === "book" && !document.hidden && $("gate").hidden;
+}
+function stopBookStream() {
+  const socket = bookSocket;
+  bookSocket = null;
+  streamNext = 0;
+  streamDelay = 1_000;
+  if (socket) socket.close();
+  if (book?.source === "ws") book = null;
+}
+function connectBookStream() {
+  if (!onBookView() || bookSocket || performance.now() < streamNext || !window.WebSocket) return;
+  const sym = symbol;
+  let socket;
+  function lost() {
+    if (bookSocket !== socket) return;
+    bookSocket = null;
+    streamNext = performance.now() + streamDelay;
+    streamDelay = Math.min(30_000, streamDelay * 2);
+    if (book?.source === "ws") book = null;
+    if (onBookView()) {
+      renderTool();
+      loadBook();
+    }
+  }
+  try {
+    const url = new URL("/market-stream", location.href);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    socket = new WebSocket(url);
+    bookSocket = socket;
+  } catch {
+    streamNext = performance.now() + 30_000;
+    return;
+  }
+  const connectTimeout = setTimeout(() => {
+    if (bookSocket === socket && socket.readyState === WebSocket.CONNECTING) {
+      lost();
+      socket.close();
+    }
+  }, 8_000);
+  socket.onopen = () => {
+    clearTimeout(connectTimeout);
+    if (bookSocket === socket)
+      socket.send(JSON.stringify({init: tg.initData, symbol: sym}));
+  };
+  socket.onclose = () => { clearTimeout(connectTimeout); lost(); };
+  socket.onerror = () => socket.close();
+  socket.onmessage = ({data}) => {
+    if (bookSocket !== socket || sym !== symbol || !onBookView()) return;
+    let next;
+    try { next = JSON.parse(data); } catch { socket.close(); return; }
+    if (next?.symbol !== sym) return;
+    if (next.type === "unavailable") {
+      if (book?.source === "ws") {
+        book = null;
+        renderTool();
+      }
+      loadBook();
+      return;
+    }
+    const age = next.server_ts - next.ts;
+    if (next.type !== "book" || !Number.isFinite(age) || age < -1000 || age >= BOOK_MAX_AGE_MS
+      || !Array.isArray(next.bids) || !Array.isArray(next.asks)) return;
+    book = {...next, source: "ws"};
+    bookError = "";
+    bookDeadline = performance.now() + BOOK_MAX_AGE_MS - Math.max(0, age);
+    streamDelay = 1_000;
+    renderTool();
+  };
+}
 function syncTradeView() {
   const showBook = tool === "book";
   $("trade").classList.toggle("mobile-book", showBook);
@@ -85,6 +157,7 @@ if (tg?.isVersionAtLeast?.("6.9")) {
 }
 
 function gate(message) {
+  stopBookStream();
   document.querySelector("main").hidden = document.querySelector("nav").hidden = true;
   $("gate").hidden = false;
   $("gateText").textContent = message;
@@ -177,6 +250,7 @@ function navigation(next, preserveScroll = false) {
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
   tab = next;
+  if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
   all("nav button").forEach((b) => b.classList.toggle("selected", b.dataset.go === tab));
   if (tab === "trade") {
@@ -217,6 +291,7 @@ function back() {
 tg?.BackButton?.onClick(back);
 function choose(sym, target = "trade", preserveScroll = false) {
   if (symbol !== sym) {
+    stopBookStream();
     symbol = sym;
     book = null;
     bookDeadline = 0;
@@ -409,13 +484,14 @@ $("indicator").onclick = () => {
   if (chart) $("indicator").setAttribute("aria-pressed", String(chart.toggle()));
 };
 async function loadBook() {
-  if (bookPending !== null) return;
+  connectBookStream();
+  if (bookPending !== null || (book?.source === "ws" && performance.now() < bookDeadline)) return;
   const id = ++bookRequest;
   bookPending = id;
   const started = performance.now();
   try {
     const data = await api("book?symbol=" + encodeURIComponent(symbol));
-    if (id !== bookRequest) return;
+    if (id !== bookRequest || (book?.source === "ws" && performance.now() < bookDeadline)) return;
     const age = data.server_ts - data.ts;
     if (!Number.isFinite(Number(data.ts)) || !Number.isFinite(Number(data.server_ts))
       || Number(data.ts) <= 0 || age < -1000
@@ -429,7 +505,7 @@ async function loadBook() {
       bookError = "";
     }
   } catch (e) {
-    if (id !== bookRequest) return;
+    if (id !== bookRequest || (book?.source === "ws" && performance.now() < bookDeadline)) return;
     bookError = e.message;
     book = null;
   } finally {
@@ -449,7 +525,7 @@ function renderBook() {
     return `<div style="--depth:${(100 * row[1]) / max}%">${bid ? size + p : p + size}</div>`;
   };
   return (
-    `<p class="book-status">Снимок Bybit · ${esc(symbol)}</p><div class="row muted"><span>Покупка</span><span>Спред ${px(+book.asks[0][0] - book.bids[0][0])}</span><span>Продажа</span></div>` +
+    `<p class="book-status">${book.source === "ws" ? "WebSocket Bybit" : "Снимок Bybit · резерв"} · ${esc(symbol)}</p><div class="row muted"><span>Покупка</span><span>Спред ${px(+book.asks[0][0] - book.bids[0][0])}</span><span>Продажа</span></div>` +
     book.bids
       .map((r, i) => `<div class="bookrow">${cell(r, true)}${cell(book.asks[i], false)}</div>`)
       .join("")
@@ -954,6 +1030,7 @@ function ticket(side, previous) {
 }
 function switchTool(name) {
   tool = name;
+  if (!onBookView()) stopBookStream();
   select("data-tool", tool);
   syncTradeView();
   renderTool();
@@ -1061,7 +1138,9 @@ async function start() {
     tick++;
   }
   setInterval(refresh, 2000);
+  window.addEventListener("pagehide", stopBookStream);
   document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopBookStream();
     if (!document.hidden) {
       tick = 0;
       refresh();

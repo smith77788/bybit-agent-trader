@@ -887,6 +887,8 @@ function autopilotReadinessText() {
 }
 function updateAutopilotAvailability() {
   updateAutopilotToggle();
+  if ((account.halted || account.paused) && !autopilotSaving && sheet.open &&
+      sheet.querySelector('#autopilotConfirm[data-intent="start"]')) sheet.close();
   const note = $("autopilotData").querySelector("[data-autopilot-readiness]");
   if (note) note.textContent = autopilotReadinessText();
 }
@@ -957,7 +959,7 @@ $("autopilotToggle").onclick = () => {
     `<p>${enabled
       ? "Робот будет проверять рынок в фоне и при подходящем сигнале открывать виртуальную позицию. Реальные средства не используются."
       : "Новые виртуальные позиции больше не будут открываться этим режимом. Уже открытые позиции не закрываются автоматически этой кнопкой."}</p>
-      <button type="button" class="primary" id="autopilotConfirm">Подтвердить</button>
+      <button type="button" class="primary" id="autopilotConfirm" data-intent="${enabled ? "start" : "stop"}">Подтвердить</button>
       <button type="button" class="secondary" id="autopilotCancel">Отмена</button>`,
   );
   $("autopilotCancel").onclick = () => sheet.close();

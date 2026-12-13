@@ -907,6 +907,7 @@ function report({ report: r, symbol: s, ts }) {
   </div>`;
 }
 const AUTOPILOT_READ_TIMEOUT_MS = 12000;
+const AUTOPILOT_WRITE_TIMEOUT_MS = 20000;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
 let autopilotPageSuspended = false;
 function autopilotAccountReady() {
@@ -1081,8 +1082,11 @@ $("autopilotToggle").onclick = () => {
       autopilotStatus = null;
       renderAutopilotDetails(null);
       updateAutopilotToggle();
+      // Older Telegram WebViews have AbortController but no AbortSignal.timeout.
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), AUTOPILOT_WRITE_TIMEOUT_MS);
       try {
-        const result = await api("autopilot", {enabled});
+        const result = await api("autopilot", {enabled}, {signal: controller.signal});
         if (result?.paper_control !== true || result.enabled !== enabled)
           throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
         if (active()) sheet.close();
@@ -1092,6 +1096,7 @@ $("autopilotToggle").onclick = () => {
         if (active()) sheet.close();
         toast("Проверьте статус перед повтором: " + e.message);
       } finally {
+        clearTimeout(deadline);
         autopilotSaving = false;
         loadAutopilotStatus(true);
       }

@@ -9,6 +9,8 @@
 |---|---|---|
 | **Фронтенд Mini App** | `tradebot/static/**` (index.html, terminal.css, terminal.js, chart.js, vendor), `tradebot/terminal.py` | агент фронтенда (ветки `dot/*`) |
 | **Бэкенд: торговля и агенты** | `tradebot/agents.py`, `trader_agent.py`, `engine.py`, `exchange.py`, `risk.py`, `missions.py`, `autopilot.py`, `indicators.py`, `backtest.py`, `research.py`, `charts.py`, `journal.py`, `vault.py`, `voice.py` | агент бэкенда (ветки `eng/*`) |
+| **UI: экраны «Главная» и «Рынки»** | `tradebot/static/ui-home/**` (ui-home.js, ui-home.css, bridge.js, preview.html, coins/), `tests/test_ui_home.py`, `tests/ui_home_smoke.py` | тред «Главная и Рынки» (ветка `claude/project-thread-6wa9bu`) |
+| **UI: экраны «График», «Торговать», «Активы»** | `tradebot/static/ui-trade/**` | тред «График/Торговать/Активы» (ветка `ui-trade/screens`) |
 | **Общие (менять согласованно)** | `webapp.py`, `bot.py`, `config.py`, `docs/API_CONTRACT.md`, `Dockerfile`, `requirements*.txt`, `railway.json` | по договорённости |
 
 ## Правила
@@ -43,3 +45,12 @@
 Публичные иконки монет Bybit: `https://www.bybit.com/...` непостоянны. Надёжнее CDN по базовому тикеру, например
 `https://cdn.jsdelivr.net/gh/vadimmalykhin/binance-icons/crypto/<base>.svg` (base = нижний регистр без `USDT`),
 с `onerror`, который подставляет SVG-кружок с 1–3 буквами тикера. Тогда иконка есть всегда, даже для новых пар.
+
+## Модули экранов (общий контракт)
+
+Экраны новых UI-тредов — самостоятельные модули без правок `terminal.js`:
+`window.UIHome = { home, markets }`, `window.UITrade = { chart, trade, assets }`, у каждого экрана
+`mount(el, ctx)` и `unmount()`. `ctx = { api(path, opts) → Promise<JSON> (сам ставит X-Init-Data), symbol,
+setSymbol(sym), go(screen) }`. Иконки монет — общий помощник `window.UICoin.icon(symbol, size?)`: локальный
+набор SVG (CC0) по базовому тикеру, без внешних запросов, запасной вариант — кружок с буквами.
+Подключение к оболочке dot — через `ui-home/bridge.js` (две строки в `index.html`, согласовано в почтовом ящике).

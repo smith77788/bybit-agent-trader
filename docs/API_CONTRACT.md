@@ -109,3 +109,16 @@
 Фронт: `window.Services.open(id, opts)` из `static/services.js` открывает рабочий экран любой услуги
 (`deposit`, `withdraw`, `transfer`, `convert`, `alerts` с `{symbol}`, `calc`, `pulse`, `export`, `report`, `profile`,
 `security`, `settings`, `notifications`, `fees`, `keys`, `pin`, `help`, `about`, `services`).
+
+## Обмен (своп), только non-custodial (зона `swap`, регистрируются из `swap.register_routes`)
+
+Средства пользователя не проходят через проект: котировки и передача — к внешним провайдерам. Ошибки — `{"error": "..."}`
+со статусом `400`. `demo: true`, пока подключены только демо-провайдеры (адреса и ссылки не выдаются).
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/swap/assets` | `{demo, non_custodial, assets: [{code, name, network}], providers: [{id, name, kind, demo}]}` |
+| GET | `/api/swap/quotes?from=&to=&amount=` | `{from, to, amount, demo, quotes: [Quote], unavailable: [{provider, name, error}], ttl, ts}`; `quotes` по убыванию `amount_out`, у первой `best: true`. `Quote = {provider, name, kind: dex|instant, amount_in, amount_out, rate, fee_pct, network_fee, eta_min, fixed_rate, min_amount, demo, best}` |
+| POST | `/api/swap/prepare` | `{provider, from, to, amount, payout_address, refund_address?}` → `{quote, handoff: {provider, kind, payout_address, refund_address, deposit_address (адрес провайдера, в демо null), redirect_url, steps, demo}, non_custodial: true}`. Адреса проверяются по формату сети монеты |
+
+Фронт: `window.Swap.open({from, to, amount})` из `static/swap/swap.js`.

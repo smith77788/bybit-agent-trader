@@ -16,7 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebAp
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import autopilot, backtest, services_api, charts, config, mission_api, research, voice
+from . import autopilot, backtest, services_api, charts, config, mission_api, research, swap, voice
 from .agents import REGIMES_RU
 from .engine import Engine
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
@@ -708,6 +708,7 @@ def main():
         autopilot.register_routes(web_app, AUTO, web_notify)   # бэкенд-эндпоинты, не трогая webapp.py
         mission_api.register_routes(web_app, AGENT, web_notify)  # шаблонные миссии для Mini App
         services_api.register_routes(web_app, S, ENG, AGENT, app_.bot)  # Услуги/профиль/настройки (зона ui-services)
+        swap.register_routes(web_app, ENG)  # встроенный non-custodial своп (зона swap)
         app_.bot_data["web"] = await webapp.start_server(web_app, S.port)
         if S.webapp_url:
             try:

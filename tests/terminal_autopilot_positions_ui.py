@@ -37,7 +37,10 @@ async def main():
                     if not r.request.url.startswith(url):
                         if r.request.url.startswith("https://telegram.org/"):
                             return await r.fulfill(content_type="application/javascript", body=(
-                                "window.Telegram={WebApp:{ready(){},expand(){},initData:"+proof+"}}"
+                                "window.Telegram={WebApp:{ready(){},expand(){},initData:"+proof+","
+                                "BackButton:{show(){window.fixtureBackVisible=true},"
+                                "hide(){window.fixtureBackVisible=false},"
+                                "onClick(fn){window.fixtureBack=fn}}}}"
                             ))
                         return await r.abort()
                     if r.request.method != "GET":
@@ -73,7 +76,9 @@ async def main():
                         break
                     await asyncio.sleep(.03)
                 assert "SOLUSDT" in chart_reads, chart_reads
-                await page.click("body > nav [data-go=lab]")
+                assert await page.evaluate("window.fixtureBackVisible === true"), "native Back is missing on Lab chart"
+                await page.evaluate("window.fixtureBack()")
+                await page.wait_for_function("tab === 'lab' && symbol === 'SOLUSDT'")
                 await expect(eth).to_be_visible()
                 await page.evaluate("window.retiredDemoPair.click()")
                 assert await page.evaluate("tab === 'lab'")
@@ -99,6 +104,10 @@ async def main():
                 response_status = 503
                 await page.click("#autopilotRefresh")
                 await expect(page.get_by_text("Статус недоступен", exact=True)).to_be_visible()
+                await page.click("body > nav [data-go=trade]")
+                assert await page.evaluate("window.fixtureBackVisible === false"), "old Lab return leaked into tab"
+                await page.evaluate("window.fixtureBack()")
+                assert await page.evaluate("tab === 'trade'")
                 assert not writes and not errors and not engine.ex.positions()
                 await page.close()
             await browser.close()

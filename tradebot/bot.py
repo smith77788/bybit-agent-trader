@@ -19,6 +19,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 from . import backtest, charts, config, research, voice
 from .agents import REGIMES_RU
 from .engine import INTERVAL_MIN, Engine
+from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
 from .trader_agent import TraderAgent
 from . import webapp
 
@@ -47,8 +48,12 @@ def guard(fn):
         try:
             await fn(update, ctx)
         except Exception as e:
-            log.exception("handler error")
             target = update.effective_message
+            if denied(e):
+                if target:
+                    await target.reply_text(str(e) if isinstance(e, CandlesUnavailable) else BYBIT_DENIED)
+                return
+            log.exception("handler error")
             if target:
                 await target.reply_text(f"⚠️ Ошибка: {type(e).__name__}: {e}"[:3500])
     return inner
@@ -111,6 +116,7 @@ HELP = """<b>Команды</b>
 /limits — лимиты риска
 /pause — запретить новые сделки · /resume — снять остановку
 /app — открыть Mini App (чат с агентами, миссии, счёт)
+/diag — версия, адрес терминала и доступ к свечам Bybit
 Любой текст боту — задача агенту, например «Возьми 10$ и попробуй сделать 100»
 /kill — АВАРИЙНО закрыть все позиции и остановить бота"""
 
@@ -446,11 +452,31 @@ async def _on_button(u: Update, ctx, q):
 
 
 @guard
+async def cmd_diag(u: Update, ctx):
+    """Проверяет тот же публичный API свечей, что использует сканер, без ордеров."""
+    symbol = S.symbols[0] if S.symbols else "BTCUSDT"
+    url = S.webapp_url
+    public = await webapp.public_status(url)
+    try:
+        bars = await run(ENG.ex.candles, symbol, S.interval, 2)
+        market = "OK" if bars else "нет свечей"
+    except CandlesUnavailable as exc:
+        market = str(exc)
+    except Exception as exc:
+        market = BYBIT_DENIED if denied(exc) else f"ошибка {type(exc).__name__}"
+    region = os.getenv("RAILWAY_REPLICA_REGION") or "не указан"
+    await u.message.reply_text(
+        f"Версия {webapp.release()} · {S.mode} · регион {region}\n"
+        f"Mini App {url or '—'} · порт {S.port}\n{public}\n"
+        f"Свечи Bybit {symbol} · {market}", disable_web_page_preview=True)
+
+
+@guard
 async def cmd_app(u: Update, ctx):
     if not S.webapp_url:
         return await u.message.reply_text("WEBAPP_URL не задан: Mini App недоступна. На Railway включите публичный домен.")
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("📱 Открыть терминал", web_app=WebAppInfo(S.webapp_url))]])
-    await u.message.reply_text("Терминал с агентами:", reply_markup=kb)
+    await u.message.reply_text("Терминал с агентами · /diag для проверки подключения", reply_markup=kb)
 
 
 @guard
@@ -546,6 +572,19 @@ async def job_mission(ctx: ContextTypes.DEFAULT_TYPE):
 
 
 # ------------------------------------------------------------------ фоновые задачи
+async def _report_denial(ctx, source: str, exc: Exception):
+    # Сопровождение требует отдельного предупреждения даже после сбоя сканера.
+    now = time.time()
+    key = f"bybit_alert:{source}"
+    if now < ENG.j.get(key, 0):
+        return
+    ENG.j.set(key, now + 600)
+    message = str(exc) if isinstance(exc, CandlesUnavailable) else BYBIT_DENIED
+    detail = ("Сопровождение прервано. Проверьте позиции на бирже." if source == "manage"
+              else "Текущий скан остановлен.")
+    await notify(ctx, f"⚠️ {detail} {E(message)} /diag")
+
+
 async def job_manage(ctx: ContextTypes.DEFAULT_TYPE):
     try:
         for m in await run(ENG.manage):
@@ -554,6 +593,8 @@ async def job_manage(ctx: ContextTypes.DEFAULT_TYPE):
             await notify(ctx, E(m))
         await send_trade_cards(ctx)
     except Exception as e:
+        if denied(e):
+            return await _report_denial(ctx, "manage", e)
         log.exception("manage failed")
         await notify(ctx, f"⚠️ Ошибка сопровождения позиций: {E(str(e))[:500]}")
 
@@ -568,6 +609,8 @@ async def job_scan(ctx: ContextTypes.DEFAULT_TYPE):
             if a.plan:                               # сигнал есть и риск-менеджер его пропускает
                 await _analyze_and_report(ctx, sym, auto=auto)   # полный проход с комитетом
         except Exception as e:
+            if denied(e):
+                return await _report_denial(ctx, "scan", e)
             log.exception("scan failed")
             await notify(ctx, f"⚠️ {sym}: ошибка сканирования: {E(str(e))[:300]}")
 
@@ -590,6 +633,7 @@ def main():
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CommandHandler("exam", cmd_exam, block=False))
     app.add_handler(CommandHandler("lab", cmd_lab, block=False))
+    app.add_handler(CommandHandler("diag", cmd_diag, block=False))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
@@ -608,15 +652,19 @@ def main():
                     log.exception("notify failed")
         app_.bot_data["web"] = await webapp.start_server(webapp.build_app(S, ENG, AGENT, web_notify), S.port)
         if S.webapp_url:
-            await app_.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Терминал", WebAppInfo(S.webapp_url)))
+            try:
+                await app_.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Терминал", WebAppInfo(S.webapp_url)))
+            except Exception:
+                log.exception("Не удалось обновить кнопку Mini App")
         await app_.bot.set_my_commands([("menu", "меню"), ("status", "состояние"), ("scan", "сканировать рынок"),
                                         ("analyze", "анализ символа"), ("positions", "позиции"),
                                         ("exam", "бэктест"), ("lab", "сравнить стратегии"),
+                                        ("app", "открыть терминал"), ("diag", "проверить подключение"),
                                         ("auto", "автоторговля on/off"), ("app", "открыть терминал"),
                                         ("kill", "аварийная остановка")])
         for uid in S.allowed_user_ids:
             try:
-                await app_.bot.send_message(uid, f"🤖 Бот запущен. {MODE_RU[S.mode]}. /help — команды.")
+                await app_.bot.send_message(uid, f"🤖 Бот {webapp.release()} запущен. {MODE_RU[S.mode]}. /app · /diag · /help")
             except Exception:
                 log.exception("hello failed")
     app.post_init = hello

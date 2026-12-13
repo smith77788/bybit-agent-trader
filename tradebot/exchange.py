@@ -12,6 +12,8 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from pybit.exceptions import FailedRequestError
+
 from .indicators import Candle
 
 CATEGORY = "linear"
@@ -52,6 +54,20 @@ class ExchangeError(RuntimeError):
     pass
 
 
+BYBIT_DENIED = ("Bybit отклонил запрос (HTTP 403). Возможны лимит IP или ограничение доступа. "
+                "Проверьте регион и исходящий IP Railway.")
+
+
+class CandlesUnavailable(ExchangeError):
+    def __init__(self, seconds: int):
+        self.seconds = seconds
+        super().__init__(f"{BYBIT_DENIED} Запросы свечей на паузе ещё {seconds} с.")
+
+
+def denied(exc: Exception) -> bool:
+    return isinstance(exc, CandlesUnavailable) or (isinstance(exc, FailedRequestError) and exc.status_code == 403)
+
+
 def _fmt(x: float) -> str:
     return f"{x:.10f}".rstrip("0").rstrip(".")
 
@@ -63,6 +79,26 @@ class BybitExchange:
         self.http = HTTP(testnet=testnet, api_key=key or None, api_secret=secret or None,
                          recv_window=10000, max_retries=3, retry_delay=2)
         self._instruments: dict[str, Instrument] = {}
+        self._kline_lock = threading.Lock()
+        self._kline_retry_at = 0.0
+
+    def _klines(self, **params):
+        # Пауза только для истории свечей. Не задерживаем закрытие позиций и отмену ордеров.
+        with self._kline_lock:
+            remaining = math.ceil(self._kline_retry_at - time.monotonic())
+            if remaining > 0:
+                raise CandlesUnavailable(remaining)
+            try:
+                return self._ok(self.http.get_kline(**params))["list"]
+            except FailedRequestError as exc:
+                if not denied(exc):
+                    raise
+                delay = 600
+                retry = (exc.resp_headers or {}).get("Retry-After", "")
+                if str(retry).isdigit():
+                    delay = max(delay, int(retry))
+                self._kline_retry_at = time.monotonic() + delay
+                raise CandlesUnavailable(delay) from exc
 
     # ---------- рыночные данные (публичные) ----------
     def candles(self, symbol: str, interval: str, limit: int = 400, end_ms: int | None = None) -> list[Candle]:
@@ -72,7 +108,7 @@ class BybitExchange:
             kw = dict(category=CATEGORY, symbol=symbol, interval=interval, limit=min(1000, limit - len(out)))
             if end:
                 kw["end"] = end
-            rows = self._ok(self.http.get_kline(**kw))["list"]
+            rows = self._klines(**kw)
             if not rows:
                 break
             batch = [Candle(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])) for r in rows]

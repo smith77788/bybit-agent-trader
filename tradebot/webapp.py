@@ -6,16 +6,40 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from urllib.parse import parse_qsl
 
-from aiohttp import web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+
+from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 MAX_AGE = 24 * 3600
 UID = web.RequestKey("uid", int)
+
+
+def release() -> str:
+    return os.getenv("RAILWAY_GIT_COMMIT_SHA", "")[:10] or "local"
+
+
+async def public_status(url: str) -> str:
+    """Проверяем ровно тот адрес, который получает Telegram. Без данных пользователя."""
+    if not url:
+        return "нет публичного домена"
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=6)) as session:
+            async with session.get(url, allow_redirects=False) as response:
+                if response.status != 200:
+                    return f"HTTP {response.status} — проверьте домен и порт в Networking"
+                version = response.headers.get("X-Tradebot-Version")
+                if version != release():
+                    return "HTTP 200, но адрес не подтвердил текущую версию терминала"
+                return "OK · HTTP 200"
+    except (ClientError, TimeoutError, ValueError):
+        return "нет ответа от публичного адреса"
 
 
 def verify_init_data(init_data: str, bot_token: str, max_age: int = MAX_AGE) -> dict | None:
@@ -51,6 +75,9 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
         try:
             return await handler(request)
         except Exception as e:
+            if denied(e):
+                msg = str(e) if isinstance(e, CandlesUnavailable) else BYBIT_DENIED
+                return web.json_response({"error": msg}, status=503)
             log.exception("api error")
             return web.json_response({"error": f"{type(e).__name__}: {e}"[:500]}, status=500)
 
@@ -59,20 +86,29 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
     async def index(_):
         resp = web.FileResponse(STATIC / "index.html")
         resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Tradebot-Version"] = release()
         return resp
 
     async def health(_):
-        return web.json_response({"ok": True})
+        return web.json_response({"ok": True}, headers={"X-Tradebot-Version": release(), "Cache-Control": "no-store"})
 
     async def state(request):
-        acc = await asyncio.to_thread(AGENT._account)
         mis = AGENT.m.last()
+        try:
+            acc = await asyncio.to_thread(AGENT._account)
+            if mis and mis.status == "active":
+                pos = await asyncio.to_thread(ENG.ex.positions)
+        except Exception as exc:
+            if not denied(exc):
+                raise
+            # Сохраняем доступ к истории чата и настройкам. Не подменяем неизвестный баланс нулём.
+            acc = {"mode": S.mode, "account_error": BYBIT_DENIED}
+            mis = None
         day = time.strftime("%Y-%m-%d")
         acc["llm_cost_today"] = round(ENG.j.get(f"llm_cost:{day}", 0.0), 4)
         acc["autotrade"] = ENG.j.get("autotrade", S.autotrade)
         acc["model"] = S.claude_model
         if mis:
-            pos = await asyncio.to_thread(ENG.ex.positions)
             acc["mission_full"] = {"id": mis.id, "status": mis.status, "goal": mis.goal, "budget": mis.budget,
                                    "target": mis.target, "realized": mis.realized, "plan": mis.plan,
                                    "equity": AGENT.m.equity(mis, pos) if mis.status == "active" else mis.budget + mis.realized,
@@ -149,7 +185,12 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
                          if pos else None)})
 
     async def symbols(request):
-        pos = await asyncio.to_thread(ENG.ex.positions)
+        try:
+            pos = await asyncio.to_thread(ENG.ex.positions)
+        except Exception as exc:
+            if not denied(exc):
+                raise
+            pos = []
         return web.json_response({"symbols": list(dict.fromkeys([p.symbol for p in pos] + S.symbols))})
 
     async def keys(request):

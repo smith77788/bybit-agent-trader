@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def _load_dotenv(path: Path) -> None:
@@ -16,6 +17,24 @@ def _load_dotenv(path: Path) -> None:
             continue
         k, v = line.split("=", 1)
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+def _webapp_url() -> str:
+    """На Railway кнопки всегда ведут на текущий публичный домен сервиса."""
+    railway = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip().strip("/")
+    raw = (railway or os.getenv("WEBAPP_URL", "")).strip().strip('"').strip("'")
+    if not raw:
+        return ""
+    try:
+        url = urlsplit(raw if "://" in raw else "https://" + raw)
+        if (url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None
+                or any(c.isspace() for c in url.netloc) or url.query or url.fragment):
+            return ""
+        if railway:
+            return f"https://{url.hostname}"
+        return url.geturl().rstrip("/")
+    except ValueError:
+        return ""
 
 
 def _f(name: str, default: float) -> float:
@@ -129,8 +148,7 @@ def load(env_file: str | os.PathLike = ".env") -> Settings:
         mission_tick_min=max(5, _i("MISSION_TICK_MIN", 30)),
         chat_max_loss_pct=min(_f("CHAT_MAX_LOSS_PCT", 2.0), 10.0),
         chat_max_leverage=min(_f("CHAT_MAX_LEVERAGE", 5.0), 20.0),
-        webapp_url=(os.environ.get("WEBAPP_URL", "").strip() or
-                    (f"https://{os.environ['RAILWAY_PUBLIC_DOMAIN']}" if os.environ.get("RAILWAY_PUBLIC_DOMAIN") else "")),
+        webapp_url=_webapp_url(),
         port=_i("PORT", 8080),
         risk=r,
     )

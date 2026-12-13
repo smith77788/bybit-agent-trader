@@ -135,8 +135,18 @@ function renderChat(chat) {
   window.scrollTo(0, document.body.scrollHeight);
 }
 
+const emptyMission = $("missionBox").textContent;
 function renderState(s) {
   const modes = { paper: "📝 Бумажный счёт", testnet: "🧪 Testnet", live: "🔴 Реальные деньги" };
+  if (s.account_error) {
+    $("modeLine").textContent = modes[s.mode] + " · " + s.account_error;
+    $("eq").textContent = "—";
+    $("avail").textContent = "Баланс и позиции недоступны";
+    $("cost").textContent = $("brakes").textContent = $("missionLog").textContent = "";
+    $("positions").textContent = $("missionBox").textContent = s.account_error;
+    if (!busy) renderChat(s.chat || []);
+    return;
+  }
   $("modeLine").innerHTML = `${modes[s.mode] || s.mode} · капитал <b>${Number(s.equity_usdt).toFixed(2)} USDT</b> · ` +
     `позиций ${s.positions.length} · модель ${esc(s.model)}`;
   $("eq").textContent = Number(s.equity_usdt).toFixed(2) + " USDT";
@@ -165,6 +175,7 @@ function renderState(s) {
     $("missionLog").innerHTML = m.log.slice().reverse().map(l =>
       `<div class="log"><span class="hint">${new Date(l.ts * 1000).toLocaleString("ru")} · ${esc(l.who)}</span>\n${esc(l.text)}</div>`).join("");
   }
+  if (!m) { $("missionBox").textContent = emptyMission; $("missionLog").textContent = ""; }
   if (!busy) renderChat(s.chat || []);
 }
 
@@ -187,6 +198,7 @@ $("send").onclick = send;
 
 // ---------- график
 let chart, series, iv = "15", priceLines = [];
+const chartLegend = $("chartInfo").textContent;
 async function initSymbols() {
   const r = await api("/api/symbols").catch(() => ({ symbols: [] }));
   const cur = $("sym").value;
@@ -209,6 +221,7 @@ async function loadChart(fit) {
   }
   try {
     const d = await api(`/api/chart?symbol=${encodeURIComponent($("sym").value)}&interval=${iv}`);
+    $("chartInfo").textContent = chartLegend;
     series.setData(d.candles);
     const t0 = d.candles.length ? d.candles[0].time : 0;
     const snap = (t) => { let best = d.candles[0]?.time || t; for (const c of d.candles) if (c.time <= t) best = c.time; return best; };
@@ -221,7 +234,12 @@ async function loadChart(fit) {
       add(d.position.entry, "#2f80ed", "вход"); add(d.position.stop, "#dc2626", "стоп"); add(d.position.tp, "#16a34a", "тейк");
     }
     if (fit) chart.timeScale().fitContent();
-  } catch (e) { $("chartInfo").textContent = "Ошибка графика: " + e.message; }
+  } catch (e) {
+    $("chartInfo").textContent = "Ошибка графика: " + e.message;
+    series.setData([]);
+    series.setMarkers([]);
+    priceLines.forEach(l => series.removePriceLine(l)); priceLines = [];
+  }
 }
 
 // ---------- ключи

@@ -294,7 +294,7 @@ function back() {
     switchTool("signal");
     return;
   }
-  navigation("trade");
+  navigation(tab === "markets" ? pageBeforeMarkets : "trade");
 }
 tg?.BackButton?.onClick(back);
 function choose(sym, target = "trade", preserveScroll = false) {

@@ -318,6 +318,7 @@ function choose(sym, target = "trade", preserveScroll = false) {
 async function loadState() {
   if (accountBusy) return;
   accountBusy = true;
+  const autopilotWasReady = autopilotAccountReady();
   try {
     account = await api("state");
     lastState = Date.now();
@@ -326,7 +327,10 @@ async function loadState() {
     $("mode").classList.toggle("live", account.mode === "live");
     if (tab === "account") renderAccount();
     if (tab === "agent" && !sending) renderAgent();
-    if (tab === "lab" && (account.mode !== "paper" || account.account_error)) loadAutopilotStatus();
+    if (tab === "lab") {
+      if (!autopilotWasReady || !autopilotAccountReady()) loadAutopilotStatus();
+      else updateAutopilotAvailability();
+    }
     if (tab === "trade" && tool === "positions") renderTool();
   } catch (e) {
     stateError = "Состояние счёта не обновлено. " + e.message;
@@ -870,8 +874,21 @@ function report({ report: r, symbol: s, ts }) {
   </div>`;
 }
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
+function autopilotAccountReady() {
+  return account?.mode === "paper" && !stateError && !account.account_error;
+}
 function paperAutopilotView() {
-  return tab === "lab" && $("gate").hidden && account?.mode === "paper" && !stateError && !account.account_error;
+  return tab === "lab" && $("gate").hidden && autopilotAccountReady();
+}
+function autopilotReadinessText() {
+  return account.halted || account.paused
+    ? "Счёт на паузе. Это не подтверждение работы сканера."
+    : "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция.";
+}
+function updateAutopilotAvailability() {
+  updateAutopilotToggle();
+  const note = $("autopilotData").querySelector("[data-autopilot-readiness]");
+  if (note) note.textContent = autopilotReadinessText();
 }
 function updateAutopilotToggle() {
   const b = $("autopilotToggle");
@@ -918,9 +935,7 @@ async function loadAutopilotStatus(manual = false) {
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
-      <p class="muted">${account.halted || account.paused
-        ? "Счёт на паузе. Это не подтверждение работы сканера."
-        : "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция."}</p>`;
+      <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
   } catch {
     if (present()) {
       autopilotStatus = null;

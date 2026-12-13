@@ -1,0 +1,571 @@
+"""Telegram-интерфейс. Запуск: python -m tradebot"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import html
+import logging
+import os
+import tempfile
+import time
+from functools import wraps
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, Update, WebAppInfo
+from telegram.constants import ParseMode
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+
+from . import backtest, charts, config, voice
+from .agents import REGIMES_RU
+from .engine import Engine
+from .trader_agent import TraderAgent
+from . import webapp
+
+log = logging.getLogger("tradebot")
+E = html.escape
+MODE_RU = {"paper": "📝 БУМАЖНЫЙ (виртуальные деньги)", "testnet": "🧪 TESTNET", "live": "🔴 РЕАЛЬНЫЕ ДЕНЬГИ (Bybit mainnet)"}
+
+S: config.Settings
+ENG: Engine
+AGENT: TraderAgent
+APP: Application
+PENDING: dict[str, tuple[str, float]] = {}   # id -> (symbol, время создания)
+
+
+def guard(fn):
+    @wraps(fn)
+    async def inner(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in S.allowed_user_ids:
+            if update.message:
+                await update.message.reply_text(f"Доступ закрыт. Ваш Telegram id: {uid}. "
+                                                 "Добавьте его в TELEGRAM_ALLOWED_USER_IDS и перезапустите бота.")
+            elif update.callback_query:
+                await update.callback_query.answer("Доступ закрыт")
+            return
+        try:
+            await fn(update, ctx)
+        except Exception as e:
+            log.exception("handler error")
+            target = update.effective_message
+            if target:
+                await target.reply_text(f"⚠️ Ошибка: {type(e).__name__}: {e}"[:3500])
+    return inner
+
+
+async def run(f, *a, **k):
+    return await asyncio.to_thread(f, *a, **k)
+
+
+async def notify(ctx, text: str, markup=None):
+    for uid in S.allowed_user_ids:
+        try:
+            await ctx.bot.send_message(uid, text, parse_mode=ParseMode.HTML, reply_markup=markup,
+                                       disable_web_page_preview=True)
+        except Exception:
+            log.exception("notify failed")
+
+
+def fmt_analysis(a) -> str:
+    r = a.regime
+    lines = [f"<b>{E(a.symbol)}</b> · свеча {E(S.interval)}",
+             f"🧭 <b>REGIME</b>: {REGIMES_RU[r.regime]} — {E(r.why)}",
+             f"📊 Цена {a.snapshot.close:.6g}, EMA50 {a.snapshot.ema50:.6g}, EMA200 {a.snapshot.ema200:.6g}, "
+             f"ATR {a.snapshot.atr:.4g}, RSI {a.snapshot.rsi:.0f}",
+             f"🔎 <b>STRATEGIST</b>: {E(a.note)}"]
+    s = a.signal
+    if s:
+        lines.append(f"   {'🟢 LONG' if s.side == 'Buy' else '🔴 SHORT'} · вход ~{s.entry:.6g} · стоп {s.stop:.6g} · "
+                     f"цели {s.t1:.6g} / {s.t2:.6g} · R:R {s.reward_risk:.1f}")
+        for x in s.reasons:
+            lines.append(f"   • {E(x)}")
+    c = a.committee
+    if c:
+        lines.append(f"⚖️ <b>COMMITTEE</b>: {c.verdict} — {E(c.summary)}")
+        if c.bull:
+            lines.append(f"   🐂 {E(c.bull)}")
+            lines.append(f"   🐻 {E(c.bear)}")
+    if a.plan:
+        p = a.plan
+        lines.append(f"🛡 <b>RISK</b>: ОДОБРЕНО · объём {p.qty:g} ({p.notional:.2f} USDT) · "
+                     f"риск {p.risk_usdt:.2f} USDT · стоп {p.stop:g} · тейк {p.t2:g}")
+    elif a.rejects:
+        lines.append("🛡 <b>RISK</b>: ОТКАЗ")
+        lines += [f"   ✖ {E(x)}" for x in a.rejects]
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ команды
+HELP = """<b>Команды</b>
+/menu — меню-экран (обновляется на месте)
+/status — режим, капитал, PnL дня, просадка, тормоза
+/positions — открытые позиции
+/regime BTCUSDT — режим рынка
+/analyze BTCUSDT — полный прогон агентов (сигнал + кнопка «Исполнить»)
+/scan — прогон по всем символам из SYMBOLS
+/auto on|off — автоисполнение сигналов
+/exam BTCUSDT — бэктест стратегий бота на истории (с комиссиями)
+/journal — последние ордера и закрытия
+/limits — лимиты риска
+/pause — запретить новые сделки · /resume — снять остановку
+/app — открыть Mini App (чат с агентами, миссии, счёт)
+Любой текст боту — задача агенту, например «Возьми 10$ и попробуй сделать 100»
+/kill — АВАРИЙНО закрыть все позиции и остановить бота"""
+
+
+@guard
+async def cmd_start(u: Update, ctx):
+    await u.message.reply_text(f"Режим: {MODE_RU[S.mode]}\nСимволы: {', '.join(S.symbols)}\n"
+                               f"Комитет Claude: {'вкл' if S.anthropic_enabled else 'выкл'}\n\n{HELP}",
+                               parse_mode=ParseMode.HTML)
+
+
+def status_text() -> str:
+    eq = ENG.ex.equity()
+    ENG.risk.update_equity(eq)
+    st = ENG.risk.stats()
+    pos = ENG.ex.positions()
+    auto = ENG.j.get("autotrade", S.autotrade)
+    brake = ENG.risk.halted or ENG.risk.paused_reason() or "нет"
+    mis = AGENT.m.active()
+    rows = [["Капитал", f"{eq:.2f} USDT"],
+            ["PnL за день", f"{st['day_pnl_pct']:+.2f}%  (лимит −{S.risk.daily_loss_pct}%)"],
+            ["Просадка", f"{st['dd_pct']:.2f}%  (лимит {S.risk.max_drawdown_pct}%)"],
+            ["Позиций", f"{len(pos)}/{S.risk.max_open_positions}"],
+            ["Ордеров сегодня", f"{ENG.j.count_today('order')}/{S.risk.max_orders_per_day}"],
+            ["Автоторговля", "ВКЛ" if auto else "по кнопке"],
+            ["Claude сегодня", f"${ENG.j.get('llm_cost:' + time.strftime('%Y-%m-%d'), 0.0):.2f}"]]
+    if mis:
+        rows.append(["Миссия", f"{AGENT.m.equity(mis, pos):.2f}/{mis.target:g} USDT"])
+    out = f"{MODE_RU[S.mode]}\n<pre>{E(charts.table(rows))}</pre>\nТормоза: {E(str(brake))}"
+    if pos:
+        prow = [[p.symbol, "L" if p.side == "Buy" else "S", f"{p.qty:g}", f"{p.entry:.5g}", f"{p.stop:.5g}",
+                 f"{p.unrealized:+.2f}"] for p in pos]
+        out += f"\n<pre>{E(charts.table(prow, ['Пара', '', 'Объём', 'Вход', 'Стоп', 'PnL']))}</pre>"
+    return out
+
+
+@guard
+async def cmd_status(u: Update, ctx):
+    await u.message.reply_text(await run(status_text), parse_mode=ParseMode.HTML)
+
+
+@guard
+async def cmd_positions(u: Update, ctx):
+    pos = await run(ENG.ex.positions)
+    if not pos:
+        return await u.message.reply_text("Открытых позиций нет.")
+    await u.message.reply_text("\n".join(
+        f"{p.symbol} {'LONG' if p.side == 'Buy' else 'SHORT'} {p.qty:g} @ {p.entry:.6g} · стоп {p.stop:g} · "
+        f"тейк {p.take_profit:g} · PnL {p.unrealized:+.2f}" for p in pos))
+
+
+def _sym(ctx) -> str:
+    return (ctx.args[0] if ctx.args else S.symbols[0]).upper()
+
+
+@guard
+async def cmd_regime(u: Update, ctx):
+    from .agents import detect_regime
+    c, _ = await run(ENG.closed_candles, _sym(ctx))
+    r = detect_regime(c)
+    await u.message.reply_text(f"{_sym(ctx)}: <b>{REGIMES_RU[r.regime]}</b>\n{E(r.why)}\n"
+                               f"Последние оценки: {', '.join(r.raw_last)}", parse_mode=ParseMode.HTML)
+
+
+def _exec_markup(symbol: str):
+    pid = f"{symbol}:{int(time.time())}"
+    PENDING[pid] = (symbol, time.time())
+    return InlineKeyboardMarkup([[InlineKeyboardButton("✅ Исполнить", callback_data=f"x|{pid}"),
+                                  InlineKeyboardButton("✖ Пропустить", callback_data=f"n|{pid}")]])
+
+
+async def _analyze_and_report(ctx, symbol: str, reply=None, auto=False):
+    a = await run(ENG.analyze, symbol)
+    text = fmt_analysis(a)
+    if a.plan and auto:
+        p, rej = await run(ENG.execute, symbol)
+        text += ("\n\n✅ <b>Ордер отправлен автоматически</b>" if p else
+                 "\n\n✖ Автоисполнение отменено: " + E("; ".join(rej)))
+        await (reply(text, parse_mode=ParseMode.HTML) if reply else notify(ctx, text))
+        return a
+    markup = _exec_markup(symbol) if a.plan else None
+    if markup:
+        text += "\n\nСигнал действителен 15 минут. При нажатии все проверки риска повторятся на свежей цене."
+    if reply:
+        await reply(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+    else:
+        await notify(ctx, text, markup)
+    return a
+
+
+@guard
+async def cmd_analyze(u: Update, ctx):
+    await u.message.reply_text(f"⏳ Агенты анализируют {_sym(ctx)}…")
+    await _analyze_and_report(ctx, _sym(ctx), reply=u.message.reply_text)
+
+
+@guard
+async def cmd_scan(u: Update, ctx):
+    await u.message.reply_text(f"⏳ Сканирую {', '.join(S.symbols)}…")
+    for sym in S.symbols:
+        await _analyze_and_report(ctx, sym, reply=u.message.reply_text)
+
+
+@guard
+async def cmd_auto(u: Update, ctx):
+    arg = (ctx.args[0].lower() if ctx.args else "")
+    if arg == "off":
+        ENG.j.set("autotrade", False)
+        return await u.message.reply_text("Автоторговля выключена: сигналы приходят с кнопкой «Исполнить».")
+    if arg == "on":
+        if S.is_live:
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔴 Да, торговать реальными деньгами без подтверждения",
+                                                             callback_data="auto|on")]])
+            return await u.message.reply_text("Включить автоторговлю на РЕАЛЬНОМ счёте? Бот будет сам открывать "
+                                              "сделки в рамках лимитов риска.", reply_markup=kb)
+        ENG.j.set("autotrade", True)
+        return await u.message.reply_text("Автоторговля включена.")
+    await u.message.reply_text("Использование: /auto on или /auto off")
+
+
+@guard
+async def cmd_exam(u: Update, ctx):
+    sym = _sym(ctx)
+    await u.message.reply_text(f"⏳ Бэктест {sym}: загружаю ~5000 свечей {S.interval}…")
+    c = await run(ENG.ex.candles, sym, S.interval, 5000)
+    bpy = 365 * 1440 / {"15": 15, "60": 60, "240": 240, "D": 1440}.get(S.interval, 60)
+    full, a, b = await run(backtest.run, c, sym, S.risk.risk_per_trade_pct, S.risk.max_position_pct, S.fee_bps, 3.0, bpy)
+
+    def row(n, r):
+        return (f"{n}: {r.days:.0f} дн · сделок {r.trades} · винрейт {r.winrate:.0%} · средн. {r.avg_r:+.2f}R · "
+                f"доходность {r.ret_pct:+.1f}% · макс. просадка {r.max_dd_pct:.1f}% · Sharpe {r.sharpe:.2f} · "
+                f"купи-и-держи {r.bh_ret_pct:+.1f}% (просадка {r.bh_dd_pct:.1f}%)")
+    verdict = ("✅ стратегия прибыльна на обеих половинах истории" if a.ret_pct > 0 and b.ret_pct > 0 else
+               "⚠️ результат нестабилен: на одной из половин истории убыток. Повод не повышать риск.")
+    await u.message.reply_text(f"<b>Экзамен {sym}</b> (риск {S.risk.risk_per_trade_pct}% на сделку, комиссии и "
+                               f"проскальзывание учтены)\n{E(row('Всё', full))}\n{E(row('1-я половина', a))}\n"
+                               f"{E(row('2-я половина', b))}\n{verdict}\n"
+                               "Прошлые результаты не гарантируют будущих.", parse_mode=ParseMode.HTML)
+
+
+@guard
+async def cmd_journal(u: Update, ctx):
+    rows = ENG.j.recent(("order", "closed", "brake", "kill", "resume"), 12)
+    if not rows:
+        return await u.message.reply_text("Журнал пуст.")
+    out = []
+    for ts, kind, sym, data in rows:
+        out.append(f"{time.strftime('%m-%d %H:%M', time.gmtime(ts))} {kind} {sym} {data[:160]}")
+    await u.message.reply_text("\n".join(out))
+
+
+@guard
+async def cmd_limits(u: Update, ctx):
+    L = S.risk
+    await u.message.reply_text(
+        f"Риск на сделку: {L.risk_per_trade_pct}% капитала\nМакс. позиция: {L.max_position_pct}% капитала"
+        f"{f' и не больше {L.max_notional_usdt:g} USDT' if L.max_notional_usdt else ''}\n"
+        f"Макс. плечо по счёту: {L.max_leverage}x\nДневной лимит убытка: {L.daily_loss_pct}%\n"
+        f"Макс. просадка (полная остановка): {L.max_drawdown_pct}%\nМакс. позиций: {L.max_open_positions}\n"
+        f"Макс. ордеров в день: {L.max_orders_per_day}\nМин. прибыль/риск: {L.min_reward_risk}\n"
+        f"Перерыв {L.cooloff_hours:g} ч после {L.cooloff_losses} убытков подряд\n"
+        "Каждый ордер уходит на биржу сразу со стоп-лоссом и тейк-профитом.")
+
+
+@guard
+async def cmd_pause(u: Update, ctx):
+    ENG.risk.halt("пауза по команде /pause")
+    await u.message.reply_text("⏸ Новые сделки запрещены. Открытые позиции остаются со своими стопами. /resume — снять.")
+
+
+@guard
+async def cmd_resume(u: Update, ctx):
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("▶️ Да, снять остановку", callback_data="resume|1")]])
+    await u.message.reply_text(f"Сейчас: {E(str(ENG.risk.halted or ENG.risk.paused_reason() or 'остановки нет'))}\n"
+                               "Снять остановку и разрешить новые сделки?", reply_markup=kb, parse_mode=ParseMode.HTML)
+
+
+@guard
+async def cmd_kill(u: Update, ctx):
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🛑 ДА, закрыть всё по рынку", callback_data="kill|1")]])
+    await u.message.reply_text("Закрыть ВСЕ позиции по рынку, отменить заявки и остановить бота?", reply_markup=kb)
+
+
+# ------------------------------------------------------------------ экран-меню (одно сообщение, редактируется на месте)
+def menu_kb() -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton("📊 Статус", callback_data="scr|home"),
+             InlineKeyboardButton("💼 Позиции", callback_data="scr|pos")],
+            [InlineKeyboardButton("🎯 Миссия", callback_data="scr|mission"),
+             InlineKeyboardButton("🔎 Сканировать", callback_data="scr|scan")],
+            [InlineKeyboardButton("🛑 Аварийная остановка", callback_data="scr|kill")]]
+    if S.webapp_url:
+        rows.insert(0, [InlineKeyboardButton("📱 Открыть терминал", web_app=WebAppInfo(S.webapp_url))])
+    return InlineKeyboardMarkup(rows)
+
+
+def mission_text() -> str:
+    m = AGENT.m.last()
+    if not m:
+        return "Миссии ещё не было. Напишите боту задачу, например «Возьми 10$ и попробуй сделать 100»."
+    pos = ENG.ex.positions()
+    eq = AGENT.m.equity(m, pos) if m.status == "active" else m.budget + m.realized
+    rows = [["Статус", m.status], ["Капитал миссии", f"{eq:.2f} USDT"], ["Цель", f"{m.target:g} USDT"],
+            ["Бюджет (макс. убыток)", f"{m.budget:g} USDT"], ["Реализовано", f"{m.realized:+.2f}"],
+            ["Claude на миссию", f"${m.llm_cost:.2f}"]]
+    last = "\n".join(f"• {E(x['text'][:200])}" for x in m.log[-5:])
+    return f"<b>Миссия #{m.id}</b>: {E(m.goal)}\n<pre>{E(charts.table(rows))}</pre>\n{last}"
+
+
+async def show_screen(q, name: str):
+    if name == "home":
+        text = await run(status_text)
+    elif name == "pos":
+        pos = await run(ENG.ex.positions)
+        text = "Открытых позиций нет." if not pos else "<pre>" + E(charts.table(
+            [[p.symbol, "L" if p.side == "Buy" else "S", f"{p.qty:g}", f"{p.entry:.5g}", f"{p.stop:.5g}",
+              f"{p.take_profit:.5g}", f"{p.unrealized:+.2f}"] for p in pos],
+            ["Пара", "", "Объём", "Вход", "Стоп", "Тейк", "PnL"])) + "</pre>"
+    elif name == "mission":
+        text = await run(mission_text)
+    else:
+        text = "Меню"
+    text += f"\n<i>обновлено {charts.now_str()}</i>"
+    try:
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=menu_kb())
+    except Exception as e:  # "message is not modified"
+        if "not modified" not in str(e):
+            raise
+
+
+@guard
+async def cmd_menu(u: Update, ctx):
+    await u.message.reply_text(await run(status_text) + f"\n<i>обновлено {charts.now_str()}</i>",
+                               parse_mode=ParseMode.HTML, reply_markup=menu_kb())
+
+
+IN_FLIGHT: set[tuple[int, int]] = set()
+
+
+@guard
+async def on_button(u: Update, ctx):
+    q = u.callback_query
+    key = (q.message.chat_id if q.message else 0, q.message.message_id if q.message else 0)
+    if key in IN_FLIGHT:                     # защита от двойного нажатия: второй тап игнорируется
+        return await q.answer("Уже выполняю…")
+    IN_FLIGHT.add(key)
+    try:
+        await q.answer()
+        await _on_button(u, ctx, q)
+    finally:
+        IN_FLIGHT.discard(key)
+
+
+async def _on_button(u: Update, ctx, q):
+    kind, _, arg = q.data.partition("|")
+    if kind == "scr":
+        if arg == "scan":
+            await q.message.reply_text(f"⏳ Сканирую {', '.join(S.symbols)}…")
+            for sym in S.symbols:
+                await _analyze_and_report(ctx, sym, reply=q.message.reply_text)
+            return
+        if arg == "kill":
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🛑 ДА, закрыть всё по рынку", callback_data="kill|1")]])
+            return await q.message.reply_text("Закрыть ВСЕ позиции по рынку, отменить заявки и остановить бота?",
+                                              reply_markup=kb)
+        return await show_screen(q, arg)
+    if kind == "x":
+        item = PENDING.pop(arg, None)
+        if not item or time.time() - item[1] > 900:
+            return await q.edit_message_reply_markup(None) or await q.message.reply_text("Сигнал устарел, запустите /analyze заново.")
+        await q.edit_message_reply_markup(None)
+        p, rej = await run(ENG.execute, item[0])
+        if p:
+            await q.message.reply_text(f"✅ Ордер отправлен: {p.symbol} {'LONG' if p.side == 'Buy' else 'SHORT'} "
+                                       f"{p.qty:g} · стоп {p.stop:g} · тейк {p.t2:g} · риск {p.risk_usdt:.2f} USDT")
+        else:
+            await q.message.reply_text("✖ Не исполнено (повторная проверка):\n" + "\n".join(rej))
+    elif kind == "n":
+        PENDING.pop(arg, None)
+        await q.edit_message_reply_markup(None)
+    elif kind == "auto":
+        ENG.j.set("autotrade", True)
+        await q.edit_message_text("🔴 Автоторговля на реальном счёте ВКЛЮЧЕНА. /auto off — выключить, /kill — аварийно.")
+    elif kind == "resume":
+        ENG.risk.resume()
+        await q.edit_message_text("▶️ Остановка снята.")
+    elif kind == "kill":
+        closed = await run(ENG.kill)
+        await q.edit_message_text(f"🛑 Бот остановлен. Закрыто: {', '.join(closed) or 'позиций не было'}. /resume — включить.")
+
+
+@guard
+async def cmd_app(u: Update, ctx):
+    if not S.webapp_url:
+        return await u.message.reply_text("WEBAPP_URL не задан: Mini App недоступна. На Railway включите публичный домен.")
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📱 Открыть терминал", web_app=WebAppInfo(S.webapp_url))]])
+    await u.message.reply_text("Терминал с агентами:", reply_markup=kb)
+
+
+@guard
+async def on_text(u: Update, ctx):
+    await u.message.reply_text("⏳ Агенты взялись за задачу…")
+    await _agent_reply(u, u.message.text)
+
+
+async def _agent_reply(u: Update, text: str):
+    key = f"chat:{u.effective_user.id}"
+    hist = ENG.j.get(key, [])
+    reply, actions = await run(AGENT.chat, text, hist)
+    hist += [{"role": "user", "text": text, "ts": time.time()},
+             {"role": "agent", "text": reply, "actions": actions, "ts": time.time()}]
+    ENG.j.set(key, hist[-100:])
+    out = reply + ("\n\n⚙️ " + "\n⚙️ ".join(actions) if actions else "")
+    for i in range(0, len(out), 3900):
+        await u.message.reply_text(out[i:i + 3900])
+
+
+@guard
+async def on_voice(u: Update, ctx):
+    if not voice.enabled():
+        return await u.message.reply_text("Голосовые выключены (VOICE_MODEL=off).")
+    await u.message.reply_text("🎙 Распознаю голосовое…")
+    f = await (u.message.voice or u.message.audio).get_file()
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "voice.ogg")
+        await f.download_to_drive(path)
+        text = await run(voice.transcribe, path)
+    if not text:
+        return await u.message.reply_text("Не удалось разобрать речь, попробуйте ещё раз или напишите текстом.")
+    await u.message.reply_text(f"🎙 «{text}»\n⏳ Агенты взялись за задачу…")
+    await _agent_reply(u, text)
+
+
+async def send_trade_cards(ctx):
+    while ENG.closed_events:
+        e = ENG.closed_events.pop(0)
+        try:
+            sym = e["symbol"]
+            t_in = int(e.get("createdTime") or 0)
+            t_out = int(e.get("updatedTime") or time.time() * 1000)
+            span = max(t_out - t_in, 3_600_000) if t_in else 6 * 3_600_000
+            iv = "5" if span <= 12 * 3_600_000 else ("15" if span <= 48 * 3_600_000 else "60")
+            bars = min(1000, int(span * 1.6 / (int(iv) * 60_000)) + 20)
+            c = await run(ENG.ex.candles, sym, iv, bars, t_out + int(span * 0.3))
+            png = await run(charts.trade_card, sym, e.get("side", "Buy") if e.get("side") in ("Buy", "Sell") else
+                            ("Buy" if e.get("side") == "Sell" else "Buy"),
+                            c, float(e.get("avgEntryPrice") or e.get("entry") or 0),
+                            float(e.get("avgExitPrice") or e.get("exit") or 0), t_in, t_out,
+                            float(e.get("closedPnl") or 0), float(e.get("qty") or e.get("closedSize") or 0),
+                            None, S.mode)
+            for uid in S.allowed_user_ids:
+                await ctx.bot.send_photo(uid, png, caption=f"{sym}: {float(e.get('closedPnl') or 0):+.2f} USDT")
+        except Exception:
+            log.exception("trade card failed")
+
+
+async def job_report(ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        text = await run(status_text)
+        day_ago = time.time() - 86400
+        closed = [r for r in ENG.j.recent(("closed",), 50) if r[0] >= day_ago]
+        import json as _json
+        pnls = [float(_json.loads(r[3]).get("closedPnl", 0)) for r in closed]
+        rows = [["Сделок за сутки", str(len(pnls))], ["Прибыльных", str(sum(1 for x in pnls if x > 0))],
+                ["Итог за сутки", f"{sum(pnls):+.2f} USDT"]]
+        text = f"☀️ <b>Утренний отчёт</b>\n<pre>{E(charts.table(rows))}</pre>\n" + text
+        if (m := AGENT.m.active()):
+            text += "\n\n" + await run(mission_text)
+        hist = [(a, b) for a, b in (ENG.j.get("equity_hist", []) or []) if a >= time.time() - 7 * 86400]
+        png = await run(charts.equity_card, hist, "Капитал за 7 дней")
+        for uid in S.allowed_user_ids:
+            await ctx.bot.send_photo(uid, png)
+        await notify(ctx, text)
+    except Exception:
+        log.exception("report failed")
+
+
+async def job_mission(ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        r = await run(AGENT.mission_think)
+        if r:
+            reply, actions = r
+            if actions:
+                await notify(ctx, E("🎯 Миссия: " + reply + "\n⚙️ " + "\n⚙️ ".join(actions))[:3900])
+    except Exception as e:
+        log.exception("mission think failed")
+        await notify(ctx, f"⚠️ Ошибка миссии: {E(str(e))[:500]}")
+
+
+# ------------------------------------------------------------------ фоновые задачи
+async def job_manage(ctx: ContextTypes.DEFAULT_TYPE):
+    try:
+        for m in await run(ENG.manage):
+            await notify(ctx, E(m))
+        for m in await run(AGENT.mission_tick):
+            await notify(ctx, E(m))
+        await send_trade_cards(ctx)
+    except Exception as e:
+        log.exception("manage failed")
+        await notify(ctx, f"⚠️ Ошибка сопровождения позиций: {E(str(e))[:500]}")
+
+
+async def job_scan(ctx: ContextTypes.DEFAULT_TYPE):
+    if ENG.risk.halted or ENG.risk.paused_reason():
+        return
+    auto = ENG.j.get("autotrade", S.autotrade)
+    for sym in S.symbols:
+        try:
+            a = await run(ENG.analyze, sym, False)   # дешёвый проход без Claude
+            if a.plan:                               # сигнал есть и риск-менеджер его пропускает
+                await _analyze_and_report(ctx, sym, auto=auto)   # полный проход с комитетом
+        except Exception as e:
+            log.exception("scan failed")
+            await notify(ctx, f"⚠️ {sym}: ошибка сканирования: {E(str(e))[:300]}")
+
+
+def main():
+    global S, ENG, AGENT, APP
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    S = config.load()
+    ENG = Engine(S)
+    AGENT = TraderAgent(ENG)
+    for w in ENG.preflight():
+        log.warning(w)
+    log.info("Режим: %s", S.mode)
+    app = APP = Application.builder().token(S.telegram_token).build()
+    for name, fn in [("start", cmd_start), ("help", cmd_start), ("status", cmd_status), ("positions", cmd_positions),
+                     ("regime", cmd_regime), ("analyze", cmd_analyze), ("scan", cmd_scan), ("auto", cmd_auto),
+                     ("exam", cmd_exam), ("journal", cmd_journal), ("limits", cmd_limits), ("pause", cmd_pause),
+                     ("resume", cmd_resume), ("kill", cmd_kill), ("app", cmd_app), ("menu", cmd_menu)]:
+        app.add_handler(CommandHandler(name, fn))
+    app.add_handler(CallbackQueryHandler(on_button))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
+    app.job_queue.run_daily(job_report, time=dt.time(int(os.environ.get("REPORT_HOUR_UTC", "6")), 0,
+                                                     tzinfo=dt.timezone.utc))
+    app.job_queue.run_repeating(job_mission, interval=S.mission_tick_min * 60, first=120)
+    app.job_queue.run_repeating(job_manage, interval=60, first=15)
+    app.job_queue.run_repeating(job_scan, interval=S.scan_every_min * 60, first=60)
+
+    async def hello(app_):
+        async def web_notify(text):
+            for uid in S.allowed_user_ids:
+                try:
+                    await app_.bot.send_message(uid, text[:3900])
+                except Exception:
+                    log.exception("notify failed")
+        app_.bot_data["web"] = await webapp.start_server(webapp.build_app(S, ENG, AGENT, web_notify), S.port)
+        if S.webapp_url:
+            await app_.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Терминал", WebAppInfo(S.webapp_url)))
+        await app_.bot.set_my_commands([("menu", "меню"), ("status", "состояние"), ("scan", "сканировать рынок"),
+                                        ("analyze", "анализ символа"), ("positions", "позиции"),
+                                        ("auto", "автоторговля on/off"), ("app", "открыть терминал"),
+                                        ("kill", "аварийная остановка")])
+        for uid in S.allowed_user_ids:
+            try:
+                await app_.bot.send_message(uid, f"🤖 Бот запущен. {MODE_RU[S.mode]}. /help — команды.")
+            except Exception:
+                log.exception("hello failed")
+    app.post_init = hello
+    app.run_polling(allowed_updates=Update.ALL_TYPES)

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Торговый терминал</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #0f1115); --fg: var(--tg-theme-text-color, #e8eaed);
+    --hint: var(--tg-theme-hint-color, #8a8f98); --card: var(--tg-theme-secondary-bg-color, #181b21);
+    --accent: var(--tg-theme-button-color, #2f80ed); --accent-fg: var(--tg-theme-button-text-color, #fff);
+    --pos: #16a34a; --neg: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 -apple-system, system-ui, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); }
+  header { display: flex; gap: 6px; padding: 8px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
+  header button { flex: 1; padding: 8px 4px; border: 0; border-radius: 10px; background: var(--card); color: var(--fg); font-size: 14px; }
+  header button.on { background: var(--accent); color: var(--accent-fg); }
+  section { display: none; padding: 8px 10px 90px; }
+  section.on { display: block; }
+  .card { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; gap: 8px; }
+  .hint { color: var(--hint); font-size: 13px; }
+  .big { font-size: 24px; font-weight: 600; }
+  .pos { color: var(--pos); } .neg { color: var(--neg); }
+  .msg { padding: 9px 11px; border-radius: 12px; margin: 6px 0; max-width: 92%; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { background: var(--accent); color: var(--accent-fg); margin-left: auto; }
+  .msg.agent { background: var(--card); }
+  .act { font-size: 12px; color: var(--hint); margin-top: 6px; }
+  #composer { position: fixed; bottom: 0; left: 0; right: 0; display: none; gap: 6px; padding: 8px; background: var(--bg); }
+  #composer.on { display: flex; }
+  textarea { flex: 1; resize: none; height: 44px; border-radius: 12px; border: 1px solid var(--card); background: var(--card); color: var(--fg); padding: 10px; font: inherit; }
+  .btn { border: 0; border-radius: 12px; padding: 10px 14px; background: var(--accent); color: var(--accent-fg); font: inherit; }
+  .btn.red { background: var(--neg); color: #fff; } .btn.gray { background: var(--card); color: var(--fg); }
+  .bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; margin: 8px 0; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+  .chip { border: 1px solid var(--hint); border-radius: 14px; padding: 4px 10px; font-size: 13px; background: none; color: var(--fg); }
+  .log { font-size: 13px; border-left: 2px solid var(--accent); padding-left: 8px; margin: 6px 0; white-space: pre-wrap; }
+  .thinking { color: var(--hint); font-style: italic; }
+</style>
+</head>
+<body>
+<header>
+  <button data-tab="chat" class="on">💬 Агент</button>
+  <button data-tab="mission">🎯 Миссия</button>
+  <button data-tab="account">💼 Счёт</button>
+</header>
+
+<section id="chat" class="on">
+  <div class="card hint" id="modeLine">Загрузка…</div>
+  <div class="chips">
+    <button class="chip" data-q="Возьми 10$ и попытайся сделать из них 100. Найди пару и начни.">10$ → 100$</button>
+    <button class="chip" data-q="Что сейчас на рынке? Найди 3 лучшие пары для сделки сегодня.">Обзор рынка</button>
+    <button class="chip" data-q="Как дела у миссии и открытых позиций?">Статус</button>
+  </div>
+  <div id="msgs"></div>
+</section>
+
+<section id="mission">
+  <div id="missionBox" class="card">Миссии пока нет. Напишите агенту цель, например: «Возьми 10$ и попытайся сделать из них 100».</div>
+  <div id="missionLog"></div>
+</section>
+
+<section id="account">
+  <div class="card">
+    <div class="hint">Капитал</div><div class="big" id="eq">—</div>
+    <div class="row hint"><span id="avail"></span><span id="cost"></span></div>
+    <div class="hint" id="brakes"></div>
+  </div>
+  <div id="positions"></div>
+  <div class="card">
+    <button class="btn red" id="killBtn" style="width:100%">🛑 Аварийно закрыть всё и остановить</button>
+    <button class="btn gray" id="resumeBtn" style="width:100%;margin-top:8px">▶️ Снять остановку</button>
+  </div>
+</section>
+
+<div id="composer" class="on">
+  <textarea id="input" placeholder="Задача для агентов…"></textarea>
+  <button class="btn" id="send">➤</button>
+</div>
+
+<script>
+const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+const H = { "Content-Type": "application/json", "X-Init-Data": tg?.initData || "" };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const money = (x) => (x >= 0 ? "+" : "") + Number(x).toFixed(2);
+let busy = false;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? { headers: H } : { method: "POST", headers: H, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ error: "HTTP " + r.status }));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("header button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
+  $("composer").classList.toggle("on", b.dataset.tab === "chat");
+  refresh();
+});
+document.querySelectorAll(".chip").forEach(c => c.onclick = () => { $("input").value = c.dataset.q; send(); });
+
+function renderChat(chat) {
+  $("msgs").innerHTML = chat.map(m =>
+    `<div class="msg ${m.role === "user" ? "user" : "agent"}">${esc(m.text)}${
+      (m.actions || []).length ? `<div class="act">⚙️ ${m.actions.map(esc).join("<br>⚙️ ")}</div>` : ""}</div>`
+  ).join("") + (busy ? `<div class="msg agent thinking">Агенты работают: сканируют рынок, анализируют, проверяют риск…</div>` : "");
+  window.scrollTo(0, document.body.scrollHeight);
+}
+
+function renderState(s) {
+  const modes = { paper: "📝 Бумажный счёт", testnet: "🧪 Testnet", live: "🔴 Реальные деньги" };
+  $("modeLine").innerHTML = `${modes[s.mode] || s.mode} · капитал <b>${Number(s.equity_usdt).toFixed(2)} USDT</b> · ` +
+    `позиций ${s.positions.length} · модель ${esc(s.model)}`;
+  $("eq").textContent = Number(s.equity_usdt).toFixed(2) + " USDT";
+  $("avail").textContent = "Свободно: " + Number(s.available_usdt).toFixed(2);
+  $("cost").textContent = "Claude сегодня: $" + Number(s.llm_cost_today).toFixed(2);
+  $("brakes").textContent = "Тормоза: " + s.brakes;
+  $("positions").innerHTML = s.positions.length ? s.positions.map(p => `
+    <div class="card"><div class="row"><b>${esc(p.symbol)} ${p.side === "Buy" ? "LONG" : "SHORT"}</b>
+      <span class="${p.unrealized >= 0 ? "pos" : "neg"}">${money(p.unrealized)} USDT</span></div>
+      <div class="hint">${p.qty} @ ${p.entry} · стоп ${p.stop || "—"} · тейк ${p.take_profit || "—"}${p.in_mission ? " · 🎯 миссия" : ""}</div>
+      <button class="btn gray" style="margin-top:8px" onclick="closePos('${esc(p.symbol)}')">Закрыть по рынку</button></div>`).join("")
+    : `<div class="card hint">Открытых позиций нет</div>`;
+  const m = s.mission_full;
+  if (m) {
+    const prog = Math.max(0, Math.min(100, (m.equity - 0) / m.target * 100));
+    const st = { active: "🟢 идёт", done: "🏆 выполнена", failed: "💀 бюджет потерян", stopped: "⏹ остановлена", expired: "⌛ срок вышел" };
+    $("missionBox").innerHTML = `<div class="row"><b>Миссия #${m.id}</b><span>${st[m.status] || m.status}</span></div>
+      <div class="hint">${esc(m.goal)}</div>
+      <div class="big">${Number(m.equity).toFixed(2)} <span class="hint">/ ${m.target} USDT</span></div>
+      <div class="bar"><div style="width:${prog}%"></div></div>
+      <div class="row hint"><span>Бюджет ${m.budget} · реализовано <span class="${m.realized >= 0 ? "pos" : "neg"}">${money(m.realized)}</span></span>
+      <span>до ${new Date(m.deadline * 1000).toLocaleString("ru")}</span></div>
+      <div class="hint">Расход на Claude по миссии: $${Number(m.llm_cost).toFixed(2)}</div>
+      ${m.plan ? `<div class="log">План: ${esc(m.plan)}</div>` : ""}
+      ${m.status === "active" ? `<button class="btn red" style="margin-top:8px" onclick="stopMission()">Остановить миссию и закрыть её позиции</button>` : ""}`;
+    $("missionLog").innerHTML = m.log.slice().reverse().map(l =>
+      `<div class="log"><span class="hint">${new Date(l.ts * 1000).toLocaleString("ru")} · ${esc(l.who)}</span>\n${esc(l.text)}</div>`).join("");
+  }
+  if (!busy) renderChat(s.chat || []);
+}
+
+async function refresh() {
+  try { renderState(await api("/api/state")); }
+  catch (e) { $("modeLine").textContent = "Ошибка: " + e.message + (tg?.initData ? "" : " (откройте через кнопку в боте)"); }
+}
+
+async function send() {
+  const text = $("input").value.trim();
+  if (!text || busy) return;
+  busy = true; $("input").value = "";
+  const st = await api("/api/state").catch(() => ({ chat: [] }));
+  renderChat([...(st.chat || []), { role: "user", text }]);
+  try { await api("/api/chat", { text }); }
+  catch (e) { tg?.showAlert ? tg.showAlert("Ошибка: " + e.message) : alert(e.message); }
+  busy = false; refresh();
+}
+$("send").onclick = send;
+$("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+
+function confirmDo(text, fn) { tg?.showConfirm ? tg.showConfirm(text, ok => ok && fn()) : (confirm(text) && fn()); }
+window.closePos = (s) => confirmDo(`Закрыть ${s} по рынку?`, async () => { await api("/api/close", { symbol: s }); refresh(); });
+window.stopMission = () => confirmDo("Остановить миссию и закрыть её позиции?", async () => { await api("/api/mission/stop", {}); refresh(); });
+$("killBtn").onclick = () => confirmDo("Закрыть ВСЕ позиции по рынку и остановить бота?", async () => { await api("/api/kill", {}); refresh(); });
+$("resumeBtn").onclick = () => confirmDo("Снять остановку и разрешить новые сделки?", async () => { await api("/api/resume", {}); refresh(); });
+
+refresh(); setInterval(() => { if (!busy) refresh(); }, 15000);
+</script>
+</body>
+</html>

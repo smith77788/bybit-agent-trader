@@ -17,6 +17,7 @@ from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from . import autopilot, backtest, bt_report, services_api, charts, config, mission_api, research, swap, voice
+from . import trade_log
 from .agents import REGIMES_RU
 from .engine import Engine
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
@@ -115,6 +116,7 @@ HELP = """<b>Команды</b>
 /backtest BTCUSDT 1h 180d — бэктест на истории Bybit: бот и библиотека стратегий, отчёт CSV/JSON
 /lab BTCUSDT — сравнение режимов на истории · /lab last — последний отчёт
 /journal — последние ордера и закрытия
+/stats [дней] — статистика сделок · /trades [N] — последние сделки
 /limits — лимиты риска
 /pause — запретить новые сделки · /resume — снять остановку
 /app — открыть Mini App (чат с агентами, миссии, счёт)
@@ -710,6 +712,7 @@ def main():
     app.add_handler(CommandHandler("backtest", cmd_backtest, block=False))
     app.add_handler(CommandHandler("lab", cmd_lab, block=False))
     app.add_handler(CommandHandler("diag", cmd_diag, block=False))
+    trade_log.register_bot(app, lambda: ENG, guard)   # /stats, /trades (журнал сделок)
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
@@ -731,6 +734,7 @@ def main():
         autopilot.register_routes(web_app, AUTO, web_notify)   # бэкенд-эндпоинты, не трогая webapp.py
         mission_api.register_routes(web_app, AGENT, web_notify)  # шаблонные миссии для Mini App
         services_api.register_routes(web_app, S, ENG, AGENT, app_.bot)  # Услуги/профиль/настройки (зона ui-services)
+        trade_log.register_routes(web_app, ENG)  # GET /api/stats — журнал сделок и статистика
         swap.register_routes(web_app, ENG)  # встроенный non-custodial своп (зона swap)
         app_.bot_data["web"] = await webapp.start_server(web_app, S.port)
         if S.webapp_url:
@@ -742,6 +746,7 @@ def main():
                                         ("analyze", "анализ символа"), ("positions", "позиции"),
                                         ("exam", "бэктест"), ("backtest", "бэктест с отчётом"), ("lab", "сравнить стратегии"),
                                         ("app", "открыть терминал"), ("diag", "проверить подключение"),
+                                        ("stats", "статистика сделок"), ("trades", "журнал сделок"),
                                         ("auto", "автоторговля on/off"), ("app", "открыть терминал"),
                                         ("kill", "аварийная остановка")])
         for uid in S.allowed_user_ids:

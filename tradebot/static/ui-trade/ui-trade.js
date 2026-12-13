@@ -1138,8 +1138,9 @@
           <button role="tab" data-tab="assets" aria-selected="${tab === "assets"}">Активы</button>
           <button role="tab" data-tab="history" aria-selected="${tab === "history"}">История (${closed.length})</button>
           <button role="tab" data-tab="limits" aria-selected="${tab === "limits"}">Лимиты</button>
+          ${window.TradeStats ? `<button role="tab" data-tab="stats" aria-selected="${tab === "stats"}">Статистика</button>` : ""}
         </div>
-        <div>${tab === "assets" ? assetList(s) : tab === "history" ? history(closed) : limits(s)}</div>`;
+        <div>${tab === "assets" ? assetList(s) : tab === "history" ? history(closed) : tab === "stats" && window.TradeStats ? window.TradeStats.html(api, render, hide) : limits(s)}</div>`;
     }
 
     function missionCard(m) {
@@ -1219,6 +1220,8 @@
       if (b.dataset.tab) {
         tab = b.dataset.tab;
         render();
+      } else if (window.TradeStats && window.TradeStats.click(b, api, render)) {
+        // период статистики (модуль trade-stats)
       } else if (b.dataset.act === "hide") {
         try {
           localStorage.setItem(HIDE_KEY, hidden() ? "0" : "1");

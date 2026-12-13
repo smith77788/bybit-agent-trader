@@ -597,7 +597,7 @@ function renderTool() {
 
 function positions() {
   if (stateError || account.account_error) return empty("Данные позиций недоступны");
-  if (hiddenMoney) return empty("Показ сумм выключен на вкладке «Счёт»");
+  if (hiddenMoney) return empty("Показ сумм выключен во вкладке «Активы»");
   return (
     account.positions
       .map(
@@ -618,7 +618,9 @@ function positions() {
   );
 }
 function sparkline(rows) {
-  if (rows.length < 2) return "";
+  if (!Array.isArray(rows)) return "";
+  rows = rows.filter((r) => Array.isArray(r) && Number.isFinite(r[0]) && Number.isFinite(r[1]));
+  if (rows.length < 2 || rows.some((r, i) => i && r[0] <= rows[i - 1][0])) return "";
   const values = rows.map((r) => r[1]),
     min = Math.min(...values),
     max = Math.max(...values);
@@ -632,22 +634,30 @@ function sparkline(rows) {
     <defs><linearGradient id="shade" x2="0" y2="1"><stop stop-color="#5299ff" stop-opacity=".36"/><stop offset="1" stop-color="#5299ff" stop-opacity="0"/></linearGradient></defs>
     <path d="${path} L400 70 L0 70Z" fill="url(#shade)" stroke="none"/><path d="${path}" stroke="#72baff" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
 }
+function openPnl(positions) {
+  if (!Array.isArray(positions) || positions.some((p) => !Number.isFinite(p?.unrealized))) return null;
+  const total = positions.reduce((sum, p) => sum + p.unrealized, 0);
+  return Number.isFinite(total) ? total : null;
+}
 function renderAccount() {
   const s = account,
     l = s.limits,
     perf = s.performance;
   const hide = hiddenMoney;
+  const pnl = openPnl(s.positions);
   $("balance").innerHTML =
     stateError || s.account_error
       ? empty("Данные баланса недоступны")
-      : `<div class="row"><span>${modes[s.mode]} · Общий счёт</span>${icon("shield")}</div>
-     <div class="price">${hide ? "••••" : num(s.equity_usdt)} <span class="muted">USDT</span></div>
-     ${hide ? "" : sparkline(s.equity_history)}
-     ${facts([
-       ["Свободно", hide ? "••••" : num(s.available_usdt)],
-       ["День UTC", pct(perf?.day_pnl_pct)],
-       ["Просадка", pct(perf?.dd_pct)],
-     ])}`;
+      : `<div class="row"><span class="muted">Общий капитал</span>
+          <span class="badge">${esc(modes[s.mode] || "Режим неизвестен")}</span></div>
+        <div class="price">${hide ? "••••" : num(s.equity_usdt)} <span class="muted">USDT</span></div>
+        ${hide ? "" : sparkline(s.equity_history)}
+        <div class="assets-metrics">
+          <div><small>Доступно</small><b>${hide ? "••••" : num(s.available_usdt)}</b></div>
+          <div><small>Нереализованный P&L</small><b class="${hide ? "" : tone(pnl)}">${hide ? "••••" : missing(pnl) ? "—" : signed(pnl) + " USDT"}</b></div>
+          <div><small>День UTC · по журналу</small><b class="${hide ? "" : tone(perf?.day_pnl_pct)}">${hide ? "••••" : pct(perf?.day_pnl_pct)}</b></div>
+          <div><small>Просадка · по журналу</small><b>${hide ? "••••" : pct(perf?.dd_pct)}</b></div>
+        </div>`;
   if (log === "positions") $("ledger").innerHTML = positions();
   else if (hide) $("ledger").innerHTML = empty("Суммы скрыты");
   else if (log === "activity") {
@@ -696,6 +706,7 @@ function renderAccount() {
 $("privacy").onclick = () => {
   hiddenMoney = !hiddenMoney;
   $("privacy").textContent = hiddenMoney ? "Показать суммы" : "Скрыть суммы";
+  $("privacy").setAttribute("aria-pressed", String(hiddenMoney));
   renderAccount();
 };
 function renderAgent() {

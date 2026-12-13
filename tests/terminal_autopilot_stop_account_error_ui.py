@@ -75,9 +75,13 @@ async def main():
                 await expect(page.locator("#autopilotData")).to_contain_text("Состояние счёта недоступно")
                 await expect(toggle).to_be_enabled()
                 await toggle.click()
+                await expect(page.locator("#sheetBody")).to_contain_text("уже начатая демо-операция может завершиться")
+                await expect(page.locator("#sheetBody")).to_contain_text("открытые позиции не закрываются")
                 await page.locator("#autopilotConfirm").click()
                 await expect(page.locator("#autopilotData")).to_contain_text("Выключен настройками")
                 await expect(toggle).to_be_disabled()
+                await expect(page.locator("#toast")).to_contain_text("Настройка демо-автотрейда выключена")
+                await expect(page.locator("#toast")).not_to_contain_text("Демо-режим выключен")
                 assert posts == [{"enabled": False}]
                 state_case = "ok"
                 # A recent successful snapshot is not fresh evidence after a subsequent failure.

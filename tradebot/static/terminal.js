@@ -1120,7 +1120,7 @@ $("autopilotToggle").onclick = () => {
     enabled ? "Запустить демо-автотрейд?" : "Остановить демо-автотрейд?",
     `<p>${enabled
       ? "Робот будет проверять рынок в фоне и при подходящем сигнале открывать виртуальную позицию. Реальные средства не используются."
-      : "Новые виртуальные позиции больше не будут открываться этим режимом. Уже открытые позиции не закрываются автоматически этой кнопкой."}</p>
+      : "Автотрейд перестанет запускать новые демо-операции. При этом уже начатая демо-операция может завершиться, а открытые позиции не закрываются."}</p>
       <button type="button" class="primary" id="autopilotConfirm" data-intent="${enabled ? "start" : "stop"}">Подтвердить</button>
       <button type="button" class="secondary" id="autopilotCancel">Отмена</button>`,
   );
@@ -1152,7 +1152,7 @@ $("autopilotToggle").onclick = () => {
         if (result?.paper_control !== true || result.enabled !== enabled)
           throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
         if (active()) sheet.close();
-        toast(enabled ? "Настройка демо-автотрейда включена. Фоновый запуск не подтверждён." : "Демо-режим выключен.");
+        toast(enabled ? "Настройка демо-автотрейда включена. Фоновый запуск не подтверждён." : "Настройка демо-автотрейда выключена.");
       } catch (e) {
         // A lost reply is not evidence that the request failed. Do not replay it.
         if (active()) sheet.close();

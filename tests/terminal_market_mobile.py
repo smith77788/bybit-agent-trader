@@ -37,27 +37,30 @@ async def check():
                 await r.abort()
             await page.route("**/*",route)
             await page.goto(url)
+            await page.wait_for_selector("#home:not([hidden])")  # старт на «Главной» (ui-home)
+            await page.click("nav [data-go=trade]")
             await page.wait_for_selector(".price")
             await page.click("nav [data-go=markets]")
-            row = page.locator("#instruments [data-symbol=UNKNOWNLONGTICKERUSDT]")
-            assert await row.locator(".coin").is_visible(), "market icon hidden on narrow phones"
-            assert await row.locator(".coin").inner_text() == "UNK"
+            await page.wait_for_selector("#uiMarkets [data-uh-sym]")
+            row = page.locator("#uiMarkets [data-uh-sym=UNKNOWNLONGTICKERUSDT]")
+            assert await row.locator(".uh-coin").is_visible(), "market icon hidden on narrow phones"
+            assert await row.locator(".uh-coin").inner_text() == "UNK"
             assert "UNKNOWNLONGTICKER" in await row.inner_text()
             for w,h in [(320,667),(390,844),(430,932),(1280,840)]:
                 await page.set_viewport_size({"width":w,"height":h})
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                assert await row.locator(".coin").is_visible()
+                assert await row.locator(".uh-coin").is_visible()
                 bounds=await row.evaluate("""e => {
                     const first = e.firstElementChild.getBoundingClientRect();
                     const price = e.children[1].getBoundingClientRect();
                     return first.right <= price.left && e.lastElementChild.getBoundingClientRect().right <= innerWidth;
                 }""")
                 assert bounds
-            await page.locator("#filter").fill("unknown")
-            assert await page.locator("#instruments [data-symbol]").count() == 1
-            await page.locator("#filter").fill("btc")
-            assert await page.locator("#instruments [data-symbol=BTCUSDT] .coin").inner_text() == "₿"
-            await page.locator("#instruments [data-symbol=BTCUSDT]").click()
+            await page.locator("#uiMarkets .uh-search input").fill("unknown")
+            assert await page.locator("#uiMarkets [data-uh-sym]").count() == 1
+            await page.locator("#uiMarkets .uh-search input").fill("btc")
+            assert await page.locator("#uiMarkets [data-uh-sym=BTCUSDT] .uh-coin").inner_text() == "BTC"
+            await page.locator("#uiMarkets [data-uh-sym=BTCUSDT]").click()
             assert "BTC" in await page.inner_text("#pair")
             assert not errors and not external and not engine.ex.positions()
             await browser.close()

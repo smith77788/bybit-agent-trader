@@ -46,6 +46,8 @@ async def check():
                 await r.abort()
             await page.route("**/*",route)
             await page.goto(url)
+            await page.wait_for_selector("#home:not([hidden])")  # старт на «Главной» (ui-home)
+            await page.click("nav [data-go=trade]")
             await page.wait_for_selector(".price")
             await page.click("nav [data-go=account]")
             await page.click("#privacy")

@@ -321,13 +321,15 @@ class PaperExchange:
                 out.append(q)
             return out
 
-    def market_order(self, symbol, side, qty, stop, take_profit, link_id):
+    def market_order(self, symbol, side, qty, stop, take_profit, link_id, *, validate=None):
         if stop <= 0:
             raise ExchangeError("ордер без стопа запрещён")
         with self.lock:
             if symbol in self.pos:
                 raise ExchangeError("позиция по символу уже открыта")
             px = self.m.last_price(symbol)
+            if validate is not None:
+                validate(px)
             entry_fee = px * qty * self.fee
             self.cash -= entry_fee
             self.pos[symbol] = Position(symbol, side, qty, px, stop, take_profit,

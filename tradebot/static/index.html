@@ -1,281 +1,231 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Торговый терминал</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
-<style>
-  :root {
-    --bg: var(--tg-theme-bg-color, #0f1115); --fg: var(--tg-theme-text-color, #e8eaed);
-    --hint: var(--tg-theme-hint-color, #8a8f98); --card: var(--tg-theme-secondary-bg-color, #181b21);
-    --accent: var(--tg-theme-button-color, #2f80ed); --accent-fg: var(--tg-theme-button-text-color, #fff);
-    --pos: #16a34a; --neg: #dc2626;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.45 -apple-system, system-ui, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); }
-  header { display: flex; gap: 6px; padding: 8px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
-  header button { flex: 1; padding: 8px 2px; font-size: 13px; border: 0; border-radius: 10px; background: var(--card); color: var(--fg); font-size: 14px; }
-  header button.on { background: var(--accent); color: var(--accent-fg); }
-  section { display: none; padding: 8px 10px 90px; }
-  section.on { display: block; }
-  .card { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
-  .row { display: flex; justify-content: space-between; gap: 8px; }
-  .hint { color: var(--hint); font-size: 13px; }
-  .big { font-size: 24px; font-weight: 600; }
-  .pos { color: var(--pos); } .neg { color: var(--neg); }
-  .msg { padding: 9px 11px; border-radius: 12px; margin: 6px 0; max-width: 92%; white-space: pre-wrap; word-wrap: break-word; }
-  .msg.user { background: var(--accent); color: var(--accent-fg); margin-left: auto; }
-  .msg.agent { background: var(--card); }
-  .act { font-size: 12px; color: var(--hint); margin-top: 6px; }
-  #composer { position: fixed; bottom: 0; left: 0; right: 0; display: none; gap: 6px; padding: 8px; background: var(--bg); }
-  #composer.on { display: flex; }
-  textarea { flex: 1; resize: none; height: 44px; border-radius: 12px; border: 1px solid var(--card); background: var(--card); color: var(--fg); padding: 10px; font: inherit; }
-  .btn { border: 0; border-radius: 12px; padding: 10px 14px; background: var(--accent); color: var(--accent-fg); font: inherit; }
-  .btn.red { background: var(--neg); color: #fff; } .btn.gray { background: var(--card); color: var(--fg); }
-  .bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; margin: 8px 0; }
-  .bar > div { height: 100%; background: var(--accent); }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
-  .chip { border: 1px solid var(--hint); border-radius: 14px; padding: 4px 10px; font-size: 13px; background: none; color: var(--fg); }
-  .log { font-size: 13px; border-left: 2px solid var(--accent); padding-left: 8px; margin: 6px 0; white-space: pre-wrap; }
-  .thinking { color: var(--hint); font-style: italic; }
-</style>
-</head>
-<body>
-<header>
-  <button data-tab="chat" class="on">💬 Агент</button>
-  <button data-tab="chart">📈 График</button>
-  <button data-tab="mission">🎯 Миссия</button>
-  <button data-tab="account">💼 Счёт</button>
-</header>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#0b0e14" />
+    <meta name="bot" content="__BOT_NAME__" />
+    <meta name="release" content="__BUILD__" />
+    <title>BITCHANGE · Торговый терминал</title>
+    <link rel="stylesheet" href="/static/terminal.css?v=__BUILD__" />
+    <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+    <script src="/static/vendor/charts-4.2.3.js" defer></script>
+    <script src="/static/chart.js?v=__BUILD__" defer></script>
+    <script src="/static/terminal.js?v=__BUILD__" defer></script>
+  </head>
+  <body>
+    <svg hidden xmlns="http://www.w3.org/2000/svg">
+      <symbol id="mark" viewBox="0 0 36 36">
+        <path fill="#87dcff" d="M10 3h17l6 6-5 8H15l3-6h6l1-2H7z" />
+        <path fill="#4d8aff" d="M6 13h9L8 27h13l2-3H12l3-5h14l3 5-6 9H2l-2-7z" />
+      </symbol>
+      <symbol id="candles" viewBox="0 0 24 24">
+        <path d="M7 3v4m0 9v5M17 3v7m0 8v3" />
+        <rect x="4" y="7" width="6" height="9" rx="1" />
+        <rect x="14" y="10" width="6" height="8" rx="1" />
+      </symbol>
+      <symbol id="market" viewBox="0 0 24 24"><path d="M3 20V4m0 16h18M7 14l4-5 4 3 6-8" /></symbol>
+      <symbol id="spark" viewBox="0 0 24 24">
+        <path d="M10 3c1 7 2 8 9 9-7 1-8 2-9 9-1-7-2-8-9-9 7-1 8-2 9-9ZM19 2v6m-3-3h6m-3 12v4m-2-2h4" />
+      </symbol>
+      <symbol id="flask" viewBox="0 0 24 24">
+        <path d="M9 3h6m-5 0v6l-6 9q-1 3 2 3h12q3 0 2-3l-6-9V3M8 14c3-3 5 2 8 0" />
+      </symbol>
+      <symbol id="wallet" viewBox="0 0 24 24">
+        <path d="M20 9V7H5a2 2 0 1 1 0-4h12v4M3 5v13q0 2 2 2h15v-4" />
+        <rect x="14" y="10" width="8" height="6" rx="2" />
+        <path d="M17 13h.1" />
+      </symbol>
+      <symbol id="star" viewBox="0 0 24 24">
+        <path d="m12 2 3.1 6.3 7 1-5 5 1.1 7-6.2-3.4-6.2 3.4 1.1-7-5-5 7-1z" />
+      </symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V4h6m6 0h6v5M3 15v5h6m6 0h6v-5" /></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></symbol>
+      <symbol id="sliders" viewBox="0 0 24 24">
+        <circle cx="8" cy="7" r="3" />
+        <circle cx="16" cy="17" r="3" />
+        <path d="M2 7h3m6 0h11M2 17h11m6 0h3" />
+      </symbol>
+      <symbol id="shield" viewBox="0 0 24 24">
+        <path d="M12 2 3 6v6q0 6 9 10 9-4 9-10V6zM8 12l3 3 5-6" />
+      </symbol>
+      <symbol id="search" viewBox="0 0 24 24">
+        <circle cx="10" cy="10" r="7" />
+        <path d="m15 15 6 6" />
+      </symbol>
+    </svg>
 
-<section id="chat" class="on">
-  <div class="card hint" id="modeLine">Загрузка…</div>
-  <div class="chips">
-    <button class="chip" data-q="Возьми 10$ и попытайся сделать из них 100. Найди пару и начни.">10$ → 100$</button>
-    <button class="chip" data-q="Что сейчас на рынке? Найди 3 лучшие пары для сделки сегодня.">Обзор рынка</button>
-    <button class="chip" data-q="Как дела у миссии и открытых позиций?">Статус</button>
-  </div>
-  <div id="msgs"></div>
-</section>
-
-<section id="chart">
-  <div class="card">
-    <div class="row"><select id="sym" style="flex:1;padding:8px;border-radius:10px;background:var(--bg);color:var(--fg);border:1px solid var(--hint)"></select></div>
-    <div class="chips" id="ivs">
-      <button class="chip" data-iv="1">1м</button><button class="chip" data-iv="5">5м</button>
-      <button class="chip" data-iv="15">15м</button><button class="chip" data-iv="60">1ч</button>
-      <button class="chip" data-iv="240">4ч</button><button class="chip" data-iv="D">1д</button>
+    <header class="top">
+      <button class="brand" data-go="trade" aria-label="BITCHANGE">
+        <svg><use href="#mark" /></svg>BITCHANGE
+      </button>
+      <div class="spacer"></div>
+      <button id="mode" data-go="account">Вход…</button>
+      <button class="icon" id="settings" aria-label="Настройки">
+        <svg><use href="#sliders" /></svg>
+      </button>
+    </header>
+    <div id="gate" class="center">
+      <div class="halo">
+        <svg><use href="#mark" /></svg>
+      </div>
+      <h1>BITCHANGE</h1>
+      <p id="gateText">Подключение к терминалу…</p>
+      <a id="openBot" class="primary" hidden>Открыть в Telegram</a>
+      <button id="retry" class="muted" hidden>Повторить</button>
     </div>
-  </div>
-  <div id="chartBox" style="height:360px;border-radius:12px;overflow:hidden"></div>
-  <div class="hint" id="chartInfo" style="margin-top:6px">▲ вход агента · ● закрытие с PnL · линии: вход / стоп / тейк открытой позиции</div>
-</section>
-
-<section id="mission">
-  <div id="missionBox" class="card">Миссии пока нет. Напишите агенту цель, например: «Возьми 10$ и попытайся сделать из них 100».</div>
-  <div id="missionLog"></div>
-</section>
-
-<section id="account">
-  <div class="card">
-    <div class="hint">Капитал</div><div class="big" id="eq">—</div>
-    <div class="row hint"><span id="avail"></span><span id="cost"></span></div>
-    <div class="hint" id="brakes"></div>
-  </div>
-  <div id="positions"></div>
-  <div class="card" id="keysCard" style="display:none">
-    <b>🔑 Ключи Bybit</b>
-    <div class="hint" id="keysInfo"></div>
-    <input id="kKey" placeholder="API Key" autocomplete="off" style="width:100%;margin-top:8px;padding:9px;border-radius:10px;border:1px solid var(--hint);background:var(--bg);color:var(--fg)">
-    <input id="kSec" placeholder="API Secret" type="password" autocomplete="off" style="width:100%;margin-top:6px;padding:9px;border-radius:10px;border:1px solid var(--hint);background:var(--bg);color:var(--fg)">
-    <div class="hint" style="margin-top:6px">Только права на торговлю (Contract/Derivatives), без Withdraw. Ключи шифруются и обратно не показываются.</div>
-    <button class="btn" id="keysBtn" style="width:100%;margin-top:8px">Проверить и сохранить</button>
-  </div>
-  <div class="card">
-    <button class="btn red" id="killBtn" style="width:100%">🛑 Аварийно закрыть всё и остановить</button>
-    <button class="btn gray" id="resumeBtn" style="width:100%;margin-top:8px">▶️ Снять остановку</button>
-  </div>
-</section>
-
-<div id="composer" class="on">
-  <textarea id="input" placeholder="Задача для агентов…"></textarea>
-  <button class="btn" id="send">➤</button>
-</div>
-
-<script>
-const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
-const H = { "Content-Type": "application/json", "X-Init-Data": tg?.initData || "" };
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const money = (x) => (x >= 0 ? "+" : "") + Number(x).toFixed(2);
-let busy = false;
-
-async function api(path, body) {
-  const r = await fetch(path, body === undefined ? { headers: H } : { method: "POST", headers: H, body: JSON.stringify(body) });
-  const j = await r.json().catch(() => ({ error: "HTTP " + r.status }));
-  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
-  return j;
-}
-
-document.querySelectorAll("header button").forEach(b => b.onclick = () => {
-  document.querySelectorAll("header button").forEach(x => x.classList.toggle("on", x === b));
-  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
-  $("composer").classList.toggle("on", b.dataset.tab === "chat");
-  if (b.dataset.tab === "chart") loadChart(); else refresh();
-});
-document.querySelectorAll(".chip").forEach(c => c.onclick = () => { $("input").value = c.dataset.q; send(); });
-
-function renderChat(chat) {
-  $("msgs").innerHTML = chat.map(m =>
-    `<div class="msg ${m.role === "user" ? "user" : "agent"}">${esc(m.text)}${
-      (m.actions || []).length ? `<div class="act">⚙️ ${m.actions.map(esc).join("<br>⚙️ ")}</div>` : ""}</div>`
-  ).join("") + (busy ? `<div class="msg agent thinking">Агенты работают: сканируют рынок, анализируют, проверяют риск…</div>` : "");
-  window.scrollTo(0, document.body.scrollHeight);
-}
-
-const emptyMission = $("missionBox").textContent;
-function renderState(s) {
-  const modes = { paper: "📝 Бумажный счёт", testnet: "🧪 Testnet", live: "🔴 Реальные деньги" };
-  if (s.account_error) {
-    $("modeLine").textContent = modes[s.mode] + " · " + s.account_error;
-    $("eq").textContent = "—";
-    $("avail").textContent = "Баланс и позиции недоступны";
-    $("cost").textContent = $("brakes").textContent = $("missionLog").textContent = "";
-    $("positions").textContent = $("missionBox").textContent = s.account_error;
-    if (!busy) renderChat(s.chat || []);
-    return;
-  }
-  $("modeLine").innerHTML = `${modes[s.mode] || s.mode} · капитал <b>${Number(s.equity_usdt).toFixed(2)} USDT</b> · ` +
-    `позиций ${s.positions.length} · модель ${esc(s.model)}`;
-  $("eq").textContent = Number(s.equity_usdt).toFixed(2) + " USDT";
-  $("avail").textContent = "Свободно: " + Number(s.available_usdt).toFixed(2);
-  $("cost").textContent = "Claude сегодня: $" + Number(s.llm_cost_today).toFixed(2);
-  $("brakes").textContent = "Тормоза: " + s.brakes;
-  $("positions").innerHTML = s.positions.length ? s.positions.map(p => `
-    <div class="card"><div class="row"><b>${esc(p.symbol)} ${p.side === "Buy" ? "LONG" : "SHORT"}</b>
-      <span class="${p.unrealized >= 0 ? "pos" : "neg"}">${money(p.unrealized)} USDT</span></div>
-      <div class="hint">${p.qty} @ ${p.entry} · стоп ${p.stop || "—"} · тейк ${p.take_profit || "—"}${p.in_mission ? " · 🎯 миссия" : ""}</div>
-      <button class="btn gray" style="margin-top:8px" onclick="closePos('${esc(p.symbol)}')">Закрыть по рынку</button></div>`).join("")
-    : `<div class="card hint">Открытых позиций нет</div>`;
-  const m = s.mission_full;
-  if (m) {
-    const prog = Math.max(0, Math.min(100, (m.equity - 0) / m.target * 100));
-    const st = { active: "🟢 идёт", done: "🏆 выполнена", failed: "💀 бюджет потерян", stopped: "⏹ остановлена", expired: "⌛ срок вышел" };
-    $("missionBox").innerHTML = `<div class="row"><b>Миссия #${m.id}</b><span>${st[m.status] || m.status}</span></div>
-      <div class="hint">${esc(m.goal)}</div>
-      <div class="big">${Number(m.equity).toFixed(2)} <span class="hint">/ ${m.target} USDT</span></div>
-      <div class="bar"><div style="width:${prog}%"></div></div>
-      <div class="row hint"><span>Бюджет ${m.budget} · реализовано <span class="${m.realized >= 0 ? "pos" : "neg"}">${money(m.realized)}</span></span>
-      <span>до ${new Date(m.deadline * 1000).toLocaleString("ru")}</span></div>
-      <div class="hint">Расход на Claude по миссии: $${Number(m.llm_cost).toFixed(2)}</div>
-      ${m.plan ? `<div class="log">План: ${esc(m.plan)}</div>` : ""}
-      ${m.status === "active" ? `<button class="btn red" style="margin-top:8px" onclick="stopMission()">Остановить миссию и закрыть её позиции</button>` : ""}`;
-    $("missionLog").innerHTML = m.log.slice().reverse().map(l =>
-      `<div class="log"><span class="hint">${new Date(l.ts * 1000).toLocaleString("ru")} · ${esc(l.who)}</span>\n${esc(l.text)}</div>`).join("");
-  }
-  if (!m) { $("missionBox").textContent = emptyMission; $("missionLog").textContent = ""; }
-  if (!busy) renderChat(s.chat || []);
-}
-
-async function refresh() {
-  try { renderState(await api("/api/state")); }
-  catch (e) { $("modeLine").textContent = "Ошибка: " + e.message + (tg?.initData ? "" : " (откройте через кнопку в боте)"); }
-}
-
-async function send() {
-  const text = $("input").value.trim();
-  if (!text || busy) return;
-  busy = true; $("input").value = ""; $("send").disabled = true;
-  const st = await api("/api/state").catch(() => ({ chat: [] }));
-  renderChat([...(st.chat || []), { role: "user", text }]);
-  try { await api("/api/chat", { text }); }
-  catch (e) { tg?.showAlert ? tg.showAlert("Ошибка: " + e.message) : alert(e.message); }
-  busy = false; $("send").disabled = false; refresh();
-}
-$("send").onclick = send;
-
-// ---------- график
-let chart, series, iv = "15", priceLines = [];
-const chartLegend = $("chartInfo").textContent;
-async function initSymbols() {
-  const r = await api("/api/symbols").catch(() => ({ symbols: [] }));
-  const cur = $("sym").value;
-  $("sym").innerHTML = r.symbols.map(s => `<option ${s === cur ? "selected" : ""}>${esc(s)}</option>`).join("");
-}
-$("sym").onchange = () => loadChart(true);
-document.querySelectorAll("#ivs .chip").forEach(c => c.onclick = () => { iv = c.dataset.iv; loadChart(true); });
-async function loadChart(fit) {
-  if (!window.LightweightCharts) { $("chartInfo").textContent = "Библиотека графика не загрузилась"; return; }
-  if (!$("sym").value) await initSymbols();
-  document.querySelectorAll("#ivs .chip").forEach(c => c.style.background = c.dataset.iv === iv ? "var(--accent)" : "none");
-  if (!chart) {
-    const st = getComputedStyle(document.body);
-    chart = LightweightCharts.createChart($("chartBox"), {
-      height: 360, layout: { background: { color: st.getPropertyValue("--card") || "#181b21" }, textColor: st.getPropertyValue("--hint") || "#8a8f98" },
-      grid: { vertLines: { color: "rgba(128,128,128,.12)" }, horzLines: { color: "rgba(128,128,128,.12)" } },
-      timeScale: { timeVisible: true, secondsVisible: false }, rightPriceScale: { borderVisible: false } });
-    series = chart.addCandlestickSeries({ upColor: "#16a34a", downColor: "#dc2626", wickUpColor: "#16a34a", wickDownColor: "#dc2626", borderVisible: false });
-    new ResizeObserver(() => chart.applyOptions({ width: $("chartBox").clientWidth })).observe($("chartBox"));
-  }
-  try {
-    const d = await api(`/api/chart?symbol=${encodeURIComponent($("sym").value)}&interval=${iv}`);
-    $("chartInfo").textContent = chartLegend;
-    series.setData(d.candles);
-    const t0 = d.candles.length ? d.candles[0].time : 0;
-    const snap = (t) => { let best = d.candles[0]?.time || t; for (const c of d.candles) if (c.time <= t) best = c.time; return best; };
-    series.setMarkers(d.markers.filter(m => m.time >= t0).map(m => m.kind === "entry"
-      ? { time: snap(m.time), position: m.side === "Buy" ? "belowBar" : "aboveBar", color: "#2f80ed", shape: m.side === "Buy" ? "arrowUp" : "arrowDown", text: m.text }
-      : { time: snap(m.time), position: "aboveBar", color: m.pnl >= 0 ? "#16a34a" : "#dc2626", shape: "circle", text: m.text }));
-    priceLines.forEach(l => series.removePriceLine(l)); priceLines = [];
-    if (d.position) {
-      const add = (price, color, title) => price && priceLines.push(series.createPriceLine({ price, color, lineWidth: 1, lineStyle: 2, title }));
-      add(d.position.entry, "#2f80ed", "вход"); add(d.position.stop, "#dc2626", "стоп"); add(d.position.tp, "#16a34a", "тейк");
-    }
-    if (fit) chart.timeScale().fitContent();
-  } catch (e) {
-    $("chartInfo").textContent = "Ошибка графика: " + e.message;
-    series.setData([]);
-    series.setMarkers([]);
-    priceLines.forEach(l => series.removePriceLine(l)); priceLines = [];
-  }
-}
-
-// ---------- ключи
-async function loadSettings() {
-  const s = await api("/api/settings").catch(() => null);
-  if (!s || s.mode === "paper") return;
-  $("keysCard").style.display = "block";
-  $("keysInfo").textContent = !s.vault ? "Сохранение ключей выключено (нет VAULT_KEY) — задайте ключи переменными в Railway."
-    : (s.keys_set ? "Ключ задан: " + s.key_hint : "Ключи не заданы — торговля невозможна.");
-  $("keysBtn").disabled = !s.vault;
-}
-$("keysBtn").onclick = async () => {
-  $("keysBtn").disabled = true;
-  try { await api("/api/keys", { key: $("kKey").value, secret: $("kSec").value }); $("kKey").value = $("kSec").value = "";
-        tg?.showAlert ? tg.showAlert("Ключи проверены и сохранены") : alert("OK"); loadSettings(); refresh(); }
-  catch (e) { tg?.showAlert ? tg.showAlert("Ошибка: " + e.message) : alert(e.message); }
-  $("keysBtn").disabled = false;
-};
-loadSettings();
-$("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
-
-let acting = false;   // защита от двойного нажатия на кнопки действий
-function confirmDo(text, fn) {
-  if (acting) return;
-  const go = async () => { acting = true; try { await fn(); } catch (e) { tg?.showAlert?.("Ошибка: " + e.message); } acting = false; };
-  tg?.showConfirm ? tg.showConfirm(text, ok => ok && go()) : (confirm(text) && go());
-}
-window.closePos = (s) => confirmDo(`Закрыть ${s} по рынку?`, async () => { await api("/api/close", { symbol: s }); refresh(); });
-window.stopMission = () => confirmDo("Остановить миссию и закрыть её позиции?", async () => { await api("/api/mission/stop", {}); refresh(); });
-$("killBtn").onclick = () => confirmDo("Закрыть ВСЕ позиции по рынку и остановить бота?", async () => { await api("/api/kill", {}); refresh(); });
-$("resumeBtn").onclick = () => confirmDo("Снять остановку и разрешить новые сделки?", async () => { await api("/api/resume", {}); refresh(); });
-
-refresh();
-setInterval(() => {
-  if (document.querySelector("#chart.on")) loadChart(false); else if (!busy) refresh();
-}, 10000);
-</script>
-</body>
+    <main hidden>
+      <div id="warning" role="status" hidden></div>
+      <section id="trade">
+        <div class="workspace">
+          <div class="chartPane">
+            <div class="row pairhead">
+              <button id="pair" data-go="markets" aria-label="Выбрать инструмент"></button>
+              <span class="tag">Бессрочный</span>
+              <div class="spacer"></div>
+              <button id="favorite" class="icon" aria-label="В избранное">
+                <svg><use href="#star" /></svg>
+              </button>
+              <button id="wide" class="icon" aria-label="Развернуть график">
+                <svg><use href="#expand" /></svg>
+              </button>
+            </div>
+            <div id="quote"></div>
+            <div class="row timeframe">
+              <div id="periods" class="segments">
+                <button data-iv="1">1м</button><button data-iv="5">5м</button
+                ><button data-iv="15">15м</button><button data-iv="60">1ч</button
+                ><button data-iv="240">4ч</button><button data-iv="D">1д</button>
+              </div>
+              <button id="indicator" aria-pressed="true">EMA</button>
+            </div>
+            <div id="chartArea">
+              <div id="chart"></div>
+              <div id="legend"></div>
+              <div class="center" id="chartError" hidden></div>
+            </div>
+          </div>
+          <div class="side">
+            <div class="tabs" id="tools">
+              <button data-tool="signal" class="selected">Разбор</button
+              ><button data-tool="book">Стакан</button><button data-tool="positions">Позиции</button>
+            </div>
+            <div id="insight"></div>
+            <div id="tradeActions" hidden>
+              <button class="buy" data-order="Buy">
+                <svg style="transform: rotate(-45deg)"><use href="#arrow" /></svg>Лонг
+              </button>
+              <button class="sell" data-order="Sell">
+                <svg style="transform: rotate(45deg)"><use href="#arrow" /></svg>Шорт
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="markets" class="page" hidden>
+        <div class="row">
+          <h1>Рынки</h1>
+          <span class="muted">USDT · 24 ч</span>
+        </div>
+        <label class="search"
+          ><svg><use href="#search" /></svg
+          ><input id="filter" placeholder="Поиск по монете" autocomplete="off" type="search"
+        /></label>
+        <div id="marketFilters" class="tabs">
+          <button data-list="all" class="selected">Все пары</button
+          ><button data-list="fav">Избранное</button><button data-list="up">Рост</button
+          ><button data-list="down">Падение</button>
+        </div>
+        <div class="marketrow muted"><span>Пара / оборот</span><span>Цена</span><span>За 24 ч</span></div>
+        <div id="instruments"></div>
+        <button class="secondary block" id="more">Показать ещё</button>
+      </section>
+      <section id="agent" class="page" hidden>
+        <div class="row">
+          <h1>Агент</h1>
+          <button id="clearChat" class="muted">Очистить чат</button>
+        </div>
+        <div id="agentInfo"></div>
+        <div id="mission"></div>
+        <div id="messages" aria-live="polite"></div>
+        <div id="ideas" class="segments"></div>
+        <form id="chatForm">
+          <textarea
+            id="question"
+            maxlength="4000"
+            rows="1"
+            placeholder="Задать вопрос агенту"
+            required
+          ></textarea
+          ><button aria-label="Отправить" class="primary">
+            <svg><use href="#arrow" /></svg>
+          </button>
+        </form>
+      </section>
+      <section id="lab" class="page" hidden>
+        <h1>Лаборатория</h1>
+        <div class="panel">
+          <div class="row">
+            <button id="labSymbol" data-go="markets"></button><span class="muted" id="labInterval"></span>
+          </div>
+          <p>
+            Сравним 7 фильтров стратегии на закрытых свечах. Для проверки оставим последнюю треть истории и
+            повторим расчёт с удвоенными расходами.
+          </p>
+          <button class="primary block" id="experiment">Запустить проверку</button>
+        </div>
+        <div id="result" aria-live="polite"></div>
+      </section>
+      <section id="account" class="page" hidden>
+        <div class="row">
+          <h1>Счёт</h1>
+          <button id="privacy" class="muted">Скрыть суммы</button>
+        </div>
+        <div id="balance"></div>
+        <div class="tabs">
+          <button data-log="positions" class="selected">Позиции</button
+          ><button data-log="orders">Заявки</button><button data-log="closed">История</button
+          ><button data-log="activity">Действия</button>
+        </div>
+        <div id="ledger"></div>
+        <div id="limits" class="panel"></div>
+        <div class="row">
+          <button class="secondary" id="resume" hidden>Снять паузу</button
+          ><button class="danger" id="kill">Аварийная остановка</button>
+        </div>
+      </section>
+    </main>
+    <nav hidden>
+      <button data-go="markets">
+        <svg><use href="#market" /></svg>Рынки
+      </button>
+      <button data-go="trade">
+        <svg><use href="#candles" /></svg>Терминал
+      </button>
+      <button data-go="agent">
+        <svg><use href="#spark" /></svg>Агент
+      </button>
+      <button data-go="lab">
+        <svg><use href="#flask" /></svg>Лаборатория
+      </button>
+      <button data-go="account">
+        <svg><use href="#wallet" /></svg>Счёт
+      </button>
+    </nav>
+    <dialog id="sheet">
+      <div class="row">
+        <h2 id="sheetTitle"></h2>
+        <button class="icon" id="dismiss" aria-label="Закрыть">
+          <svg><use href="#close" /></svg>
+        </button>
+      </div>
+      <div id="sheetBody"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
 </html>

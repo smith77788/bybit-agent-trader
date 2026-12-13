@@ -1,0 +1,112 @@
+"""Дополнительный прогон Mini App с Playwright. Только временный локальный счёт."""
+import asyncio
+import json
+import os
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from aiohttp.test_utils import TestServer
+from playwright.async_api import async_playwright
+
+from test_terminal import terminal_app, header
+
+
+async def check():
+    with TemporaryDirectory() as d, TemporaryDirectory() as images:
+        target = Path(os.getenv("SCREENSHOTS", images))
+        target.mkdir(parents=True, exist_ok=True)
+        app, engine, _ = terminal_app(Path(d))
+        async with TestServer(app) as server, async_playwright() as pw:
+            browser = await pw.chromium.launch(executable_path=shutil.which("chromium"))
+            page = await browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+            page.set_default_timeout(6000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: print(m.text) if m.type == "error" else None)
+            url = str(server.make_url("/"))
+            auth = json.dumps(header()["X-Init-Data"])
+            async def route(r):
+                if r.request.url.startswith(url):
+                    return await r.continue_()
+                if r.request.url.startswith("https://telegram.org/"):
+                    return await r.fulfill(content_type="application/javascript",
+                                           body="window.Telegram={WebApp:{ready(){},expand(){},initData:"+auth+"}}")
+                await r.abort()
+
+            async def snap(name):
+                await page.wait_for_timeout(250)
+                assert await page.evaluate("document.body.scrollWidth <= innerWidth"), name
+                assert not errors, errors
+                await page.screenshot(path=target / (name + ".png"))
+
+            await page.route("**/*", route)
+            await page.goto(url)
+            await page.wait_for_selector(".signal h3")
+            await page.wait_for_selector(".price")
+            await snap("terminal")
+            await page.click("#favorite")
+            await page.wait_for_selector('#favorite[aria-pressed=true]')
+            await page.click('[data-go=markets]')
+            await snap("markets")
+            await page.click('[data-list=fav]')
+            assert await page.locator(".marketrow[data-symbol]").count() == 1
+            await page.click('[data-list=all]')
+            await page.fill("#filter", "eth")
+            await page.click('[data-symbol=ETHUSDT]')
+            await page.click('[data-iv="60"]')
+            await page.wait_for_selector(".signal h3")
+            await page.click("#indicator")
+            await page.click("#wide")
+            await snap("wide")
+            await page.click("#wide")
+            await page.click('[data-tool=book]')
+            await page.wait_for_selector(".bookrow")
+            await snap("book")
+            await page.click('[data-order=Buy]')
+            await page.fill("#amount", "100")
+            await page.click("#preview")
+            await page.wait_for_selector("#execute")
+            assert not engine.ex.positions()
+            await snap("order")
+            await page.click("#execute")
+            await page.wait_for_selector("[data-close]")
+            await page.click("nav [data-go=account]")
+            await snap("account")
+            await page.click("#ledger [data-close]")
+            await page.click("#confirm")
+            await page.wait_for_selector("#ledger .empty")
+            assert not engine.ex.positions()
+            await page.click("[data-log=activity]")
+            await page.wait_for_selector("#ledger .line")
+            assert "Закрытие позиции" in await page.inner_text("#ledger")
+            await snap("activity")
+            await page.click("nav [data-go=agent]")
+            await snap("agent")
+            await page.click("nav [data-go=lab]")
+            await page.click("#experiment")
+            await page.wait_for_selector("#result details")
+            await snap("lab")
+            await page.click("nav [data-go=trade]")
+            await page.click("[data-tool=signal]")
+            for w, h in [(320, 667), (430, 932), (1280, 840)]:
+                await page.set_viewport_size({"width": w, "height": h})
+                await snap("trade-" + str(w))
+            await page.route("**/api/markets", lambda r: r.fulfill(status=503, json={"error":"Нет котировок"}))
+            await page.evaluate("loadMarkets()")
+            assert await page.locator("[data-order=Buy]").is_disabled()
+            await page.wait_for_selector("#warning")
+            await page.unroute("**/api/markets")
+            await page.evaluate("loadMarkets()")
+            assert await page.locator("[data-order=Buy]").is_enabled()
+            await page.unroute("**/*")
+            await page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+            await page.reload()
+            await page.wait_for_selector("#openBot")
+            assert not await page.locator("main").is_visible()
+            await browser.close()
+            print("OK — mobile, desktop, guest, charts, favorites, order book, paper order + close, agent, lab")
+
+
+if __name__ == "__main__":
+    asyncio.run(check())

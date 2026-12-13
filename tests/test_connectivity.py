@@ -115,7 +115,9 @@ async def test_diag_and_telegram_button(monkeypatch, settings, agent):
     update = SimpleNamespace(effective_user=SimpleNamespace(id=42), message=msg, effective_message=msg)
     await bot.cmd_app(update, None)
     assert msg.reply_text.call_args.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url == settings.webapp_url
+    ag.e.record_agent("analysis", "ETHUSDT")
     await bot.cmd_diag(update, None)
     text = msg.reply_text.call_args.args[0]
+    assert "Анализ стратегии — ETHUSDT" in text and "Claude · агент — отключён" in text
     assert "europe-west4" in text and "HTTP 200" in text and "Свечи Bybit BTCUSDT · OK" in text
     assert not ex.orders

@@ -1,0 +1,966 @@
+"use strict";
+const tg = window.Telegram?.WebApp;
+const $ = (id) => document.getElementById(id);
+const all = (selector) => [...document.querySelectorAll(selector)];
+const esc = (x) =>
+  String(x ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
+const icon = (name) => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
+const missing = (x) => x == null || x === "" || !Number.isFinite(+x);
+const num = (x, d = 2) =>
+  missing(x)
+    ? "—"
+    : Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const prec = (x) => Math.min(10, Math.max(2, 4 - Math.floor(Math.log10(+x || 1))));
+const px = (x) => num(x, prec(x));
+const signed = (x) => (missing(x) ? "—" : (x > 0 ? "+" : "") + num(x));
+const tone = (x) => (missing(x) || +x === 0 ? "" : x > 0 ? "green" : "red");
+const pct = (x) => (missing(x) ? "—" : signed(x) + "%");
+const date = (x) =>
+  new Date(x * 1000).toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+const period = (iv) => ({ 60: "1ч", 240: "4ч", D: "1д" })[iv] || iv + "м";
+const line = (k, v, cls = "") =>
+  `<div class="line"><span>${esc(k)}</span><b class="${cls}">${esc(v)}</b></div>`;
+const facts = (items) =>
+  `<div class="facts">${items.map(([k, v]) => `<div><small>${esc(k)}</small><b>${esc(v)}</b></div>`).join("")}</div>`;
+const empty = (text) => `<div class="empty">${esc(text)}</div>`;
+const modes = { paper: "Демо", live: "Реальный счёт", testnet: "Testnet" };
+let account,
+  tab = "trade",
+  symbol = "BTCUSDT",
+  interval = "15",
+  tool = "signal",
+  list = "all",
+  log = "positions";
+let tickers = [],
+  favorites = [],
+  limit = 40,
+  marketError = "",
+  marketTime = 0,
+  candles,
+  chart,
+  book,
+  chartError = "",
+  bookError = "";
+let sending = false,
+  running = false,
+  pendingText = "",
+  hiddenMoney = false,
+  toastTimer,
+  pageBeforeMarkets = "trade";
+let stateError = "",
+  lastState = 0,
+  accountBusy = false,
+  marketBusy = false,
+  chartRequest = 0,
+  bookRequest = 0;
+const botName = document.querySelector("meta[name=bot]").content;
+const release = document.querySelector("meta[name=release]").content;
+tg?.ready();
+tg?.expand();
+if (tg?.isVersionAtLeast?.("6.9")) {
+  tg.setHeaderColor("#0b0e14");
+  tg.setBackgroundColor("#0b0e14");
+}
+
+function gate(message) {
+  document.querySelector("main").hidden = document.querySelector("nav").hidden = true;
+  $("gate").hidden = false;
+  $("gateText").textContent = message;
+  $("mode").textContent = "Закрытый доступ";
+  $("settings").hidden = true;
+  $("retry").hidden = !tg?.initData;
+  if (botName) {
+    $("openBot").href = "https://t.me/" + encodeURIComponent(botName);
+    $("openBot").hidden = false;
+  }
+}
+$("retry").onclick = () => location.reload();
+async function api(path, body) {
+  if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
+  const signal =
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(path === "lab" || path === "chat" ? 180000 : 20000)
+      : undefined;
+  const r = await fetch("/api/" + path, {
+    signal,
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Init-Data": tg.initData, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  }).catch(() => {
+    throw Error(
+      body === undefined
+        ? "Нет связи с сервером"
+        : "Ответ не получен. Проверьте состояние счёта перед повтором.",
+    );
+  });
+  const data = await r.json().catch(() => null);
+  if (r.status === 403) {
+    $("sheet").close();
+    gate("Вход недоступен. Откройте новую ссылку через /app с разрешённого Telegram-аккаунта.");
+  }
+  if (!r.ok || !data) throw Error(data?.error || "Ответ сервера недоступен · " + r.status);
+  return data;
+}
+function toast(text) {
+  clearTimeout(toastTimer);
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  toastTimer = setTimeout(() => ($("toast").hidden = true), 4000);
+}
+function select(attr, value) {
+  all("[" + attr + "]").forEach((b) => {
+    const selected = b.getAttribute(attr) === value;
+    b.classList.toggle("selected", selected);
+    b.setAttribute("aria-pressed", String(selected));
+  });
+}
+function coin(sym) {
+  const base = sym.slice(0, -4);
+  const mark = { BTC: "₿", ETH: "♦", SOL: "≋" }[base] || base.slice(0, 2);
+  return `<span class="coin ${esc(base.toLowerCase())}">${esc(mark)}</span>`;
+}
+function pair(sym) {
+  return coin(sym) + esc(sym.slice(0, -4)) + "/USDT" + icon("down");
+}
+function ticker() {
+  return tickers.find((t) => t.symbol === symbol);
+}
+function quoteReady() {
+  return (
+    ticker() &&
+    !marketError &&
+    !stateError &&
+    !account?.account_error &&
+    Date.now() / 1000 - marketTime < 25 &&
+    Date.now() - lastState < 30000
+  );
+}
+function warnings() {
+  const messages = [stateError, account?.account_error, account?.halted || account?.paused, marketError];
+  $("warning").textContent = messages.filter(Boolean).join(" · ");
+  $("warning").hidden = !$("warning").textContent;
+  $("tradeActions").hidden = account?.mode !== "paper";
+  all("[data-order]").forEach(
+    (b) =>
+      (b.disabled =
+        !quoteReady() ||
+        !!account?.halted ||
+        !!account?.paused ||
+        account?.mission_full?.status === "active"),
+  );
+}
+function navigation(next) {
+  if (!account) return;
+  if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
+  if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
+  tab = next;
+  all("main>section").forEach((el) => (el.hidden = el.id !== tab));
+  all("nav button").forEach((b) => b.classList.toggle("selected", b.dataset.go === tab));
+  if (tab === "trade") {
+    renderQuote();
+    renderTool();
+    loadChart();
+    if (tool === "book") loadBook();
+    tg?.BackButton?.hide();
+  } else tg?.BackButton?.show();
+  if (tab === "markets") {
+    renderMarkets();
+    loadMarkets();
+  }
+  if (tab === "account") renderAccount();
+  if (tab === "agent") renderAgent();
+  if (tab === "lab") {
+    $("labSymbol").innerHTML = pair(symbol);
+    $("labInterval").textContent = period(account.interval) + " · до 5000 свечей";
+    if (!running) lastExperiment();
+  }
+  window.scrollTo(0, 0);
+}
+function back() {
+  if ($("sheet").open) {
+    $("sheet").close();
+    return;
+  }
+  if (document.body.classList.contains("wide")) {
+    $("wide").click();
+    return;
+  }
+  navigation("trade");
+}
+tg?.BackButton?.onClick(back);
+function choose(sym, target = "trade") {
+  if (symbol !== sym) {
+    symbol = sym;
+    book = null;
+    candles = null;
+    bookError = chartError = "";
+    chartRequest++;
+    bookRequest++;
+    chart?.reset();
+  }
+  $("filter").value = "";
+  navigation(target);
+}
+
+async function loadState() {
+  if (accountBusy) return;
+  accountBusy = true;
+  try {
+    account = await api("state");
+    lastState = Date.now();
+    stateError = "";
+    $("mode").textContent = modes[account.mode];
+    $("mode").classList.toggle("live", account.mode === "live");
+    if (tab === "account") renderAccount();
+    if (tab === "agent" && !sending) renderAgent();
+    if (tab === "trade" && tool === "positions") renderTool();
+  } catch (e) {
+    stateError = "Состояние счёта не обновлено. " + e.message;
+    if (!account) gate(stateError);
+    else if (tab === "account") renderAccount();
+  } finally {
+    accountBusy = false;
+    warnings();
+  }
+}
+async function loadMarkets() {
+  if (marketBusy) return;
+  marketBusy = true;
+  try {
+    const data = await api("markets");
+    tickers = data.tickers;
+    marketTime = data.time;
+    marketError = tickers.length ? "" : "Котировки недоступны";
+  } catch (e) {
+    marketError = e.message;
+    tickers = [];
+  } finally {
+    marketBusy = false;
+    warnings();
+  }
+  if (tab === "trade") renderQuote();
+  if (tab === "markets") renderMarkets();
+}
+function renderQuote() {
+  $("pair").innerHTML = pair(symbol);
+  $("favorite").setAttribute("aria-pressed", String(favorites.includes(symbol)));
+  const q = ticker();
+  const change = missing(q?.change) ? null : q.change * 100;
+  const stats = [
+    ["Макс. 24ч", px(q?.high)],
+    ["Мин. 24ч", px(q?.low)],
+    ["Фандинг", missing(q?.funding) ? "—" : num(q.funding * 100, 4) + "%"],
+  ];
+  $("quote").innerHTML = `<div><div class="price">${px(q?.price)}</div>
+    <div class="change"><span class="badge ${tone(change)}">${pct(change)}</span>за 24 ч</div></div>
+    <div class="stat">${stats.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("")}</div>`;
+  warnings();
+}
+function renderMarkets() {
+  const query = $("filter")
+    .value.replace(/[^a-z0-9]/gi, "")
+    .toUpperCase();
+  let rows = tickers.filter((t) => t.symbol.includes(query));
+  if (list === "fav") rows = rows.filter((t) => favorites.includes(t.symbol));
+  if (list === "up" || list === "down") {
+    const sign = list === "up" ? 1 : -1;
+    rows = rows.filter((t) => t.change * sign > 0).sort((a, b) => sign * (b.change - a.change));
+  }
+  $("instruments").innerHTML =
+    rows
+      .slice(0, limit)
+      .map((t) => {
+        const sym = esc(t.symbol),
+          change = missing(t.change) ? null : t.change * 100;
+        const vol = missing(t.turnover)
+          ? "—"
+          : Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 }).format(
+              t.turnover,
+            );
+        return `<button class="marketrow" data-symbol="${sym}"><span class="title">${coin(t.symbol)}
+      <span>${sym.slice(0, -4)}<small>${vol} USDT</small></span></span>
+      <span>${px(t.price)}</span><span class="badge ${tone(change)}">${pct(change)}</span></button>`;
+      })
+      .join("") ||
+    empty(
+      marketError ||
+        (list === "fav" && !favorites.length
+          ? "Нажмите звезду рядом с парой в терминале"
+          : "Нет подходящих пар"),
+    );
+  $("more").hidden = rows.length <= limit;
+}
+$("filter").oninput = () => {
+  limit = 40;
+  renderMarkets();
+};
+$("more").onclick = () => {
+  limit += 40;
+  renderMarkets();
+};
+$("favorite").onclick = async () => {
+  const next = favorites.includes(symbol) ? favorites.filter((x) => x !== symbol) : [...favorites, symbol];
+  $("favorite").disabled = true;
+  try {
+    favorites = (await api("favorites", { symbols: next })).symbols;
+    renderQuote();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    $("favorite").disabled = false;
+  }
+};
+async function loadChart() {
+  const id = ++chartRequest;
+  select("data-iv", interval);
+  if (!candles) {
+    $("chartError").textContent = "Загрузка свечей…";
+    $("chartError").hidden = false;
+  }
+  try {
+    const data = await api(`chart?symbol=${encodeURIComponent(symbol)}&interval=${interval}`);
+    if (id !== chartRequest || tab !== "trade") return;
+    if (!chart) chart = createMarketChart($("chart"), $("legend"));
+    chart.draw(data);
+    candles = data;
+    chartError = "";
+    $("chartError").hidden = true;
+  } catch (e) {
+    if (id !== chartRequest) return;
+    candles = null;
+    chartError = e.message;
+    $("chartError").textContent = e.message;
+    $("chartError").hidden = false;
+  }
+  if (tool === "signal") renderTool();
+}
+$("wide").onclick = () => {
+  const wide = document.body.classList.toggle("wide");
+  $("wide").innerHTML = icon(wide ? "close" : "expand");
+  $("wide").setAttribute("aria-label", wide ? "Свернуть график" : "Развернуть график");
+  if (wide) tg?.BackButton?.show();
+  else tg?.BackButton?.hide();
+  window.scrollTo(0, 0);
+};
+$("indicator").onclick = () => {
+  if (chart) $("indicator").setAttribute("aria-pressed", String(chart.toggle()));
+};
+async function loadBook() {
+  const id = ++bookRequest;
+  try {
+    const data = await api("book?symbol=" + encodeURIComponent(symbol));
+    if (id !== bookRequest) return;
+    book = data;
+    bookError = "";
+  } catch (e) {
+    if (id !== bookRequest) return;
+    bookError = e.message;
+    book = null;
+  }
+  if (tab === "trade" && tool === "book") renderTool();
+}
+function renderBook() {
+  if (!book?.bids.length || !book.asks.length) return empty(bookError || "Ожидание стакана…");
+  const max = Math.max(...book.bids.concat(book.asks).map((r) => Number(r[1])));
+  const cell = (row, bid) => {
+    if (!row) return "<div></div>";
+    const p = `<span class="${bid ? "green" : "red"}">${px(row[0])}</span>`;
+    const size = `<span>${esc(row[1])}</span>`;
+    return `<div style="--depth:${(100 * row[1]) / max}%">${bid ? size + p : p + size}</div>`;
+  };
+  return (
+    `<div class="row muted"><span>Покупка</span><span>Спред ${px(+book.asks[0][0] - book.bids[0][0])}</span><span>Продажа</span></div>` +
+    book.bids
+      .map((r, i) => `<div class="bookrow">${cell(r, true)}${cell(book.asks[i], false)}</div>`)
+      .join("")
+  );
+}
+function renderTool() {
+  let html;
+  const a = candles?.analysis;
+  if (tool === "book") html = renderBook();
+  else if (tool === "positions") html = positions();
+  else if (!a)
+    html = empty(
+      chartError || (candles ? "Не хватает свежих закрытых свечей для анализа" : "Анализирую свечи…"),
+    );
+  else {
+    const side = a.side === "Buy" ? "Лонг" : a.side === "Sell" ? "Шорт" : "Нет входа";
+    html = `<div class="signal">
+      <div class="row"><h3>${icon("spark")}${esc(a.regime)}</h3>
+      <span class="badge ${a.side ? (a.side === "Buy" ? "green" : "red") : ""}">${side}</span></div>
+      <p>${esc(a.note)}</p>
+      ${
+        a.side
+          ? facts([
+              ["Вход", px(a.entry)],
+              ["Стоп", px(a.stop)],
+              ["Цель", px(a.target)],
+              ["R/R", num(a.rr)],
+            ])
+          : ""
+      }
+      <div class="row"><small>RSI ${num(a.rsi, 1)} · ATR ${px(a.atr)}</small>
+      <button class="blue" data-action="analysis">Подробнее ${icon("arrow")}</button></div>
+    </div>`;
+  }
+  if (tool === "signal" && a)
+    html += `<div class="desktop-risk">
+    <h3>Параметры сделки</h3>
+    ${line("Свеча", period(interval) + " · " + date(a.close_time))}
+    ${line("Риск стратегии", pct(account.limits.risk_per_trade_pct).replace("+", ""))}
+    ${line("Дневной лимит потерь", account.limits.daily_loss_pct + "%")}
+    ${line("Ордеров за день", account.orders_today + " / " + account.limits.max_orders_per_day)}
+    <p>${esc(a.why)}</p><button class="secondary" data-go="lab">Проверить на истории</button></div>`;
+  $("insight").innerHTML = html;
+}
+
+function positions() {
+  if (stateError || account.account_error) return empty("Данные позиций недоступны");
+  if (hiddenMoney) return empty("Показ сумм выключен на вкладке «Счёт»");
+  return (
+    account.positions
+      .map(
+        (p) => `<div class="position">
+    <div class="row"><button data-symbol="${esc(p.symbol)}">${coin(p.symbol)}${esc(p.symbol)}</button>
+      <span class="badge ${p.side === "Buy" ? "green" : "red"}">${p.side === "Buy" ? "Лонг" : "Шорт"}</span>
+      <b class="${tone(p.unrealized)}">${signed(p.unrealized)} USDT</b></div>
+    ${facts([
+      ["Объём", p.qty],
+      ["Вход", px(p.entry)],
+      ["Стоп", px(p.stop)],
+      ["Цель", p.take_profit ? px(p.take_profit) : "—"],
+    ])}
+    <button class="secondary" data-close="${esc(p.symbol)}">Закрыть по рынку</button>
+  </div>`,
+      )
+      .join("") || empty("Нет открытых позиций")
+  );
+}
+function sparkline(rows) {
+  if (rows.length < 2) return "";
+  const values = rows.map((r) => r[1]),
+    min = Math.min(...values),
+    max = Math.max(...values);
+  const path = rows
+    .map(
+      ([t, v], i) =>
+        `${i ? "L" : "M"}${(400 * (t - rows[0][0])) / (rows.at(-1)[0] - rows[0][0] || 1)} ${min === max ? 35 : 65 - (60 * (v - min)) / (max - min)}`,
+    )
+    .join(" ");
+  return `<svg viewBox="0 0 400 70" preserveAspectRatio="none" aria-label="История капитала">
+    <defs><linearGradient id="shade" x2="0" y2="1"><stop stop-color="#5299ff" stop-opacity=".36"/><stop offset="1" stop-color="#5299ff" stop-opacity="0"/></linearGradient></defs>
+    <path d="${path} L400 70 L0 70Z" fill="url(#shade)" stroke="none"/><path d="${path}" stroke="#72baff" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function renderAccount() {
+  const s = account,
+    l = s.limits,
+    perf = s.performance;
+  const hide = hiddenMoney;
+  $("balance").innerHTML =
+    stateError || s.account_error
+      ? empty("Данные баланса недоступны")
+      : `<div class="row"><span>${modes[s.mode]} · Общий счёт</span>${icon("shield")}</div>
+     <div class="price">${hide ? "••••" : num(s.equity_usdt)} <span class="muted">USDT</span></div>
+     ${hide ? "" : sparkline(s.equity_history)}
+     ${facts([
+       ["Свободно", hide ? "••••" : num(s.available_usdt)],
+       ["День UTC", pct(perf?.day_pnl_pct)],
+       ["Просадка", pct(perf?.dd_pct)],
+     ])}`;
+  if (log === "positions") $("ledger").innerHTML = positions();
+  else if (hide) $("ledger").innerHTML = empty("Суммы скрыты");
+  else if (log === "activity") {
+    const status = {
+      ok: "Принято",
+      rejected: "Отклонено",
+      started: "Нет итога",
+      unknown: "Проверьте счёт",
+    };
+    $("ledger").innerHTML =
+      "<small>Запросы Mini App. Принятие запроса не гарантирует исполнения на бирже.</small>" +
+      (s.activity
+        .map(
+          (
+            e,
+          ) => `<div class="line"><div>${esc(e.action)}<small>${date(e.ts)} · ${e.mine ? "Вы" : "Другой оператор"} · ${modes[e.mode]}</small></div>
+      <b class="${e.status === "ok" ? "green" : "red"}">${status[e.status]}</b></div>`,
+        )
+        .join("") || empty("Пока нет команд"));
+  } else if (log === "orders")
+    $("ledger").innerHTML =
+      stateError || s.account_error
+        ? empty("Заявки недоступны")
+        : s.open_orders
+            .map((o) =>
+              line(o.symbol + " · " + (o.side === "Buy" ? "Лонг" : "Шорт"), o.qty + " × " + px(o.price)),
+            )
+            .join("") || empty("Активных заявок нет");
+  else
+    $("ledger").innerHTML =
+      s.closed
+        .map(
+          (c) => `<div class="row"><div><b>${esc(c.symbol)}</b><small>${date(c.ts)}</small></div>
+    <span class="muted">${px(c.entry)} → ${px(c.exit)}</span><b class="${tone(c.pnl)}">${signed(c.pnl)}</b></div>`,
+        )
+        .join("") || empty("В журнале пока нет закрытых сделок");
+  $("limits").innerHTML = `<div><h3>Контроль риска</h3>
+    ${line("Сигналы", s.autotrade ? "Автоисполнение" : "По подтверждению")}
+    ${line("Риск стратегии на сделку", pct(l.risk_per_trade_pct).replace("+", ""))}
+    ${line("Лимит потерь за день", l.daily_loss_pct + "%")}
+    ${line("Лимит просадки", l.max_drawdown_pct + "%")}
+    ${line("Ордеров за день", s.orders_today + " / " + l.max_orders_per_day)}
+    ${line("Статус", s.halted || s.paused || "Нет паузы")}</div>`;
+  $("resume").hidden = !(s.halted || s.paused);
+}
+$("privacy").onclick = () => {
+  hiddenMoney = !hiddenMoney;
+  $("privacy").textContent = hiddenMoney ? "Показать суммы" : "Скрыть суммы";
+  renderAccount();
+};
+function renderAgent() {
+  const s = account,
+    m = s.mission_full;
+  $("agentInfo").innerHTML = `<div class="signal"><div class="row"><h3>${icon("spark")} Агент BITCHANGE</h3>
+    <small>${s.agent_enabled ? esc(s.model) : "Модель отключена"}</small></div>
+    <p>${s.agent_enabled ? "Агент может выполнять торговые действия на общем счёте. Проверьте текст перед отправкой." : "Анализ по правилам работает в терминале без языковой модели. Для чата нужен ключ Claude на сервере."}</p></div>`;
+  if (!s.agent_enabled && candles?.analysis) {
+    const a = candles.analysis;
+    $("agentInfo").innerHTML += `<section class="panel"><div class="row">
+      <h3 class="title">${coin(symbol)}${esc(symbol)}</h3><small>${period(interval)} · ${date(a.close_time)}</small></div>
+      <b>${esc(a.regime)}</b><p>${esc(a.why)}</p>
+      ${facts([
+        ["RSI", num(a.rsi, 1)],
+        ["ATR", px(a.atr)],
+        ["Сигнал", a.side === "Buy" ? "Лонг" : a.side === "Sell" ? "Шорт" : "Нет входа"],
+      ])}
+      <p>${esc(a.note)}</p></section>`;
+  }
+  function lastCall(key) {
+    const event = s.agent_events[key];
+    if (event) return event.status + " · " + date(event.time);
+    return key === "analysis" || s.agent_enabled ? "Вызовов нет" : "Отключён";
+  }
+  $("agentInfo").innerHTML += `<div class="panel"><div><h3>После запуска бота</h3>
+    ${line("Анализ стратегии", lastCall("analysis"))}
+    ${line("Claude · агент", lastCall("chat"))}
+    ${line("Claude · комитет", lastCall("committee"))}</div>
+    <small>Сканер проверяет пары по расписанию. Комитет вызывается для оценки сделки. Просмотр графика не запускает Claude.</small></div>`;
+  $("mission").innerHTML = m
+    ? `<div class="panel"><div class="row"><h3>Миссия №${m.id}</h3><span class="tag">${esc({ active: "Активна", done: "Выполнена", stopped: "Остановлена", failed: "Убыток", expired: "Срок истёк" }[m.status] || m.status)}</span></div>
+    <b>${esc(m.goal)}</b>
+    ${facts([
+      ["Бюджет", num(m.budget)],
+      ["Капитал", num(m.equity)],
+      ["Цель", num(m.target) + " USDT"],
+    ])}
+    <div class="meter"><i style="width:${Math.min(100, Math.max(0, (m.equity / m.target) * 100))}%"></i></div>
+    <small>До ${date(m.deadline)} · Расходы модели $${num(m.llm_cost, 4)}</small>
+    <details><summary>План и журнал</summary><p>${esc(m.plan)}</p>${m.log
+      .slice()
+      .reverse()
+      .map((l) => line(date(l.ts), l.text))
+      .join("")}</details>
+    ${m.status === "active" ? '<button class="danger" data-action="stop">Остановить миссию</button>' : ""}</div>`
+    : "";
+  const messages = s.chat.concat(
+    sending
+      ? [
+          { role: "user", text: pendingText },
+          { role: "agent", text: "Готовлю ответ…" },
+        ]
+      : [],
+  );
+  $("messages").innerHTML = messages
+    .map(
+      (m) =>
+        `<div class="bubble ${m.role === "user" ? "me" : ""}"><small>${m.role === "user" ? "Вы" : "Агент"} · ${m.ts ? date(m.ts) : "сейчас"}</small>${esc(m.text)}${m.actions?.length ? `<details><summary>Действия</summary>${esc(m.actions.join("\n"))}</details>` : ""}</div>`,
+    )
+    .join("");
+  $("ideas").innerHTML = s.agent_enabled
+    ? ["Разбор " + symbol, "Риски позиций", "Итоги миссии"]
+        .map((x, i) => `<button data-prompt="${i}">${esc(x)}</button>`)
+        .join("")
+    : '<button data-go="trade">К разбору пары</button><button data-go="lab">Проверить стратегию</button>';
+  $("chatForm").hidden = !s.agent_enabled;
+  $("clearChat").disabled = sending || !s.chat.length;
+}
+$("question").oninput = () => {
+  const q = $("question");
+  q.style.height = "auto";
+  q.style.height = q.scrollHeight + "px";
+};
+$("chatForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const text = $("question").value.trim();
+  if (!text || sending || !account.agent_enabled) return;
+  if (
+    account.mode === "live" &&
+    !confirm("Агент может исполнить действия на реальном счёте. Отправить запрос?")
+  )
+    return;
+  pendingText = text;
+  sending = true;
+  $("question").value = "";
+  $("chatForm").querySelector("button").disabled = true;
+  renderAgent();
+  window.scrollTo(0, document.body.scrollHeight);
+  try {
+    await api("chat", { text });
+  } catch (e) {
+    toast(e.message);
+    if (!$("question").value) $("question").value = text;
+  } finally {
+    sending = false;
+    $("chatForm").querySelector("button").disabled = false;
+    await loadState();
+    if (tab === "agent") {
+      renderAgent();
+      window.scrollTo(0, document.body.scrollHeight);
+    }
+  }
+};
+
+const regimeNames = { calm: "Тренд", nervous: "Волатильность", ranging: "Боковик" };
+function report({ report: r, symbol: s, ts }) {
+  if (!r) {
+    $("result").innerHTML = empty("Здесь появится результат первого исследования");
+    return;
+  }
+  const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
+  $("result").innerHTML = `<div class="panel">
+    <div class="row"><h3>${esc(s)} · ${period(r.interval)}</h3><small>${date(ts)}</small></div>
+    <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
+    <div>${row("Базовая стратегия", r.baseline)}
+    ${r.check ? row("Выбранный вариант", r.check) + row("Расходы ×2", r.stress) : ""}</div>
+    ${
+      r.check
+        ? facts([
+            ["Винрейт", pct(r.check.winrate * 100).replace("+", "")],
+            ["Просадка", pct(r.check.max_dd_pct).replace("+", "")],
+            ["Средний R", signed(r.check.avg_r)],
+          ])
+        : ""
+    }
+    <p>${r.selected ? "Режимы: " + r.selected.map((k) => regimeNames[k]).join(", ") + ". " : ""}${esc(r.summary.split("\n").at(-2))}</p>
+    <details><summary>Отбор · доходность на двух периодах</summary>
+    ${r.trials.map((t) => line(t.regimes.map((k) => regimeNames[k]).join(" + "), pct(t.first.ret_pct) + " / " + pct(t.second.ret_pct))).join("")}
+    <p>Минимум ${r.min_trades} сделок и положительная доходность в каждом периоде. Просадка ниже ${r.max_dd}%. Выбирается лучший по худшему периоду.</p></details>
+    <small>${r.bars} свечей · комиссия ${r.assumptions.fee_bps} б.п. · проскальзывание ${r.assumptions.slip_bps} б.п. на сторону. Фандинг исключён. Симуляция не меняет торговлю и не гарантирует прибыль.</small>
+  </div>`;
+}
+let labRequest = 0;
+async function lastExperiment() {
+  const id = ++labRequest;
+  try {
+    const r = await api("lab");
+    if (id === labRequest) report(r);
+  } catch (e) {
+    if (id === labRequest) $("result").textContent = e.message;
+  }
+}
+$("experiment").onclick = async () => {
+  const b = $("experiment"),
+    pair = symbol;
+  if (running) return;
+  running = b.disabled = true;
+  labRequest++;
+  b.textContent = "Проверяю " + pair + "…";
+  $("result").innerHTML = empty("Загружаю историю и сравниваю варианты…");
+  try {
+    report(await api("lab", { symbol: pair }));
+    if (tab !== "lab") toast("Готов отчёт по " + pair);
+  } catch (e) {
+    $("result").textContent = e.message;
+  } finally {
+    running = b.disabled = false;
+    b.textContent = "Запустить проверку";
+  }
+};
+
+const sheet = $("sheet");
+let modalId = 0,
+  quoteTimer;
+function modal(title, body) {
+  clearInterval(quoteTimer);
+  modalId++;
+  $("sheetTitle").textContent = title;
+  $("sheetBody").innerHTML = body + '<p id="modalError" role="alert" class="red"></p>';
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+}
+$("dismiss").onclick = () => sheet.close();
+sheet.onclose = () => {
+  clearInterval(quoteTimer);
+  modalId++;
+  $("sheetBody").innerHTML = "";
+};
+async function submit(btn, fn) {
+  if (btn.disabled) return;
+  const id = modalId;
+  btn.disabled = true;
+  $("modalError").textContent = "";
+  try {
+    await fn(() => id === modalId && sheet.open);
+  } catch (e) {
+    if (id === modalId && sheet.open) {
+      $("modalError").textContent = e.message;
+      if (btn.id === "execute") {
+        clearInterval(quoteTimer);
+        $("expires").textContent = "Проверьте счёт перед новой заявкой.";
+        btn.hidden = true;
+      }
+    } else toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+function confirmAction(title, text, path, body = {}) {
+  modal(
+    title,
+    `<p>${esc(text)}</p><b>${modes[account.mode]} · Общий счёт</b>
+    <button class="danger" id="confirm">Подтвердить</button><button class="secondary" id="cancel">Отмена</button>`,
+  );
+  $("cancel").onclick = () => sheet.close();
+  $("confirm").onclick = (e) =>
+    submit(e.currentTarget, async (active) => {
+      const result = await api(path, body);
+      if (!result.ok) throw Error("Действие не выполнено. Обновите состояние счёта.");
+      if (active()) sheet.close();
+      toast("Готово");
+      await loadState();
+    });
+}
+$("clearChat").onclick = () =>
+  confirmAction(
+    "Очистить чат?",
+    "Удалится история в памяти агента. Сообщения в Telegram сохранятся. Миссия продолжит работать.",
+    "chat/clear",
+  );
+$("kill").onclick = () =>
+  confirmAction(
+    "Остановить торговлю?",
+    "Бот остановит новые сделки и попробует отменить заявки и закрыть позиции по рынку. Проверьте результат на счёте.",
+    "kill",
+  );
+$("resume").onclick = () =>
+  confirmAction(
+    "Разрешить сделки?",
+    "Будут сняты остановка и пауза, отсчёт пика капитала начнётся заново.",
+    "resume",
+  );
+$("settings").onclick = async () => {
+  modal(
+    "Настройки",
+    `<div>${line("Режим", modes[account.mode])}${line("Версия", release)}
+    ${line("Агент", account.agent_enabled ? account.model : "Модель отключена")}
+    ${line("Расход за день", "$" + num(account.llm_cost_today, 4))}</div>
+    <p>Закрытый терминал. Доступ к общему счёту и миссиям есть у всех разрешённых пользователей бота. Избранное и переписка с ботом привязаны к Telegram ID. Не передавайте ключи в чате.</p>
+    <div id="connection"></div><a href="https://www.tradingview.com/" rel="noopener" target="_blank" class="muted">Графики TradingView Lightweight Charts™ ↗</a>
+    <small>© 2025 TradingView, Inc. · Apache 2.0</small>`,
+  );
+  if (account.mode === "paper") return;
+  const id = modalId;
+  try {
+    const info = await api("settings");
+    if (id !== modalId) return;
+    $("connection").innerHTML =
+      `<div class="stack"><b>Общий Bybit · ${esc(info.key_hint || "нет ключа")}</b>
+      <p>Переподключение изменит счёт для всех операторов. Только торговые разрешения, без вывода средств.</p>
+      ${info.vault ? '<input id="key" autocomplete="off" placeholder="API Key"><input type="password" id="secret" autocomplete="off" placeholder="API Secret"><button class="secondary" id="saveKeys">Подключить общий счёт</button>' : "<small>Хранилище ключей выключено</small>"}</div>`;
+    if (info.vault)
+      $("saveKeys").onclick = (e) =>
+        submit(e.currentTarget, async (active) => {
+          if (!confirm("Изменить подключение для всех операторов?")) return;
+          await api("keys", { key: $("key").value, secret: $("secret").value });
+          if (active()) sheet.close();
+          toast("Подключение обновлено");
+          await loadState();
+        });
+  } catch (e) {
+    if (id === modalId) $("modalError").textContent = e.message;
+  }
+};
+function ticket(side, previous) {
+  if (account.mode !== "paper" || !quoteReady()) return toast("Дождитесь обновления котировок");
+  const long = side === "Buy",
+    pair = symbol,
+    price = +ticker().price;
+  const label = (long ? "Лонг" : "Шорт") + " · " + pair;
+  const field = (title, id, value) =>
+    `<label><small>${title}</small><input id="${id}" inputmode="decimal" autocomplete="off" value="${esc(value)}" required></label>`;
+  const step = Math.max(candles?.analysis?.atr || 0, price * 0.01) * (long ? 1 : -1);
+  modal(
+    label,
+    `<div>${line("Демо · рыночная цена", px(price))}${line("Лимит риска", num((account.equity_usdt * account.limits.risk_per_trade_pct) / 100) + " USDT")}</div>
+    <form class="stack" id="orderForm">
+    ${field("Объём, USDT", "amount", previous?.amount || "")}
+    <div class="row">${field("Стоп-лосс", "stop", previous?.stop || (price - step).toFixed(prec(price)))}
+    ${field("Тейк-профит", "target", previous?.target || (price + step * 2).toFixed(prec(price)))}</div>
+    <p>Общий демо-счёт. Для проверки риска используется интервал стратегии ${period(account.interval)}. Проверьте параметры перед подтверждением.</p>
+    <button class="primary" id="preview">Рассчитать риск</button></form>`,
+  );
+  $("orderForm").onsubmit = (e) => {
+    e.preventDefault();
+    submit($("preview"), async (active) => {
+      const value = (id) => $(id).value.trim().replace(",", ".");
+      const params = {
+        symbol: pair,
+        side,
+        amount: value("amount"),
+        stop: value("stop"),
+        target: value("target"),
+      };
+      const started = Date.now();
+      const q = await api("demo/preview", params);
+      if (!active()) return;
+      modal(
+        label,
+        `<div>${line("Количество", q.qty + " " + pair.slice(0, -4))}
+        ${line("Ориентир входа", px(q.entry))}${line("Объём", num(q.entry * q.qty) + " USDT")}
+        ${line("Стоп-лосс", px(q.stop), "red")}${line("Тейк-профит", px(q.target), "green")}
+        ${line("Комиссии при стопе", num(q.fees, 4) + " USDT")}
+        ${line("Риск с комиссиями", num(q.risk, 4) + " USDT", "red")}</div>
+        <p><span id="expires"></span> При разрыве цены убыток может быть больше.</p>
+        <button class="${long ? "buy" : "sell"}" id="execute">Открыть демо-позицию</button>
+        <button id="edit" class="secondary">Изменить заявку</button>`,
+      );
+      function remaining() {
+        const seconds = Math.ceil((started + 30000 - Date.now()) / 1000);
+        $("expires").textContent =
+          seconds > 0 ? "Расчёт действует ещё " + seconds + " с." : "Расчёт истёк. Обновите заявку.";
+        if (seconds <= 0) {
+          clearInterval(quoteTimer);
+          $("execute").disabled = true;
+        }
+      }
+      quoteTimer = setInterval(remaining, 500);
+      remaining();
+      $("edit").onclick = () => ticket(side, params);
+      $("execute").onclick = (ev) =>
+        submit(ev.currentTarget, async (valid) => {
+          const result = await api("demo/confirm", { token: q.token });
+          if (valid()) sheet.close();
+          toast("Демо-позиция открыта по " + px(result.price));
+          await loadState();
+          if (tab === "trade") {
+            switchTool("positions");
+            loadChart();
+          }
+        });
+    });
+  };
+}
+function switchTool(name) {
+  tool = name;
+  select("data-tool", tool);
+  renderTool();
+  if (tool === "book") loadBook();
+}
+document.addEventListener("click", (event) => {
+  const b = event.target.closest("button");
+  if (!b || !account) return;
+  const d = b.dataset;
+  if (d.go) navigation(d.go);
+  if (d.symbol) choose(d.symbol, tab === "markets" && pageBeforeMarkets === "lab" ? "lab" : "trade");
+  if (d.iv && d.iv !== interval) {
+    interval = d.iv;
+    candles = null;
+    chartError = "";
+    chart?.reset();
+    renderTool();
+    loadChart();
+  }
+  if (d.tool) switchTool(d.tool);
+  if (d.list) {
+    list = d.list;
+    limit = 40;
+    select("data-list", list);
+    renderMarkets();
+  }
+  if (d.log) {
+    log = d.log;
+    select("data-log", log);
+    renderAccount();
+  }
+  if (d.order) ticket(d.order);
+  if (d.close)
+    confirmAction("Закрыть " + d.close + "?", "Позиция будет закрыта по рыночной цене.", "close", {
+      symbol: d.close,
+    });
+  if (d.action === "stop")
+    confirmAction("Завершить миссию?", "Все позиции этой миссии будут закрыты по рынку.", "mission/stop");
+  if (d.action === "analysis" && candles?.analysis) {
+    const a = candles.analysis;
+    modal(
+      symbol + " · " + period(interval),
+      `<b>${esc(a.regime)}</b><p>${esc(a.why)}</p><p>${esc(a.note)}</p>
+      ${facts([
+        ["RSI", num(a.rsi, 1)],
+        ["ATR", px(a.atr)],
+        ["Закрытие", date(a.close_time)],
+      ])}
+      <p>Это сигнал правил по закрытой свече до проверки размера позиции и лимитов счёта.</p>
+      <button id="checkInLab" class="primary">В лабораторию</button>`,
+    );
+    $("checkInLab").onclick = () => {
+      sheet.close();
+      navigation("lab");
+    };
+  }
+  if (d.prompt != null) {
+    $("question").value =
+      [
+        "Разбери " + symbol + " на интервале " + period(interval),
+        "Оцени риски текущих позиций",
+        "Подведи итоги последней миссии",
+      ][+d.prompt] + ". Только анализ, без торговых действий.";
+    $("question").focus();
+    $("question").oninput();
+  }
+});
+
+async function start() {
+  if (!tg?.initData) return gate("Закрытый торговый терминал. Откройте бота в Telegram и отправьте /app.");
+  await loadState();
+  if (!account) return;
+  symbol = account.symbols[0] || symbol;
+  $("gate").hidden = true;
+  document.querySelector("main").hidden = document.querySelector("nav").hidden = false;
+  navigation("trade");
+  loadMarkets();
+  api("favorites")
+    .then((r) => {
+      favorites = r.symbols;
+      renderQuote();
+    })
+    .catch((e) => toast(e.message));
+  let tick = 0;
+  function refresh() {
+    if (document.hidden || !$("gate").hidden) return;
+    if (tick % 5 === 0) {
+      loadState();
+      if (tab === "trade") loadChart();
+    }
+    if (tick % 3 === 0 && (tab === "markets" || tab === "trade")) loadMarkets();
+    if (tab === "trade" && tool === "book") loadBook();
+    tick++;
+  }
+  setInterval(refresh, 2000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      tick = 0;
+      refresh();
+    }
+  });
+}
+start();

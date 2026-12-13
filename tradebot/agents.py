@@ -204,12 +204,13 @@ class CommitteeResult:
     bull: str = ""
     bear: str = ""
     by_llm: bool = False
+    received_verdict: bool = False
 
 
 def committee(sig: Signal, snap: Snapshot, regime: RegimeReport, funding: float | None,
               enabled: bool, model: str, effort: str) -> CommitteeResult:
     if not enabled:
-        return CommitteeResult("GO", 1.0, "Комитет Claude выключен (нет ANTHROPIC_API_KEY): решают правила и риск-менеджер.")
+        return CommitteeResult("GO", 1.0, "Комитет Claude выключен: решают правила и риск-менеджер.")
     try:
         import anthropic
         Verdict = _committee_schema()
@@ -232,7 +233,7 @@ def committee(sig: Signal, snap: Snapshot, regime: RegimeReport, funding: float 
             return CommitteeResult("NO_GO", 0.0, "Claude не дал вердикт, сделка отклонена по умолчанию.", by_llm=True)
         v = resp.parsed_output
         mult = {"GO": 1.0, "GO_SMALLER": 0.5, "NO_GO": 0.0}[v.verdict]
-        return CommitteeResult(v.verdict, mult, v.summary, v.bull_case, v.bear_case, True)
+        return CommitteeResult(v.verdict, mult, v.summary, v.bull_case, v.bear_case, True, True)
     except Exception as e:  # сбой LLM не должен открывать сделку
         log.exception("committee failed")
         return CommitteeResult("NO_GO", 0.0, f"Ошибка комитета Claude ({type(e).__name__}), сделка отклонена.", by_llm=True)

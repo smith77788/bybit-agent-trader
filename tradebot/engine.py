@@ -1,6 +1,7 @@
 """Оркестратор: прогоняет агентов, проверяет риск, ставит ордера, сопровождает позиции."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -34,6 +35,8 @@ class Analysis:
 class Engine:
     def __init__(self, s: Settings, ex=None):
         self.s = s
+        self.history_lock = asyncio.Lock()
+        self.agent_events = {}
         self._started_ms = int(time.time() * 1000)
         s.data_dir.mkdir(parents=True, exist_ok=True)
         self.j = Journal(s.data_dir / "journal.sqlite")
@@ -115,12 +118,21 @@ class Engine:
         return c, age_min
 
     # ---------- конвейер агентов по одному символу
+    def record_agent(self, name: str, status: str):
+        # Последнее наблюдение в этом процессе. Без запросов к провайдеру при чтении.
+        self.agent_events[name] = {"time": int(time.time()), "status": status}
+
+    def record_committee(self, result):
+        if result.by_llm:
+            self.record_agent("committee", result.verdict if result.received_verdict else "без вердикта")
+
     def analyze(self, symbol: str, with_committee: bool = True) -> Analysis:
         candles, age = self.closed_candles(symbol)
         if len(candles) < 250:
             raise ExchangeError(f"{symbol}: мало истории ({len(candles)} свечей)")
         reg = agents.detect_regime(candles)
         sig, note, snap = agents.strategist(symbol, candles, reg.regime)
+        self.record_agent("analysis", symbol)
         a = Analysis(symbol, reg, snap, sig, note)
         if not sig:
             self.j.log("analysis", symbol, regime=reg.regime, note=note)
@@ -129,6 +141,7 @@ class Engine:
         a.committee = (agents.committee(sig, snap, reg, funding, self.s.anthropic_enabled, self.s.claude_model,
                                         self.s.claude_effort) if with_committee else
                        agents.CommitteeResult("GO", 1.0, "без комитета"))
+        self.record_committee(a.committee)
         a.price_now = self.ex.last_price(symbol)
         equity = self.ex.equity()
         self.risk.update_equity(equity)

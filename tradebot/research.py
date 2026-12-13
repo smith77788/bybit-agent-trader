@@ -108,3 +108,21 @@ def run(candles: list[Candle], symbol: str, interval: str, assumptions: Assumpti
     lines.append("Только симуляция. Торговые настройки не менялись.")
     report["summary"] = "\n".join(lines)
     return report
+
+
+def history(engine, symbol: str):
+    from .engine import INTERVAL_MIN
+    s = engine.s
+    if s.interval not in INTERVAL_MIN:
+        raise ValueError(f"Неподдерживаемый интервал {s.interval}")
+    candles, _ = engine.closed_candles(symbol, 5000)
+    bpy = 365 * 1440 / INTERVAL_MIN[s.interval]
+    model = Assumptions(s.risk.risk_per_trade_pct, s.risk.max_position_pct, s.fee_bps, 3.0, bpy)
+    return candles[-5000:], model
+
+
+def experiment(engine, symbol: str):
+    candles, model = history(engine, symbol)
+    report = run(candles, symbol, engine.s.interval, model, engine.s.risk.max_drawdown_pct)
+    engine.j.log("research", symbol, **report)
+    return report

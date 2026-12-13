@@ -7,12 +7,15 @@ import hmac
 import json
 import logging
 import os
+import secrets
 import time
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import parse_qsl
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
+from . import terminal, research
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
 
 log = logging.getLogger(__name__)
@@ -44,25 +47,59 @@ async def public_status(url: str) -> str:
 
 def verify_init_data(init_data: str, bot_token: str, max_age: int = MAX_AGE) -> dict | None:
     """Проверка по документации Telegram: HMAC-SHA256 с ключом HMAC("WebAppData", token)."""
-    if not init_data:
+    if not init_data or not bot_token:
         return None
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
     got = pairs.pop("hash", "")
     check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
     secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(calc, got):
-        return None
-    if time.time() - int(pairs.get("auth_date", 0)) > max_age:
+    if not got.isascii() or not hmac.compare_digest(calc, got):
         return None
     try:
-        return json.loads(pairs.get("user", "{}"))
+        if not -60 <= time.time() - int(pairs.get("auth_date", 0)) <= max_age:
+            return None
+        user = json.loads(pairs.get("user", "{}"))
+        if isinstance(user, dict) and type(user.get("id")) is int:
+            return user
+        return None
     except ValueError:
         return None
 
 
-def build_app(S, ENG, AGENT, notify) -> web.Application:
+def build_app(S, ENG, AGENT, notify, bot_name="") -> web.Application:
     app = web.Application(client_max_size=256 * 1024)
+
+    actions = {
+        "/api/demo/confirm": "Подтверждение демо-сделки",
+        "/api/close": "Закрытие позиции",
+        "/api/kill": "Аварийная остановка",
+        "/api/resume": "Снятие паузы",
+        "/api/mission/stop": "Остановка миссии",
+        "/api/keys": "Подключение Bybit",
+        "/api/chat": "Команда агенту",
+    }
+
+    @web.middleware
+    async def audit(request, handler):
+        # В журнал не попадают содержимое запроса, ключи, initData или текст чата.
+        action = actions.get(request.path) if request.method == "POST" else None
+        if action and UID in request:
+            ref = secrets.token_hex(8)
+            def record(status):
+                ENG.j.log("operator", action=action, actor=request[UID], ref=ref, status=status, mode=S.mode)
+            record("started")
+            try:
+                result = await handler(request)
+            except terminal.InputError:
+                record("rejected")
+                raise
+            except (Exception, asyncio.CancelledError):
+                record("unknown")
+                raise
+            record("ok" if result.status < 400 else "rejected")
+            return result
+        return await handler(request)
 
     @web.middleware
     async def auth(request: web.Request, handler):
@@ -73,24 +110,106 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
             return web.json_response({"error": "нет доступа"}, status=403)
         request[UID] = int(user["id"])
         try:
-            return await handler(request)
+            response = await handler(request)
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        except terminal.InputError as e:
+            return web.json_response({"error": str(e)}, status=400)
         except Exception as e:
             if denied(e):
                 msg = str(e) if isinstance(e, CandlesUnavailable) else BYBIT_DENIED
                 return web.json_response({"error": msg}, status=503)
             log.exception("api error")
-            return web.json_response({"error": f"{type(e).__name__}: {e}"[:500]}, status=500)
+            return web.json_response({"error": "Запрос не выполнен. Проверьте соединение и состояние счёта."}, status=500)
 
-    app.middlewares.append(auth)
+    app.middlewares.extend([auth, audit])
 
     async def index(_):
-        resp = web.FileResponse(STATIC / "index.html")
+        source = (STATIC / "index.html").read_text(encoding="utf-8")
+        resp = web.Response(text=source.replace("__BOT_NAME__", bot_name or "").replace("__BUILD__", release()),
+                            content_type="text/html")
         resp.headers["Cache-Control"] = "no-store"
         resp.headers["X-Tradebot-Version"] = release()
         return resp
 
     async def health(_):
         return web.json_response({"ok": True}, headers={"X-Tradebot-Version": release(), "Cache-Control": "no-store"})
+
+    # Только публичные данные биржи. Состояние счёта, сделки и чаты сюда не попадают.
+    cache = {}
+    locks = {key: asyncio.Lock() for key in ("market", "chart", "book")}
+
+    async def cached(kind, key, ttl, fn, *args):
+        async with locks[kind]:
+            item = cache.get((kind, key))
+            if item and item[0] > time.monotonic():
+                return item[1]
+            value = await asyncio.to_thread(fn, *args)
+            if len(cache) >= 64:
+                cache.pop(next(iter(cache)))
+            cache[kind, key] = time.monotonic() + ttl, value
+            return value
+
+    async def market(request):
+        data = await cached("market", "", 5, terminal.markets, ENG.ex)
+        return web.json_response(data)
+
+    async def book(request):
+        symbol = terminal.symbol_of(request.query.get("symbol"))
+        raw = await cached("book", symbol, 2, ENG.ex.orderbook, symbol, 25)
+        return web.json_response(dict(bids=raw.get("b", [])[:12], asks=raw.get("a", [])[:12],
+                                      ts=raw.get("ts")))
+
+    async def lab(request):
+        if request.method == "GET":
+            rows = ENG.j.recent(("research",), 1)
+            if not rows:
+                return web.json_response({})
+            ts, _, symbol, data = rows[0]
+            return web.json_response(dict(symbol=symbol, ts=ts, report=json.loads(data)))
+        symbol = terminal.symbol_of((await request.json()).get("symbol"))
+        if ENG.history_lock.locked():
+            return web.json_response({"error": "Уже идёт расчёт на истории"}, status=409)
+        async with ENG.history_lock:
+            try:
+                report = await asyncio.to_thread(research.experiment, ENG, symbol)
+            except ValueError as e:
+                raise terminal.InputError(str(e)) from e
+        return web.json_response(dict(symbol=symbol, ts=time.time(), report=report))
+
+    quotes = {}
+    demo_lock = asyncio.Lock()
+
+    async def demo(request):
+        uid = request[UID]
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise terminal.InputError("Ожидаются параметры заявки")
+        async with demo_lock:
+            terminal.require_demo(ENG)
+            if request.path.endswith("/preview"):
+                quotes.pop(uid, None)
+                quote = await asyncio.to_thread(terminal.preview, ENG, AGENT, body)
+                token = secrets.token_urlsafe(24)
+                quotes[uid] = (token, quote)
+                payload = asdict(quote)
+                del payload["expires"]
+                return web.json_response(dict(**payload, token=token))
+            saved = quotes.get(uid)
+            if not saved or saved[0] != body.get("token"):
+                raise terminal.InputError("Заявка недействительна. Обновите расчёт")
+            del quotes[uid]
+            result = await asyncio.to_thread(terminal.fill_demo, ENG, AGENT, saved[1])
+            return web.json_response(result)
+
+    async def favorites(request):
+        key = f"favorites:{request[UID]}"
+        if request.method == "POST":
+            items = (await request.json()).get("symbols")
+            if not isinstance(items, list) or len(items) > 100:
+                raise terminal.InputError("Можно сохранить до 100 пар")
+            ENG.j.set(key, list(dict.fromkeys(terminal.symbol_of(s) for s in items)))
+        return web.json_response(dict(symbols=ENG.j.get(key, [])))
 
     async def state(request):
         mis = AGENT.m.last()
@@ -108,6 +227,32 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
         acc["llm_cost_today"] = round(ENG.j.get(f"llm_cost:{day}", 0.0), 4)
         acc["autotrade"] = ENG.j.get("autotrade", S.autotrade)
         acc["model"] = S.claude_model
+        acc["agent_enabled"] = S.anthropic_enabled
+        acc["agent_events"] = ENG.agent_events.copy()
+        acc["symbols"] = S.symbols
+        acc["interval"] = S.interval
+        acc["limits"] = asdict(S.risk)
+        acc["fee_bps"] = S.fee_bps
+        acc["orders_today"] = ENG.j.count_today("order")
+        acc["halted"] = ENG.risk.halted
+        acc["paused"] = ENG.risk.paused_reason()
+        acc["performance"] = ENG.risk.stats() if ENG.j.get("last_equity") is not None else None
+        acc["equity_history"] = ENG.j.get("equity_hist", [])[-168:]
+        acc["activity"] = []
+        seen = set()
+        for ts, _, _, data in ENG.j.recent(("operator",), 60):
+            event = json.loads(data)
+            if event["ref"] in seen:
+                continue
+            seen.add(event["ref"])
+            acc["activity"].append(dict(ts=ts, mine=event["actor"] == request[UID],
+                                        action=event["action"], status=event["status"], mode=event["mode"]))
+        acc["closed"] = []
+        for ts, _, sym, data in ENG.j.recent(("closed",), 50):
+            row = json.loads(data)
+            acc["closed"].append({"symbol": sym, "ts": float(row.get("updatedTime") or ts * 1000) / 1000,
+                                  "pnl": float(row["closedPnl"]), "entry": row.get("avgEntryPrice"),
+                                  "exit": row.get("avgExitPrice"), "qty": row.get("qty")})
         if mis:
             acc["mission_full"] = {"id": mis.id, "status": mis.status, "goal": mis.goal, "budget": mis.budget,
                                    "target": mis.target, "realized": mis.realized, "plan": mis.plan,
@@ -137,7 +282,8 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
         sym = (await request.json())["symbol"].upper()
         ok = await asyncio.to_thread(ENG.ex.close_position, sym)
         ENG.j.log("manual_close", sym, ok=ok)
-        return web.json_response({"ok": ok})
+        return web.json_response({"ok": ok} if ok else {"ok": False, "error": "Позиция не найдена"},
+                                 status=200 if ok else 409)
 
     async def stop_mission(request):
         closed = await asyncio.to_thread(AGENT.finish_mission, "stopped", "остановлено пользователем")
@@ -158,11 +304,11 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
         return web.json_response({"ok": True})
 
     async def chart(request):
-        sym = request.query.get("symbol", S.symbols[0]).upper()
+        sym = terminal.symbol_of(request.query.get("symbol", next(iter(S.symbols), "BTCUSDT")))
         iv = request.query.get("interval", "15")
-        if iv not in {"1", "5", "15", "60", "240", "D"} or not sym.isalnum():
+        if iv not in {"1", "5", "15", "60", "240", "D"}:
             return web.json_response({"error": "неверные параметры"}, status=400)
-        c = await asyncio.to_thread(ENG.ex.candles, sym, iv, 300)
+        chart_result = await cached("chart", (sym, iv), 5, terminal.chart_data, ENG.ex, sym, iv)
         markers = []
         for ts, kind, s_, data in ENG.j.recent(("order", "closed"), 300):
             if s_ != sym:
@@ -176,10 +322,15 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
                 pnl = float(d.get("closedPnl") or 0)
                 markers.append({"time": int(int(d.get("updatedTime") or ts * 1000) / 1000), "kind": "exit",
                                 "pnl": pnl, "text": f"{pnl:+.2f}"})
-        pos = [p for p in await asyncio.to_thread(ENG.ex.positions) if p.symbol == sym]
+        try:
+            pos = [p for p in await asyncio.to_thread(ENG.ex.positions) if p.symbol == sym]
+        except Exception as e:
+            if not denied(e):
+                raise
+            pos = []
         return web.json_response({
             "symbol": sym, "interval": iv,
-            "candles": [{"time": x.ts // 1000, "open": x.open, "high": x.high, "low": x.low, "close": x.close} for x in c],
+            **chart_result,
             "markers": sorted(markers, key=lambda m: m["time"]),
             "position": ({"side": pos[0].side, "entry": pos[0].entry, "stop": pos[0].stop, "tp": pos[0].take_profit}
                          if pos else None)})
@@ -209,6 +360,15 @@ def build_app(S, ENG, AGENT, notify) -> web.Application:
                                   "keys_set": bool(S.bybit_key and S.bybit_secret),
                                   "key_hint": (S.bybit_key[:4] + "…" + S.bybit_key[-3:]) if S.bybit_key else ""})
 
+    app.router.add_static("/static/", STATIC, show_index=False)
+    app.router.add_get("/api/markets", market)
+    app.router.add_get("/api/book", book)
+    app.router.add_get("/api/lab", lab)
+    app.router.add_post("/api/lab", lab)
+    app.router.add_get("/api/favorites", favorites)
+    app.router.add_post("/api/favorites", favorites)
+    app.router.add_post("/api/demo/preview", demo)
+    app.router.add_post("/api/demo/confirm", demo)
     app.router.add_get("/api/chart", chart)
     app.router.add_get("/api/symbols", symbols)
     app.router.add_post("/api/keys", keys)

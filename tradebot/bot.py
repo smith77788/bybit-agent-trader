@@ -18,7 +18,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from . import backtest, charts, config, research, voice
 from .agents import REGIMES_RU
-from .engine import INTERVAL_MIN, Engine
+from .engine import Engine
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
 from .trader_agent import TraderAgent
 from . import webapp
@@ -237,28 +237,16 @@ async def cmd_auto(u: Update, ctx):
     await u.message.reply_text("Использование: /auto on или /auto off")
 
 
-_history_lock = asyncio.Lock()
-
-
 def history_job(fn):
     """Один тяжёлый расчёт за раз, без очереди перед аварийными командами."""
     @wraps(fn)
     async def inner(u, ctx):
-        if _history_lock.locked():
+        if ENG.history_lock.locked():
             await u.message.reply_text("Уже идёт расчёт на истории. Повторите после завершения.")
             return
-        async with _history_lock:
+        async with ENG.history_lock:
             await fn(u, ctx)
     return inner
-
-
-def _history(symbol: str):
-    if S.interval not in INTERVAL_MIN:
-        raise ValueError(f"Неподдерживаемый интервал {S.interval}")
-    candles, _ = ENG.closed_candles(symbol, 5000)
-    bpy = 365 * 1440 / INTERVAL_MIN[S.interval]
-    model = research.Assumptions(S.risk.risk_per_trade_pct, S.risk.max_position_pct, S.fee_bps, 3.0, bpy)
-    return candles[-5000:], model
 
 
 @guard
@@ -271,9 +259,7 @@ async def cmd_lab(u: Update, ctx):
         return
     sym = _sym(ctx)
     await u.message.reply_text(f"🔬 Сравниваю фильтры стратегии для {sym} по закрытым свечам…")
-    candles, model = await run(_history, sym)
-    report = await run(research.run, candles, sym, S.interval, model, S.risk.max_drawdown_pct)
-    ENG.j.log("research", sym, **report)
+    report = await run(research.experiment, ENG, sym)
     await u.message.reply_text(report["summary"])
 
 
@@ -282,7 +268,7 @@ async def cmd_lab(u: Update, ctx):
 async def cmd_exam(u: Update, ctx):
     sym = _sym(ctx)
     await u.message.reply_text(f"⏳ Бэктест {sym}: загружаю до 5000 закрытых свечей {S.interval}…")
-    c, model = await run(_history, sym)
+    c, model = await run(research.history, ENG, sym)
     full, a, b = await run(backtest.run, c, sym, **asdict(model))
 
     def row(n, r):
@@ -465,10 +451,19 @@ async def cmd_diag(u: Update, ctx):
     except Exception as exc:
         market = BYBIT_DENIED if denied(exc) else f"ошибка {type(exc).__name__}"
     region = os.getenv("RAILWAY_REPLICA_REGION") or "не указан"
+    observed = ["После запуска бота"]
+    for key, title in (("analysis", "Анализ стратегии"), ("chat", "Claude · агент"), ("committee", "Claude · комитет")):
+        event = ENG.agent_events.get(key)
+        state = "вызовов нет" if key == "analysis" or S.anthropic_enabled else "отключён"
+        if event:
+            when = time.strftime("%d.%m %H:%M UTC", time.gmtime(event["time"]))
+            state = f"{event['status']} · {when}"
+        observed.append(f"{title} — {state}")
+    diagnostics = "\n".join(observed)
     await u.message.reply_text(
         f"Версия {webapp.release()} · {S.mode} · регион {region}\n"
         f"Mini App {url or '—'} · порт {S.port}\n{public}\n"
-        f"Свечи Bybit {symbol} · {market}", disable_web_page_preview=True)
+        f"Свечи Bybit {symbol} · {market}\n{diagnostics}", disable_web_page_preview=True)
 
 
 @guard
@@ -650,7 +645,7 @@ def main():
                     await app_.bot.send_message(uid, text[:3900])
                 except Exception:
                     log.exception("notify failed")
-        app_.bot_data["web"] = await webapp.start_server(webapp.build_app(S, ENG, AGENT, web_notify), S.port)
+        app_.bot_data["web"] = await webapp.start_server(webapp.build_app(S, ENG, AGENT, web_notify, app_.bot.username), S.port)
         if S.webapp_url:
             try:
                 await app_.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("Терминал", WebAppInfo(S.webapp_url)))

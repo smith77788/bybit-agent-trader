@@ -51,7 +51,6 @@ let tickers = [],
   bookError = "",
   bookDeadline = 0;
 let sending = false,
-  running = false,
   pendingText = "",
   hiddenMoney = false,
   toastTimer,
@@ -254,7 +253,10 @@ function navigation(next, preserveScroll = false) {
   if (!account) return;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
-  if (next !== tab) invalidateAutopilotStatus();
+  if (next !== tab) {
+    invalidateAutopilotStatus();
+    if (tab === "lab") retireLabReport();
+  }
   tab = next;
   if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
@@ -275,7 +277,7 @@ function navigation(next, preserveScroll = false) {
   if (tab === "lab") {
     $("labSymbol").innerHTML = pair(symbol);
     $("labInterval").textContent = period(account.interval) + " · до 5000 свечей";
-    if ($("labResearch").open && !running) lastExperiment();
+    if ($("labResearch").open) refreshLabReport();
     $("autopilotData").replaceChildren();
     loadAutopilotStatus();
   }
@@ -299,6 +301,7 @@ function back() {
 tg?.BackButton?.onClick(back);
 function choose(sym, target = "trade", preserveScroll = false) {
   if (symbol !== sym) {
+    retireLabReport();
     stopBookStream();
     symbol = sym;
     book = null;
@@ -1078,35 +1081,67 @@ $("autopilotToggle").onclick = () => {
 };
 
 
-let labRequest = 0;
+let labRequest = 0, labRunningPair = null;
+function retireLabReport() {
+  labRequest++;
+  $("result").replaceChildren();
+}
+function labReportVisible(pair) {
+  return tab === "lab" && symbol === pair && $("labResearch").open && $("gate").hidden;
+}
+function showLabReport(reading, pair) {
+  if (reading.report && reading.symbol !== pair) {
+    $("result").innerHTML = empty("Последняя сохранённая проверка относится к другой паре.");
+    return;
+  }
+  report(reading);
+}
+function refreshLabReport() {
+  if (labRunningPair !== null) {
+    $("result").innerHTML = empty(labRunningPair === symbol
+      ? "Загружаю историю и сравниваю варианты…"
+      : "Выполняется проверка другой пары. Дождитесь её завершения.");
+    return;
+  }
+  void lastExperiment();
+}
 $("labResearch").addEventListener("toggle", () => {
-  if (tab === "lab" && $("labResearch").open && !running) lastExperiment();
+  if (tab !== "lab") return;
+  if ($("labResearch").open) refreshLabReport();
+  else retireLabReport();
 });
 async function lastExperiment() {
-  const id = ++labRequest;
+  const pair = symbol, id = ++labRequest;
+  const current = () => id === labRequest && labReportVisible(pair);
+  $("result").innerHTML = empty("Читаем сохранённый отчёт…");
   try {
-    const r = await api("lab");
-    if (id === labRequest) report(r);
+    const reading = await api("lab", undefined, {current});
+    if (current()) showLabReport(reading, pair);
   } catch (e) {
-    if (id === labRequest) $("result").textContent = e.message;
+    if (current()) $("result").textContent = e.message;
   }
 }
 $("experiment").onclick = async () => {
-  const b = $("experiment"),
-    pair = symbol;
-  if (running) return;
-  running = b.disabled = true;
-  labRequest++;
+  const b = $("experiment"), pair = symbol;
+  if (labRunningPair !== null || !labReportVisible(pair)) return;
+  labRunningPair = pair;
+  b.disabled = true;
+  const id = ++labRequest;
+  const current = () => id === labRequest && labReportVisible(pair);
   b.textContent = "Проверяю " + pair + "…";
   $("result").innerHTML = empty("Загружаю историю и сравниваю варианты…");
   try {
-    report(await api("lab", { symbol: pair }));
-    if (tab !== "lab") toast("Готов отчёт по " + pair);
+    const reading = await api("lab", {symbol: pair}, {current});
+    if (current()) showLabReport(reading, pair);
   } catch (e) {
-    $("result").textContent = e.message;
+    if (current()) $("result").textContent = e.message;
   } finally {
-    running = b.disabled = false;
+    labRunningPair = null;
+    b.disabled = false;
     b.textContent = "Запустить проверку";
+    // The admitted calculation was not repeated or canceled. A different
+    // visit may read the current saved report, never render this old reply.
+    if (!current() && labReportVisible(symbol)) refreshLabReport();
   }
 };
 

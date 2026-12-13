@@ -25,6 +25,7 @@ DEFAULT = {
 }
 KEY = "autopilot"
 POS_PREFIX = "autopilot_sym:"
+TICK_RECEIPT = "autopilot:last_tick"
 
 
 class Autopilot:
@@ -92,53 +93,88 @@ class Autopilot:
                 return []
             cfg = self.config()
             revision = self._revision
-        if not cfg["enabled"]:
-            return []
-        if self.e.risk.halted or self.e.risk.paused_reason():
-            return []
-        positions = self.e.ex.positions()
-        if len(self._auto_positions(positions)) >= cfg["max_positions"]:
-            return []
-        if self.j.count_today("autopilot_order") >= cfg["max_orders_per_day"]:
-            return []
-        held = {p.symbol for p in positions}
+        started = time.time()
+        checked = candidates = 0
         msgs: list[str] = []
-        for cand in self.rank(cfg["scan_top"], cfg["min_turnover_musd"], cfg["max_spread_bps"]):
-            sym = cand["symbol"]
-            if sym in held:
-                continue
-            admitted = False
+
+        outcome = None
+
+        def finish(reason):
+            nonlocal outcome
+            outcome = reason
+            return msgs
+
+        def run():
+            nonlocal candidates, checked
+            if not cfg["enabled"]:
+                return finish("disabled")
+            if self.e.risk.halted or self.e.risk.paused_reason():
+                return finish("risk_paused")
+            if cfg["scan_top"] == 0:
+                return finish("no_candidates")
             try:
-                a = self.e.analyze(sym, with_committee=False)   # дешёвый проход без Claude
-                if not a.plan:
+                positions = self.e.ex.positions()
+                if len(self._auto_positions(positions)) >= cfg["max_positions"]:
+                    return finish("position_limit")
+                if self.j.count_today("autopilot_order") >= cfg["max_orders_per_day"]:
+                    return finish("daily_limit")
+                rows = self.rank(cfg["scan_top"], cfg["min_turnover_musd"], cfg["max_spread_bps"])
+            except Exception:
+                finish("data_unavailable")
+                raise
+            candidates = len(rows)
+            if not candidates:
+                return finish("no_candidates")
+            held = {p.symbol for p in positions}
+            analysis_failed = False
+            for cand in rows:
+                sym = cand["symbol"]
+                if sym in held:
                     continue
-                # A stop accepted after the scan must prevent any later admission.
-                # If already inside execute(), let that one simulated action finish.
-                with self._admission:
-                    if not self.is_paper() or self._revision != revision:
-                        break
-                    if self.j.count_today("autopilot_order") >= cfg["max_orders_per_day"]:
-                        break
-                    current = self.e.ex.positions()
-                    if len(self._auto_positions(current)) >= cfg["max_positions"]:
-                        break
-                    if any(p.symbol == sym for p in current):
+                admitted = False
+                try:
+                    checked += 1
+                    a = self.e.analyze(sym, with_committee=False)
+                    if not a.plan:
                         continue
-                    admitted = True
-                    plan, _ = self.e.execute(sym)
-                    if plan:
-                        self.j.set(POS_PREFIX + sym, int(time.time()))
-                        self.j.log("autopilot_order", sym, plan=plan.__dict__)
-                        msgs.append(f"🛰 Демо-автотрейд открыл {sym}: {'LONG' if plan.side == 'Buy' else 'SHORT'} "
-                                    f"{plan.qty:g}, стоп {plan.stop:g}, риск {plan.risk_usdt:.2f} USDT")
-                        break
-            except Exception as exc:
-                log.warning("autopilot %s: %s", sym, exc)
-                # An exception after execution admission does not prove that
-                # no paper action happened. Do not try a second pair this tick.
-                if admitted:
-                    break
-        return msgs
+                    # The existing revision fence still governs admission.
+                    with self._admission:
+                        if not self.is_paper() or self._revision != revision:
+                            return finish("control_changed")
+                        if self.j.count_today("autopilot_order") >= cfg["max_orders_per_day"]:
+                            return finish("daily_limit")
+                        current = self.e.ex.positions()
+                        if len(self._auto_positions(current)) >= cfg["max_positions"]:
+                            return finish("position_limit")
+                        if any(p.symbol == sym for p in current):
+                            continue
+                        admitted = True
+                        plan, _ = self.e.execute(sym)
+                        if plan:
+                            self.j.set(POS_PREFIX + sym, int(time.time()))
+                            self.j.log("autopilot_order", sym, plan=plan.__dict__)
+                            msgs.append(f"🛰 Демо-автотрейд открыл {sym}: {'LONG' if plan.side == 'Buy' else 'SHORT'} "
+                                        f"{plan.qty:g}, стоп {plan.stop:g}, риск {plan.risk_usdt:.2f} USDT")
+                            return finish("recorded_order")
+                except Exception:
+                    log.warning("autopilot: candidate evaluation did not complete")
+                    # Post-admission exceptions must not result in a second attempt.
+                    if admitted:
+                        return finish("outcome_unknown")
+                    analysis_failed = True
+            return finish("partial" if analysis_failed else "no_entry")
+
+        try:
+            return run()
+        finally:
+            # Save after releasing the admission lock. Diagnostics never grant
+            # execution, repeat it, or replace the earlier order acknowledgement.
+            if outcome is not None and self.is_paper():
+                try:
+                    self.j.set(TICK_RECEIPT, {"started_at": started, "finished_at": max(started, time.time()),
+                                             "outcome": outcome, "candidates": candidates, "checked": checked})
+                except Exception:
+                    log.warning("autopilot: tick receipt not saved")
 
     def cleanup(self, positions) -> None:
         """Снять метки autopilot с символов, где позиция уже закрыта."""
@@ -159,7 +195,7 @@ class Autopilot:
         except Exception:
             auto = []
         return {**cfg, "positions": auto, "orders_today": self.j.count_today("autopilot_order"),
-                "paper_control": True}
+                "paper_control": True, "last_tick": self.j.get(TICK_RECEIPT)}
 
 
 def register_routes(app, auto: "Autopilot", notify) -> None:

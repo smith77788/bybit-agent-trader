@@ -107,6 +107,7 @@ class Autopilot:
             sym = cand["symbol"]
             if sym in held:
                 continue
+            admitted = False
             try:
                 a = self.e.analyze(sym, with_committee=False)   # дешёвый проход без Claude
                 if not a.plan:
@@ -123,6 +124,7 @@ class Autopilot:
                         break
                     if any(p.symbol == sym for p in current):
                         continue
+                    admitted = True
                     plan, _ = self.e.execute(sym)
                     if plan:
                         self.j.set(POS_PREFIX + sym, int(time.time()))
@@ -132,7 +134,10 @@ class Autopilot:
                         break
             except Exception as exc:
                 log.warning("autopilot %s: %s", sym, exc)
-                continue
+                # An exception after execution admission does not prove that
+                # no paper action happened. Do not try a second pair this tick.
+                if admitted:
+                    break
         return msgs
 
     def cleanup(self, positions) -> None:

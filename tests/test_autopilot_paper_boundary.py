@@ -77,3 +77,25 @@ async def test_stop_during_scan_prevents_late_admission(tmp_path,monkeypatch):
         finish.set()
     assert await task==[]
     assert not engine.ex.positions()
+
+
+
+async def test_admitted_action_with_unknown_receipt_never_tries_another_pair(tmp_path, monkeypatch):
+    _, engine, auto = configured_engine(tmp_path, monkeypatch)
+    auto.set_config({"enabled":True})
+    monkeypatch.setattr(auto,"rank",lambda *_:[{"symbol":"BTCUSDT"},{"symbol":"ETHUSDT"}])
+    calls = []
+    actual = engine.execute
+    def execute(symbol):
+        calls.append(symbol)
+        return actual(symbol)
+    monkeypatch.setattr(engine,"execute",execute)
+    journal = engine.j.log
+    def broken(kind, *args, **kwargs):
+        if kind == "autopilot_order":
+            raise OSError("simulation: outcome receipt unavailable after commit")
+        return journal(kind,*args,**kwargs)
+    monkeypatch.setattr(engine.j,"log",broken)
+    assert await asyncio.to_thread(auto.tick)==[]
+    assert calls==["BTCUSDT"]
+    assert len(engine.ex.positions())==1

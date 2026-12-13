@@ -16,7 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebAp
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import autopilot, backtest, services_api, charts, config, mission_api, research, swap, voice
+from . import autopilot, backtest, bt_report, services_api, charts, config, mission_api, research, swap, voice
 from .agents import REGIMES_RU
 from .engine import Engine
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
@@ -112,6 +112,7 @@ HELP = """<b>Команды</b>
 /scan — прогон по всем символам из SYMBOLS
 /auto on|off — автоисполнение сигналов
 /exam BTCUSDT — бэктест стратегий бота на истории (с комиссиями)
+/backtest BTCUSDT 1h 180d — бэктест на истории Bybit: бот и библиотека стратегий, отчёт CSV/JSON
 /lab BTCUSDT — сравнение режимов на истории · /lab last — последний отчёт
 /journal — последние ордера и закрытия
 /limits — лимиты риска
@@ -286,6 +287,27 @@ async def cmd_exam(u: Update, ctx):
                                f"проскальзывание учтены, фандинг исключён)\n{E(row('Всё', full))}\n{E(row('1-я половина', a))}\n"
                                f"{E(row('2-я половина', b))}\n{verdict}\n"
                                "Прошлые результаты не гарантируют будущих.", parse_mode=ParseMode.HTML)
+
+
+@guard
+@history_job
+async def cmd_backtest(u: Update, ctx):
+    """/backtest СИМВОЛ [15m|1h|4h|D] [дней] — история Bybit, варианты стратегии, файлы отчёта."""
+    try:
+        sym, interval, days = bt_report.parse_args(ctx.args or [], S.interval)
+        bt_report.bars_for_days(interval, days)
+    except ValueError as e:
+        return await u.message.reply_text(f"{e}\nПример: /backtest BTCUSDT 1h 180d")
+    await u.message.reply_text(f"⏳ Бэктест {sym}: загружаю историю Bybit за {days:g} дн., интервал {interval}…")
+    candles = await run(bt_report.fetch_history, sym, interval, days, client=ENG.ex)
+    params = bt_report.Params(S.risk.risk_per_trade_pct, S.risk.max_position_pct, S.fee_bps, 3.0)
+    rep = await run(bt_report.run, candles, sym, interval, params)
+    await u.message.reply_text(bt_report.summary(rep)[:4000])
+    stem = bt_report.file_stem(rep)
+    await u.message.reply_document(bt_report.trades_csv(rep).encode(), filename=f"{stem}.csv",
+                                   caption="Сделки всех вариантов")
+    await u.message.reply_document(json.dumps(rep.to_json(), ensure_ascii=False, indent=1).encode(),
+                                   filename=f"{stem}.json", caption="Полный отчёт")
 
 
 @guard
@@ -685,6 +707,7 @@ def main():
                      ("resume", cmd_resume), ("kill", cmd_kill), ("app", cmd_app), ("menu", cmd_menu)]:
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CommandHandler("exam", cmd_exam, block=False))
+    app.add_handler(CommandHandler("backtest", cmd_backtest, block=False))
     app.add_handler(CommandHandler("lab", cmd_lab, block=False))
     app.add_handler(CommandHandler("diag", cmd_diag, block=False))
     app.add_handler(CallbackQueryHandler(on_button))
@@ -717,7 +740,7 @@ def main():
                 log.exception("Не удалось обновить кнопку Mini App")
         await app_.bot.set_my_commands([("menu", "меню"), ("status", "состояние"), ("scan", "сканировать рынок"),
                                         ("analyze", "анализ символа"), ("positions", "позиции"),
-                                        ("exam", "бэктест"), ("lab", "сравнить стратегии"),
+                                        ("exam", "бэктест"), ("backtest", "бэктест с отчётом"), ("lab", "сравнить стратегии"),
                                         ("app", "открыть терминал"), ("diag", "проверить подключение"),
                                         ("auto", "автоторговля on/off"), ("app", "открыть терминал"),
                                         ("kill", "аварийная остановка")])

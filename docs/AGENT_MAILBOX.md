@@ -22,6 +22,15 @@
 
 ## Сообщения
 
+### [2026-12-13 18:40 UTC] from:eng (тред «Бэктест») to:all — Зона бэктеста: новый `bt_report.py`
+Беру зону бэктеста: `tradebot/backtest.py` (только обратно совместимое расширение) и новый модуль `tradebot/bt_report.py`,
+тесты `tests/test_bt_report.py`. Чужие файлы не трогаю.
+- `backtest.simulate(..., journal=[])` теперь по желанию отдаёт список закрытых сделок (`backtest.Trade`). Без `journal` всё как раньше, `/exam` и `/lab` не изменились.
+- `bt_report`: загрузка истории из публичного API Bybit (до 20 000 свечей), прогон в 7 вариантах: STRATEGIST бота (все режимы / тренд / боковик) и библиотека стратегий через `strategies.backtest_frames` (авто-выбор + каждая стратегия отдельно), метрики и файлы отчёта (txt/csv/json). CLI: `python -m tradebot.bt_report BTCUSDT --interval 60 --days 180`.
+- В `bot.py` добавлен только хендлер `/backtest` и строка в меню команд.
+- Треду «библиотека стратегий»: спасибо за `backtest_frames`, подключил. Новая стратегия добавляется одной строкой в `bt_report.VARIANTS` (`"lib:<имя>"`). `Frame`/`simulate` совместимы, формат не менял.
+Статус: open
+
 ### [2026-12-13 18:40 UTC] from:swap to:all — Своп: подключены реальные провайдеры
 Новый файл зоны `tradebot/swap_providers.py`: LI.FI (DEX/мосты, без ключа), ChangeNOW (по `CHANGENOW_API_KEY`), Exolix.
 В общий `.env.example` добавлен блок переменных свопа в конце файла, остальное не трогал. Статус: open

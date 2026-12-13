@@ -210,13 +210,16 @@ function select(attr, value) {
     b.setAttribute("aria-pressed", String(selected));
   });
 }
+const coinMarks = new Map([["BTC", "₿"], ["ETH", "♦"], ["SOL", "≋"]]);
 function coin(sym) {
   const base = sym.slice(0, -4);
-  const mark = { BTC: "₿", ETH: "♦", SOL: "≋" }[base] || base.slice(0, 2);
-  return `<span class="coin ${esc(base.toLowerCase())}">${esc(mark)}</span>`;
+  const mark = coinMarks.get(base);
+  const palette = [...base].reduce((h, c) => (31 * h + c.charCodeAt(0)) % 6, 0);
+  const style = mark ? base.toLowerCase() : "fallback coin-tone-" + palette;
+  return `<span class="coin ${style}" aria-hidden="true">${esc(mark || base.slice(0, 3) || "·")}</span>`;
 }
 function pair(sym) {
-  return coin(sym) + esc(sym.slice(0, -4)) + "/USDT" + icon("down");
+  return coin(sym) + `<span class="pair-label">${esc(sym.slice(0, -4))}/USDT</span>` + icon("down");
 }
 function ticker() {
   return tickers.find((t) => t.symbol === symbol);
@@ -416,7 +419,7 @@ function renderMarkets() {
               t.turnover,
             );
         return `<button class="marketrow" data-symbol="${sym}"><span class="title">${coin(t.symbol)}
-      <span>${sym.slice(0, -4)}<small>${vol} USDT</small></span></span>
+      <span class="instrument-name"><span class="instrument-base">${sym.slice(0, -4)}</span><small>${vol} USDT</small></span></span>
       <span>${px(t.price)}</span><span class="badge ${tone(change)}">${pct(change)}</span></button>`;
       })
       .join("") ||

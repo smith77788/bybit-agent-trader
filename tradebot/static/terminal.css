@@ -13,14 +13,14 @@
 }
 :root {
   color-scheme: dark;
-  --bg: #0b0e14;
-  --panel: #121721;
-  --line: #212834;
-  --quiet: #96a3b8;
-  --blue: #70a7ff;
-  --green: #2bd4a1;
-  --red: #ff647c;
-  --gold: #ffbd52;
+  --bg: #0e1518;
+  --panel: #151f23;
+  --line: #2a3a40;
+  --quiet: #a6b7ba;
+  --blue: #85d5cc;
+  --green: #68dcb4;
+  --red: #ff8496;
+  --gold: #e9ba78;
   --safe: max(env(safe-area-inset-bottom), var(--tg-content-safe-area-inset-bottom, 0px));
   --bar: calc(65px + var(--safe));
   --pad: 16px;
@@ -35,7 +35,7 @@
 body {
   margin: 0;
   background: var(--bg);
-  color: #f4f7ff;
+  color: #edf4f3;
   font:
     14px/1.45 Inter,
     sans-serif;
@@ -115,7 +115,7 @@ h3 {
 }
 p {
   font-size: 13px;
-  color: #b3bed1;
+  color: #b6c5c8;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -175,10 +175,10 @@ b {
 }
 .halo {
   padding: 22px;
-  border: 1px solid #2f4a76;
+  border: 1px solid #416068;
   border-radius: 26px;
-  background: linear-gradient(145deg, #1c3358, #101622);
-  box-shadow: 0 0 110px #3476ff40;
+  background: linear-gradient(145deg, #24464d, #1a292d);
+  box-shadow: 0 0 110px #62b6af30;
   margin-bottom: 6px;
 }
 .halo svg {
@@ -210,15 +210,15 @@ b {
   align-items: center;
   font-size: 11px;
   font-weight: 570;
-  background: #1c2330;
+  background: #233035;
   color: #acbbce;
   padding: 3px 7px;
   white-space: nowrap;
 }
 #mode {
   border-radius: 30px;
-  background: #14243b;
-  color: #9ec7ff;
+  background: #1b3538;
+  color: #b0e8de;
   min-height: 25px;
   padding: 4px 10px;
 }
@@ -254,7 +254,7 @@ main {
   padding: 9px var(--pad);
 }
 nav {
-  background: #0e121bf7;
+  background: #101a1df7;
   backdrop-filter: blur(16px);
   position: fixed;
   bottom: 0;
@@ -281,7 +281,7 @@ nav .selected {
   color: var(--blue);
 }
 nav .selected svg {
-  filter: drop-shadow(0 0 10px #357fff85);
+  filter: drop-shadow(0 0 10px #75c1b870);
   stroke-width: 2.1;
 }
 .page {
@@ -406,12 +406,12 @@ nav .selected svg {
   min-height: 30px;
 }
 .segments .selected {
-  background: #222b39;
+  background: #26383b;
   color: white;
 }
 #indicator[aria-pressed="true"] {
   color: var(--blue);
-  background: #122039;
+  background: #193438;
 }
 #chartArea {
   position: relative;
@@ -476,8 +476,8 @@ nav .selected svg {
   min-width: 0;
 }
 .signal {
-  background: linear-gradient(115deg, #152238, #111823 65%);
-  border: 1px solid #223554;
+  background: linear-gradient(115deg, #1c3438, #182428 65%);
+  border: 1px solid #31484b;
   border-radius: 13px;
   padding: 12px 14px;
   display: grid;
@@ -492,10 +492,10 @@ nav .selected svg {
   font-weight: 600;
 }
 .signal h3 svg {
-  color: #83afff;
+  color: #96d7d0;
 }
 .signal p {
-  color: #bdc8da;
+  color: #bfcfce;
   font-size: 12.5px;
 }
 .signal .row {
@@ -561,12 +561,12 @@ nav .selected svg {
   color: #240811;
 }
 .primary {
-  background: #467ff6;
-  color: white;
+  background: #82d8c2;
+  color: #0c2620;
 }
 .secondary {
-  background: #212b3c;
-  color: #dae5f7;
+  background: #26383b;
+  color: #e1eeec;
 }
 .danger {
   background: #311c25;
@@ -606,9 +606,9 @@ nav .selected svg {
 .search,
 input,
 textarea {
-  border: 1px solid #293349;
+  border: 1px solid #314149;
   border-radius: 11px;
-  background: #141b27;
+  background: #182427;
   display: flex;
   align-items: center;
   padding: 11px 13px;
@@ -689,8 +689,8 @@ button.marketrow {
   gap: 8px;
 }
 #ideas button {
-  background: #18253b;
-  color: #a4c6fc;
+  background: #1b3436;
+  color: #a5ddd4;
   padding: 7px 11px;
 }
 #chatForm {
@@ -723,10 +723,10 @@ textarea {
   display: none;
 }
 #balance {
-  background: linear-gradient(125deg, #1a3057, #101826 75%);
+  background: linear-gradient(125deg, #214447, #17262a 75%);
   padding: 20px;
   border-radius: 18px;
-  border: 1px solid #273d5b;
+  border: 1px solid #345153;
   display: grid;
   gap: 12px;
 }
@@ -746,7 +746,7 @@ details {
 summary {
   cursor: pointer;
   padding: 7px 0;
-  color: #aed0ff;
+  color: #addfda;
 }
 .line {
   padding: 9px 0;
@@ -768,7 +768,7 @@ summary {
   height: 5px;
   border-radius: 4px;
   overflow: hidden;
-  background: #293344;
+  background: #2a3a41;
 }
 .meter i {
   display: block;
@@ -785,7 +785,7 @@ dialog {
   margin: auto auto 0;
   border: none;
   padding: 18px var(--pad) calc(20px + var(--safe));
-  background: #101620;
+  background: #141e22;
   border-radius: 20px 20px 0 0;
   max-height: 92dvh;
 }
@@ -813,7 +813,7 @@ body:has(dialog[open]) {
   font-size: 13px;
   color: white;
   padding: 12px 17px;
-  background: #263548;
+  background: #2e4147;
   border-radius: 12px;
   box-shadow: 0 4px 22px #0004;
 }
@@ -1018,4 +1018,97 @@ body.wide #trade {
 .market-context p {
   font-size: 11px;
   margin: 10px 0 0;
+}
+
+
+/* Independent terminal layout: keep one clear instrument chooser on phones. */
+.market-rail {
+  display: none;
+}
+@media (min-width: 1180px) {
+  body:not(.wide) .workspace {
+    grid-template-columns: 225px minmax(0, 1fr) minmax(285px, 325px);
+    max-width: 1590px;
+    align-items: start;
+  }
+  .market-rail {
+    display: grid;
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    max-height: calc(100dvh - 120px);
+    min-height: 320px;
+    padding: 16px 12px 12px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--panel);
+    overflow: hidden;
+  }
+  body.wide .market-rail {
+    display: none;
+  }
+  .rail-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 2px 15px;
+  }
+  .rail-kicker {
+    color: var(--blue);
+    font-size: 9px;
+    font-weight: 720;
+    letter-spacing: .09em;
+  }
+  .rail-search {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 40px;
+    padding-inline: 9px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+  }
+  .rail-search svg {
+    width: 15px;
+    color: var(--quiet);
+  }
+  .rail-search input {
+    width: 100%;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    padding: 8px 0;
+  }
+  .rail-meta {
+    display: flex;
+    justify-content: space-between;
+    color: var(--quiet);
+    font-size: 11px;
+    margin: 13px 8px 5px;
+  }
+  #railPairs {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+  }
+  .rail-pair {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    text-align: start;
+    padding: 7px 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    min-height: 48px;
+  }
+  .rail-pair:is(:hover, [aria-current="true"]) {
+    background: #23363a;
+    border-color: #365356;
+  }
+  .rail-pair b small {
+    display: inline;
+    font-size: 9px;
+  }
+  .rail-pair:focus-visible {
+    outline-offset: -2px;
+  }
 }

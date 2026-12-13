@@ -84,3 +84,28 @@
 
 Прогресс и статус миссии приходят в `GET /api/state` (поле `mission` / `mission_full`). Остановка — существующий
 `POST /api/mission/stop`.
+
+## Услуги, профиль, настройки (зона `ui-services`, регистрируются из `services_api.register_routes`)
+
+Подпись Telegram проверяет общий middleware. Ошибки — `{"error": "..."}`: `400` ввод, `403` неверный PIN/блокировка,
+`409` недоступно в текущем режиме (например, перевод в демо). Деньги: в `paper` двигается только виртуальный кэш;
+в `testnet/live` — Bybit V5 asset API ключами бота (ключи без права Withdraw, вывод на внешний адрес не делается).
+Ввод/вывод средств сдвигает базу риск-менеджера (`peak_equity`, `day_start_equity`, `last_equity`) на ту же сумму.
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/me` | профиль: `user` (из Telegram), `mode`, `keys_set`, `key_hint`, `operators`, `fee_bps`, `limits`, `pin_set`, `prefs`, `exchange` (live/testnet: `uid`, `vip`, `permissions`, `ips`, `withdraw`, `fees`) |
+| GET/POST | `/api/prefs` | личные настройки: `nickname`, `colors` (`green-up`/`red-up`), `wake_lock`, `quick` (до 8 id услуг), `alerts_on`, `report`, `report_hour`, `tz_offset_min` |
+| POST | `/api/pin` | `{pin, old?}` — включить/сменить финансовый PIN (4–8 цифр); `pin: ""` — отключить |
+| GET | `/api/wallet` | счета и монеты: paper — `PAPER`; live — `UNIFIED` + `FUND` |
+| POST | `/api/funds/paper` | `{action: deposit|withdraw|reset, amount?, pin?}` — только paper |
+| GET | `/api/funds/deposit?coin=` | адреса депозита по сетям (testnet/live) |
+| POST | `/api/funds/transfer` | `{coin, amount, from, to, pin?}`, счета `FUND`/`UNIFIED` (testnet/live) |
+| POST | `/api/convert/quote`, `/api/convert/confirm` | `{from, to, amount}` → `{quote_id, rate, to_amount, expires}`; `{quote_id, pin?}` → `{ok, status}` |
+| GET/POST | `/api/alerts` | ценовые оповещения: `{symbol, price, note?}` — создать, `{delete: id}` — удалить. Проверка каждые 20 c, сообщение в личный чат один раз |
+| POST | `/api/export` | CSV закрытых сделок — бот присылает файлом в личный чат |
+| POST | `/api/report` | сводка счёта в личный чат; ежедневная — по `prefs.report`/`report_hour` |
+
+Фронт: `window.Services.open(id, opts)` из `static/services.js` открывает рабочий экран любой услуги
+(`deposit`, `withdraw`, `transfer`, `convert`, `alerts` с `{symbol}`, `calc`, `pulse`, `export`, `report`, `profile`,
+`security`, `settings`, `notifications`, `fees`, `keys`, `pin`, `help`, `about`, `services`).

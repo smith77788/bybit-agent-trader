@@ -23,7 +23,7 @@ async def check():
             url = str(server.make_url("/"))
             auth = json.dumps(header()["X-Init-Data"])
             writes,errors=[],[]
-            hold_status = fail_state = pause_state = False
+            hold_status = fail_state = pause_state = fail_status = False
             pending, release = asyncio.Event(), asyncio.Event()
             page.on("pageerror",lambda e:errors.append(str(e)))
             async def route(r):
@@ -33,6 +33,8 @@ async def check():
                     if pause_state and r.request.method == "GET" and r.request.url.endswith("/api/state"):
                         response = await r.fetch()
                         return await r.fulfill(response=response, json={**await response.json(), "paused":True})
+                    if fail_status and r.request.method == "GET" and r.request.url.endswith("/api/autopilot"):
+                        return await r.fulfill(status=503, json={"error":"test status failure"})
                     if hold_status and r.request.method == "GET" and r.request.url.endswith("/api/autopilot"):
                         pending.set()
                         await release.wait()
@@ -64,6 +66,18 @@ async def check():
             hold_status = False
             await page.get_by_text("Выключен настройками").wait_for()
             assert not writes and not autopilot.config()["enabled"]
+            # A background poll can fail even when account state is healthy.
+            await button.click()
+            fail_status = True
+            await page.evaluate("loadAutopilotStatus()")
+            await page.get_by_text("Статус недоступен").wait_for()
+            assert not await page.locator("#autopilotConfirm").is_visible()
+            assert await page.locator("#autopilotRefresh").is_enabled()
+            fail_status = False
+            await page.evaluate("loadAutopilotStatus()")
+            await page.get_by_text("Выключен настройками").wait_for()
+            assert not await page.locator("#autopilotConfirm").is_visible()
+            assert not writes
             await button.click()
             fail_state = True
             await page.evaluate("loadState()")

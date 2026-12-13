@@ -31,6 +31,19 @@ def test_domain_selection(monkeypatch, tmp_path):
     assert config._webapp_url() == ""
 
 
+@pytest.mark.parametrize("source", ["RAILWAY_PUBLIC_DOMAIN", "WEBAPP_URL"])
+def test_renamed_production_domain(monkeypatch, tmp_path, source):
+    monkeypatch.delenv("RAILWAY_PUBLIC_DOMAIN", raising=False)
+    monkeypatch.delenv("WEBAPP_URL", raising=False)
+    monkeypatch.setenv(source, "tradebot-production-4b705f62.up.railway.app")
+    s = config.load(tmp_path / "missing")
+    assert s.webapp_url == "https://my-balance.up.railway.app"
+    monkeypatch.setattr(bot, "S", s, raising=False)
+    assert bot.menu_kb().inline_keyboard[0][0].web_app.url == s.webapp_url
+    monkeypatch.setenv(source, "tradebot-staging.up.railway.app")
+    assert config._webapp_url() == "https://tradebot-staging.up.railway.app"
+
+
 def test_403_stops_kline_calls_and_recovers(monkeypatch):
     ex = BybitExchange()
     clock = Mock(return_value=1000)

@@ -30,6 +30,10 @@ def _webapp_url() -> str:
         if (url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None
                 or any(c.isspace() for c in url.netloc) or url.query or url.fragment):
             return ""
+        # После переименования домена в Networking Railway продолжает отдавать
+        # старое имя этому сервису. Не меняем адреса других экземпляров.
+        if url.hostname == "tradebot-production-4b705f62.up.railway.app":
+            return "https://my-balance.up.railway.app"
         if railway:
             return f"https://{url.hostname}"
         return url.geturl().rstrip("/")

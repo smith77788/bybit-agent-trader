@@ -93,6 +93,19 @@ async def main():
                     await choose("ETHUSDT")
                     await expect(result).to_contain_text("Последняя сохранённая проверка")
                     await expect(result.get_by_role("heading")).to_have_count(0)
+                    saved = result.get_by_role("button", name="Открыть отчёт BTCUSDT")
+                    await expect(saved).to_be_visible()
+                    retired_link = await saved.element_handle()
+                    await saved.click()
+                    await expect(result.get_by_role("heading")).to_contain_text("BTCUSDT")
+                    await expect(page.locator("#labSymbol")).to_be_focused()
+                    assert writes == [], "reading an existing report must not run a calculation"
+                    await choose("ETHUSDT")
+                    await expect(saved).to_be_visible()
+                    # A button retired by a new read must not switch the selected pair.
+                    await retired_link.evaluate("(button) => button.click()")
+                    await expect(page.locator("#labSymbol")).to_contain_text("ETH/USDT")
+                    assert writes == []
 
                     await page.locator("#experiment").click()
                     await asyncio.wait_for(started.wait(), timeout=5)

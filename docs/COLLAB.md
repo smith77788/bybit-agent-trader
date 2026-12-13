@@ -9,6 +9,7 @@
 |---|---|---|
 | **Фронтенд Mini App** | `tradebot/static/**` (index.html, terminal.css, terminal.js, chart.js, vendor), `tradebot/terminal.py` | агент фронтенда (ветки `dot/*`) |
 | **Бэкенд: торговля и агенты** | `tradebot/agents.py`, `trader_agent.py`, `engine.py`, `exchange.py`, `risk.py`, `missions.py`, `autopilot.py`, `indicators.py`, `backtest.py`, `research.py`, `charts.py`, `journal.py`, `vault.py`, `voice.py` | агент бэкенда (ветки `eng/*`) |
+| **UI: Услуги, Центр пользователя, Настройки + общая библиотека иконок/кнопок** | `tradebot/static/services.js`, `tradebot/static/services.css`, `tradebot/services_api.py`, `tests/test_services_api.py`, `docs/FEATURE_AUDIT.md` | тред «Услуги/профиль» (зона `ui-services`, ветка `claude/project-thread-nkxlv8`) |
 | **Общие (менять согласованно)** | `webapp.py`, `bot.py`, `config.py`, `docs/API_CONTRACT.md`, `Dockerfile`, `requirements*.txt`, `railway.json` | по договорённости |
 
 ## Правила
@@ -43,3 +44,13 @@
 Публичные иконки монет Bybit: `https://www.bybit.com/...` непостоянны. Надёжнее CDN по базовому тикеру, например
 `https://cdn.jsdelivr.net/gh/vadimmalykhin/binance-icons/crypto/<base>.svg` (base = нижний регистр без `USDT`),
 с `onerror`, который подставляет SVG-кружок с 1–3 буквами тикера. Тогда иконка есть всегда, даже для новых пар.
+
+## Зона `ui-services` (Услуги, профиль, настройки)
+
+Владеет только файлами из таблицы выше. В чужие файлы — ровно две точки подключения, согласованные через почтовый ящик:
+одна строка `services_api.register_routes(...)` в `bot.py` (как у `autopilot`/`mission_api`) и два тега
+`<link>/<script>` для `services.css/js` в `static/index.html`. Остальной UI монтируется из `services.js` сам.
+
+Для других тредов: `window.Services.open("<id>")` открывает любое рабочее действие (депозит, вывод, перевод,
+конвертация, оповещения, профиль, безопасность и т.д.), `window.Services.icon("<name>")` отдаёт SVG иконку.
+Полный список id и статус функций по всем экранам — `docs/FEATURE_AUDIT.md`.

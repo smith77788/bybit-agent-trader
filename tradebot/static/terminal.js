@@ -1034,9 +1034,16 @@ async function loadAutopilotStatus(manual = false) {
     renderAutopilotDetails(status);
     updateAutopilotAvailability();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
+    const positions = status.positions;
+    // The server also returns [] if the read failed. Do not label it "zero positions".
+    const pairs = Array.isArray(positions) && positions.length && positions.length <= 50 &&
+      positions.every(symbol => typeof symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(symbol))
+      ? [...new Set(positions)].join(", ")
+      : "Пары не получены";
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
+      ${status.paper_control === true ? line("Пары демо-автотрейда", pairs) : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
   } catch {
     if (present()) {

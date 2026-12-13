@@ -814,7 +814,7 @@
       const done = m && m.status !== "active" ? `<div class="note" style="margin-bottom:10px">Последняя миссия #${esc(m.id)}: ${esc(m.status)} · результат ${moneySigned(m.realized)} USDT</div>` : "";
       box.innerHTML = `${autoRow}${done}<div class="card">
         <h3>Миссия «возьми X → сделай Y»</h3>
-        <div class="quiet" style="margin-top:4px">Бюджет — максимальный убыток миссии. Команда агентов ведёт её к цели, не выходя за бюджет.${state.mode === "paper" ? " Сейчас демо-счёт." : ""}</div>
+        <div class="quiet" style="margin-top:4px">Бюджет ограничивает расчётный риск, но фактический убыток может быть больше. Достижение цели не гарантировано.${state.mode === "paper" ? " Сейчас демо-счёт." : ""}</div>
         <div class="presets">${
           ps.length
             ? ps.map((p) => `<button class="preset" data-preset="${p.budget}:${p.target}"><b>${fmt(p.budget, 0)}$ → ${fmt(p.target, 0)}$</b><small>риск ${fmt(p.budget, 0)} USDT · 7 дней</small></button>`).join("")
@@ -834,7 +834,7 @@
       if (!(budget > 0 && target > budget)) return toast("Цель должна быть больше бюджета", true);
       const ok = await confirmSheet(
         "Запустить миссию?",
-        `Бюджет риска <b style="color:#e9eef0">${fmt(budget, 2)} USDT</b> (максимальный убыток), цель <b style="color:#e9eef0">${fmt(target, 2)} USDT</b>, срок ${fmt(days || 7, 0)} дн. Агенты будут открывать сделки сами.`,
+        `Бюджет риска <b style="color:#e9eef0">${fmt(budget, 2)} USDT</b> (расчётный), цель <b style="color:#e9eef0">${fmt(target, 2)} USDT</b>, срок ${fmt(days || 7, 0)} дн. Агенты будут открывать сделки сами. Фактический убыток может превысить бюджет, а достижение цели не гарантировано.`,
         "Запустить",
       );
       if (!ok) return;

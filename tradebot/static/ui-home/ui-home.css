@@ -1,0 +1,698 @@
+/* Экраны «Главная» и «Рынки». Всё под префиксом uh-, чтобы не задевать стили терминала. */
+.uh-root {
+  --uh-bg: var(--bg, #0e1518);
+  --uh-card: #141d21;
+  --uh-card2: #1a262b;
+  --uh-line: var(--line, #2a3a40);
+  --uh-text: #edf4f3;
+  --uh-quiet: var(--quiet, #a6b7ba);
+  --uh-accent: var(--blue, #85d5cc);
+  --uh-up: #2ebd85;
+  --uh-down: #f6465d;
+  --uh-up-soft: #68dcb4;
+  --uh-down-soft: #ff8496;
+  color: var(--uh-text);
+}
+.uh-root .uh-i {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.uh-root button {
+  cursor: pointer;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  text-align: left;
+}
+.uh-root button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.uh-root button:focus-visible {
+  outline: 2px solid var(--uh-accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+.uh-home,
+.uh-markets {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.uh-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.uh-row h3,
+.uh-row h1 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.uh-row h3 {
+  font-size: 15px;
+  font-weight: 650;
+  flex: 1;
+}
+.uh-row h1 {
+  font-size: 22px;
+  flex: 1;
+}
+.uh-muted {
+  color: var(--uh-quiet);
+}
+.uh-small {
+  font-size: 12px;
+  justify-content: space-between;
+  color: var(--uh-quiet);
+}
+.uh-small b {
+  color: var(--uh-text);
+}
+.uh-root .up {
+  color: var(--uh-up-soft);
+}
+.uh-root .down {
+  color: var(--uh-down-soft);
+}
+.uh-card {
+  background: var(--uh-card);
+  border: 1px solid #1f2d32;
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.uh-empty {
+  color: var(--uh-quiet);
+  padding: 18px 4px;
+  text-align: center;
+  font-size: 13px;
+}
+.uh-foot {
+  color: #6f8185;
+  font-size: 11px;
+  text-align: center;
+  margin: 2px 8px 0;
+}
+.uh-stamp {
+  display: block;
+  text-align: center;
+  font-size: 11px;
+}
+
+/* Поиск */
+.uh-root .uh-searchbar,
+.uh-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 20px;
+  background: var(--uh-card2);
+  color: var(--uh-quiet);
+  width: 100%;
+}
+.uh-search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--uh-text);
+  font: inherit;
+  font-size: 14px;
+}
+
+/* Баланс */
+.uh-balance {
+  background: linear-gradient(160deg, #18272c 0%, #121b1f 70%);
+}
+.uh-root .uh-ghost {
+  color: var(--uh-quiet);
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 8px;
+}
+.uh-mode {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #22363a;
+  color: var(--uh-accent);
+}
+.uh-mode.live {
+  background: #3a2316;
+  color: #ffb27a;
+}
+.uh-equity-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+}
+.uh-equity-row > div {
+  min-width: 0;
+}
+.uh-equity {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.uh-equity small {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--uh-quiet);
+  letter-spacing: 0;
+}
+.uh-sub {
+  font-size: 12px;
+  color: var(--uh-quiet);
+  margin-top: 3px;
+}
+.uh-spark {
+  width: 96px;
+  height: 36px;
+  flex: none;
+  fill: none;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.uh-spark path {
+  vector-effect: non-scaling-stroke;
+}
+.uh-spark.up {
+  stroke: var(--uh-up);
+}
+.uh-spark.down {
+  stroke: var(--uh-down);
+}
+.uh-balance-foot {
+  gap: 18px;
+}
+.uh-balance-foot > div {
+  display: flex;
+  flex-direction: column;
+}
+.uh-balance-foot small {
+  color: var(--uh-quiet);
+  font-size: 11px;
+}
+.uh-root .uh-primary {
+  background: var(--uh-accent);
+  color: #08201d;
+  font-weight: 650;
+  border-radius: 18px;
+  padding: 8px 16px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.uh-warn {
+  font-size: 12px;
+  color: #ffda97;
+  background: #362913;
+  padding: 7px 10px;
+  border-radius: 10px;
+}
+.uh-skel {
+  height: 22px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #1a262b, #22323a, #1a262b);
+  background-size: 200% 100%;
+  animation: uh-shine 1.2s infinite linear;
+}
+.uh-skel.short {
+  width: 55%;
+}
+@keyframes uh-shine {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* Быстрые действия */
+.uh-actions {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+.uh-root .uh-actions button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #c9d6d7;
+  text-align: center;
+  min-width: 0;
+}
+.uh-action-ic {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--uh-card2);
+  color: var(--uh-accent);
+}
+.uh-action-ic .uh-i {
+  width: 22px;
+  height: 22px;
+}
+
+/* Миссии и автотрейд */
+.uh-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.uh-chips.uh-scroll {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 calc(-1 * var(--pad, 16px));
+  padding: 0 var(--pad, 16px);
+}
+.uh-chips.uh-scroll::-webkit-scrollbar {
+  display: none;
+}
+.uh-root .uh-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 6px 12px;
+  border-radius: 16px;
+  background: var(--uh-card2);
+  border: 1px solid #263840;
+  font-size: 13px;
+  font-weight: 550;
+}
+.uh-root .uh-chip .uh-i {
+  width: 14px;
+  height: 14px;
+}
+.uh-root .uh-chip[aria-selected="true"] {
+  background: #e8f2f1;
+  color: #0d1416;
+  border-color: #e8f2f1;
+}
+.uh-confirm {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.uh-confirm .uh-primary {
+  margin: 0;
+}
+.uh-root .uh-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--uh-card2);
+  font-size: 12.5px;
+  color: #c9d6d7;
+  width: 100%;
+}
+.uh-strip span {
+  flex: 1;
+  min-width: 0;
+}
+.uh-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: #22323a;
+  overflow: hidden;
+}
+.uh-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--uh-accent), var(--uh-up));
+}
+.uh-clip {
+  margin: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uh-root .uh-link {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--uh-quiet);
+}
+.uh-link .uh-i {
+  width: 15px;
+  height: 15px;
+}
+
+/* Вкладки внутри карточек */
+.uh-tabs {
+  display: flex;
+  gap: 16px;
+  border-bottom: 1px solid #1f2d32;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.uh-root .uh-tabs button {
+  padding: 2px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #7f9195;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.uh-root .uh-tabs button[aria-selected="true"] {
+  color: var(--uh-text);
+  border-color: var(--uh-accent);
+}
+
+/* Активные монеты */
+.uh-movers {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.uh-root .uh-mover {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 10px 4px;
+  border-radius: 12px;
+  min-width: 0;
+  text-align: center;
+}
+.uh-root .uh-mover:active,
+.uh-root .uh-mrow:active,
+.uh-root .uh-line:active {
+  background: #1b282d;
+}
+.uh-mover b {
+  font-size: 13px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uh-mover small {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Иконка монеты: буквы всегда под картинкой, картинка (если есть) перекрывает их */
+.uh-coin {
+  position: relative;
+  width: var(--uh-size, 32px);
+  height: var(--uh-size, 32px);
+  flex: none;
+  display: inline-block;
+}
+.uh-coin i,
+.uh-coin img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+.uh-coin i {
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: -0.3px;
+  line-height: 1;
+  overflow: hidden;
+}
+
+/* Таблица пар */
+.uh-thead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 78px;
+  gap: 10px;
+  font-size: 11.5px;
+  color: #7f9195;
+  padding: 0 2px;
+}
+.uh-thead > :nth-child(2) {
+  text-align: right;
+}
+.uh-thead > :nth-child(3) {
+  text-align: right;
+  justify-content: flex-end;
+}
+.uh-root .uh-sortable button {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: inherit;
+  font-size: inherit;
+}
+.uh-root .uh-sortable button:nth-child(2) {
+  justify-content: flex-end;
+}
+.uh-sortable .uh-i {
+  width: 12px;
+  height: 12px;
+  opacity: 0.5;
+}
+.uh-root .uh-sortable button.on {
+  color: var(--uh-text);
+}
+.uh-sortable button.on .uh-i {
+  opacity: 1;
+  color: var(--uh-accent);
+}
+.uh-sortable button[data-dir="asc"] .uh-i {
+  transform: scaleY(-1);
+}
+.uh-list {
+  display: flex;
+  flex-direction: column;
+}
+.uh-mrow-wrap {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.uh-root .uh-star {
+  width: 26px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  color: #4b5d62;
+  flex: none;
+  margin-left: -6px;
+}
+.uh-root .uh-star .uh-i {
+  width: 15px;
+  height: 15px;
+}
+.uh-root .uh-star[aria-pressed="true"] {
+  color: #f0b90b;
+}
+.uh-star[aria-pressed="true"] .uh-i {
+  fill: currentColor;
+}
+.uh-root .uh-mrow,
+.uh-root .uh-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto 78px;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 2px;
+  border-radius: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.uh-root .uh-line {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.uh-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.uh-name b {
+  font-size: 14.5px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uh-name b small {
+  font-weight: 500;
+  color: #7f9195;
+  font-size: 12px;
+}
+.uh-name > small {
+  font-size: 11.5px;
+  color: #7f9195;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uh-tag {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #3a3216;
+  color: #f0c75e;
+  vertical-align: 1px;
+}
+.uh-price {
+  text-align: right;
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.uh-badge {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 650;
+  border-radius: 6px;
+  padding: 6px 0;
+  background: #2a3439;
+  color: var(--uh-text);
+  white-space: nowrap;
+}
+.uh-root .uh-badge.up {
+  background: var(--uh-up);
+  color: #fff;
+}
+.uh-root .uh-badge.down {
+  background: var(--uh-down);
+  color: #fff;
+}
+.uh-root .uh-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 10px;
+  color: var(--uh-quiet);
+  font-size: 13px;
+}
+.uh-head {
+  align-items: baseline;
+}
+.uh-head span {
+  font-size: 12px;
+}
+.uh-breadth {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.uh-breadth:empty {
+  display: none;
+}
+.uh-breadth-bar {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--uh-down);
+  overflow: hidden;
+}
+.uh-breadth-bar i {
+  display: block;
+  height: 100%;
+  background: var(--uh-up);
+}
+
+.uh-toast {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--bar, 65px) + 16px);
+  background: #e8f2f1;
+  color: #0d1416;
+  padding: 9px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  z-index: 20;
+  max-width: calc(100% - 32px);
+}
+
+/* Мост к оболочке терминала: шестая вкладка и подмена старого списка рынков */
+nav.uh-nav {
+  grid-template-columns: repeat(6, 1fr) !important;
+}
+nav.uh-nav button {
+  font-size: 10px;
+  min-width: 0;
+}
+#markets.uh-takeover > :not(#uiMarkets) {
+  display: none !important;
+}
+
+@media (max-width: 359px) {
+  .uh-equity {
+    font-size: 26px;
+  }
+  .uh-root .uh-mrow {
+    grid-template-columns: auto minmax(0, 1fr) auto 70px;
+    gap: 8px;
+  }
+  .uh-thead {
+    grid-template-columns: minmax(0, 1fr) auto 70px;
+  }
+  .uh-action-ic {
+    width: 42px;
+    height: 42px;
+  }
+}
+.uh-markets .uh-thead {
+  padding-left: 22px;
+}
+nav .uh-i {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Нейтрализуем глобальные small/input терминала внутри экранов */
+.uh-equity small,
+.uh-name b small {
+  display: inline;
+}
+.uh-root .uh-search input {
+  border: none;
+  border-radius: 0;
+  background: none;
+  padding: 0;
+  height: auto;
+  box-shadow: none;
+}

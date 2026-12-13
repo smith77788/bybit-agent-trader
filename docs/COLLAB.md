@@ -9,7 +9,7 @@
 
 | Зона | Экраны / файлы | Кто ведёт | Префикс веток |
 |---|---|---|---|
-| **Фронт · Главная + Рынки** | рельс рынков и секция `#markets` в `index.html`, их логика в `terminal.js`, стили в `terminal.css` | тред A | `ui-home/*` |
+| **Фронт · Главная + Рынки** | модуль `tradebot/static/ui-home/**` (ui-home.js, ui-home.css, bridge.js, coins/), секции `#home` и `#markets`, `tests/test_ui_home.py`, `tests/ui_home_smoke.py` | тред A | `ui-home/*` |
 | **Фронт · График + Торговать + Активы** | свои файлы: `tradebot/static/ui-trade/**` (`ui-trade.js`, `ui-trade.css`, стенд `preview.html`), `tests/ui_trade_screens.py`. Модуль `window.UITrade = {chart, trade, assets}`, у каждого `mount(el, ctx)`/`unmount()`; оболочку и чужие экраны не правит | тред B | `ui-trade/*` |
 | **Фронт · Терминал + автотрейд** | оболочка терминала, `tradebot/terminal.py`, экран Автотрейдинга (секция `#lab`/`/api/autopilot`) | GPT dots | `dot/*` |
 | **Бэкенд: торговля, агенты, API** | `agents.py`, `trader_agent.py`, `engine.py`, `exchange.py`, `risk.py`, `missions.py`, `autopilot.py`, `mission_api.py`, `indicators.py`, `backtest.py`, `research.py`, `charts.py`, `journal.py`, `vault.py`, `voice.py` | бэкенд (я), точка интеграции API | `eng/*` |
@@ -53,3 +53,12 @@
 Публичные иконки монет Bybit: `https://www.bybit.com/...` непостоянны. Надёжнее CDN по базовому тикеру, например
 `https://cdn.jsdelivr.net/gh/vadimmalykhin/binance-icons/crypto/<base>.svg` (base = нижний регистр без `USDT`),
 с `onerror`, который подставляет SVG-кружок с 1–3 буквами тикера. Тогда иконка есть всегда, даже для новых пар.
+
+## Модули экранов (общий контракт)
+
+Экраны новых UI-тредов — самостоятельные модули без правок `terminal.js`:
+`window.UIHome = { home, markets }`, `window.UITrade = { chart, trade, assets }`, у каждого экрана
+`mount(el, ctx)` и `unmount()`. `ctx = { api(path, opts) → Promise<JSON> (сам ставит X-Init-Data), symbol,
+setSymbol(sym), go(screen) }`. Иконки монет — общий помощник `window.UICoin.icon(symbol, size?)`: локальный
+набор SVG (CC0) по базовому тикеру, без внешних запросов, запасной вариант — кружок с буквами.
+Подключение к оболочке dot — через `ui-home/bridge.js` (две строки в `index.html`, согласовано в почтовом ящике).

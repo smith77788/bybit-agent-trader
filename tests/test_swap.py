@@ -94,6 +94,32 @@ def test_custodial_provider_refused():
         swap.Aggregator([Custodial()])
 
 
+async def test_paper_blocks_external_handoff_before_provider_call(aiohttp_client, env):
+    calls = []
+
+    class ExternalFixture(swap.SwapProvider):
+        id = "external-fixture"
+
+        async def quote(self, req):
+            calls.append("quote")
+            return swap.Quote(self.id, self.name, self.kind, req.amount, 1.0, 0.01, None, None, 5, False, 0, False)
+
+        async def prepare(self, req, payout, refund):
+            calls.append("prepare")
+            return swap.Handoff(self.id, self.kind, payout, refund, None, None, demo=False)
+
+    cl, _ = await client(aiohttp_client, env, [ExternalFixture()])
+    res = await cl.get("/api/swap/quotes?from=USDT&to=ETH&amount=100", headers=H)
+    assert res.status == 200 and (await res.json())["quotes"][0]["provider"] == "external-fixture"
+    assert calls == ["quote"]
+    res = await cl.post("/api/swap/prepare", headers=H, json={
+        "provider": "external-fixture", "from": "USDT", "to": "ETH", "amount": 100,
+        "payout_address": ETH_ADDR, "refund_address": TRX_ADDR,
+    })
+    assert res.status == 409 and "handoff" not in await res.json()
+    assert calls == ["quote"]  # The prepare route made neither an extra quote nor a handoff call.
+
+
 async def test_prepare_demo_hands_off_without_deposit_address(aiohttp_client, env):
     cl, _ = await client(aiohttp_client, env)
     body = {"provider": "demo-instant", "from": "USDT", "to": "ETH", "amount": 100,

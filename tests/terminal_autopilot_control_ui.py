@@ -23,13 +23,16 @@ async def check():
             url = str(server.make_url("/"))
             auth = json.dumps(header()["X-Init-Data"])
             writes,errors=[],[]
-            hold_status = fail_state = False
+            hold_status = fail_state = pause_state = False
             pending, release = asyncio.Event(), asyncio.Event()
             page.on("pageerror",lambda e:errors.append(str(e)))
             async def route(r):
                 if r.request.url.startswith(url):
                     if fail_state and r.request.method == "GET" and r.request.url.endswith("/api/state"):
                         return await r.fulfill(status=503, json={"error":"test state failure"})
+                    if pause_state and r.request.method == "GET" and r.request.url.endswith("/api/state"):
+                        response = await r.fetch()
+                        return await r.fulfill(response=response, json={**await response.json(), "paused":True})
                     if hold_status and r.request.method == "GET" and r.request.url.endswith("/api/autopilot"):
                         pending.set()
                         await release.wait()
@@ -69,7 +72,15 @@ async def check():
             assert not writes and not autopilot.config()["enabled"]
             fail_state = False
             await page.evaluate("loadState()")
-            await page.click("#autopilotRefresh")
+            await page.get_by_text("Выключен настройками").wait_for(timeout=1000)
+            pause_state = True
+            await page.evaluate("loadState()")
+            await page.get_by_text("Счёт на паузе.").wait_for()
+            assert await button.is_disabled()
+            pause_state = False
+            await page.evaluate("loadState()")
+            await page.get_by_text("Статус настройки не подтверждает").wait_for()
+            assert not await button.is_disabled() and not writes
             await button.click()
             await page.click("#autopilotConfirm")
             await page.get_by_text("Разрешён настройками").wait_for()

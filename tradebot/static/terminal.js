@@ -462,23 +462,35 @@ $("favorite").onclick = async () => {
     $("favorite").disabled = false;
   }
 };
+function legacyChartActive() {
+  // The integrated chart owns its reads and interval buttons after takeover.
+  // Keep the old chart available if the bridge did not load.
+  return tab === "trade" && $("gate").hidden &&
+    !$("trade").classList.contains("ut-takeover");
+}
 async function loadChart() {
+  if (!legacyChartActive()) return;
   const id = ++chartRequest;
+  const current = () => id === chartRequest && legacyChartActive();
   select("data-iv", interval);
   if (!candles) {
     $("chartError").textContent = "Загрузка свечей…";
     $("chartError").hidden = false;
   }
   try {
-    const data = await api(`chart?symbol=${encodeURIComponent(symbol)}&interval=${interval}`);
-    if (id !== chartRequest || tab !== "trade") return;
+    const data = await api(
+      `chart?symbol=${encodeURIComponent(symbol)}&interval=${interval}`,
+      undefined,
+      {current},
+    );
+    if (!current()) return;
     if (!chart) chart = createMarketChart($("chart"), $("legend"));
     chart.draw(data);
     candles = data;
     chartError = "";
     $("chartError").hidden = true;
   } catch (e) {
-    if (id !== chartRequest) return;
+    if (!current()) return;
     candles = null;
     chartError = e.message;
     $("chartError").textContent = e.message;
@@ -1287,7 +1299,7 @@ document.addEventListener("click", (event) => {
   if (d.research !== undefined && tab === "lab") $("labResearch").open = true;
   if (d.symbol) choose(d.symbol, tab === "markets" && pageBeforeMarkets === "lab" ? "lab" : "trade",
     !!b.closest("#marketRail"));
-  if (d.iv && d.iv !== interval) {
+  if (d.iv && d.iv !== interval && b.closest("#periods") && legacyChartActive()) {
     interval = d.iv;
     candles = null;
     chartError = "";

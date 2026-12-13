@@ -73,10 +73,12 @@ async def check():
             fail_state = False
             await page.evaluate("loadState()")
             await page.get_by_text("Выключен настройками").wait_for(timeout=1000)
+            await button.click()
             pause_state = True
             await page.evaluate("loadState()")
             await page.get_by_text("Счёт на паузе.").wait_for()
             assert await button.is_disabled()
+            assert not await page.locator("#autopilotConfirm").is_visible(), "Paused account retained the obsolete Start confirmation"
             pause_state = False
             await page.evaluate("loadState()")
             await page.get_by_text("Статус настройки не подтверждает").wait_for()
@@ -87,6 +89,9 @@ async def check():
             assert autopilot.config()["enabled"] and not engine.ex.positions()
             assert await asyncio.to_thread(autopilot.tick)
             assert len(engine.ex.positions())==1
+            pause_state = True
+            await page.evaluate("loadState()")
+            assert not await button.is_disabled()
             await button.click()
             await page.click("#autopilotConfirm")
             await page.get_by_text("Выключен настройками").wait_for()

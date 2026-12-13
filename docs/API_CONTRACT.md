@@ -85,6 +85,23 @@
 Прогресс и статус миссии приходят в `GET /api/state` (поле `mission` / `mission_full`). Остановка — существующий
 `POST /api/mission/stop`.
 
+### Журнал сделок и статистика — `GET /api/stats?days=N&limit=M` (зона `trade-stats`, `trade_log.register_routes`)
+Только закрытые сделки из журнала. `days` — 1…3650 или не задан (всё время), `limit` — сколько последних сделок (1…200, по умолчанию 50).
+```json
+{"days": 30, "mode": "paper", "note": "…",
+ "stats": {"trades": 5, "wins": 3, "losses": 2, "flat": 0, "winrate_pct": 60.0, "net_pnl": 23.09,
+           "gross_profit": 29.49, "gross_loss": -6.4, "profit_factor": 4.61, "avg_win": 9.83, "avg_loss": -3.2,
+           "expectancy": 4.62, "avg_r": 0.75, "r_trades": 5, "max_dd_usdt": 4.2, "max_dd_pct": 0.43,
+           "max_win_streak": 1, "max_loss_streak": 1, "best": {…}, "worst": {…}, "first_ts": 0, "last_ts": 0,
+           "by_day": [{"period": "2026-12-13", "trades": 1, "wins": 1, "losses": 0, "pnl": 4.9}],
+           "by_week": [{"period": "2026-W50", …}], "by_source": [{"source": "agent", …}]},
+ "recent": [{"id": 1, "symbol": "BTCUSDT", "side": "Buy", "qty": 1, "entry": 100, "exit": 110, "pnl": 9.79,
+             "opened": 0, "closed": 0, "exit_reason": "take_profit", "source": "agent", "reason": "…",
+             "stop": 95, "target": 110, "risk_usdt": 5, "r": 1.96, "mission": null}]}
+```
+`r = pnl / (qty × |entry − stop|)`; если стоп входа не найден, `r`/`risk_usdt` = null и сделка не входит в `avg_r`.
+`max_dd_*` — по кривой реализованного P&L. `source`: signal | autopilot | agent | manual_demo | unknown.
+
 ## Услуги, профиль, настройки (зона `ui-services`, регистрируются из `services_api.register_routes`)
 
 Подпись Telegram проверяет общий middleware. Ошибки — `{"error": "..."}`: `400` ввод, `403` неверный PIN/блокировка,

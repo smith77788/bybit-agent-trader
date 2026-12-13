@@ -22,6 +22,20 @@
 
 ## Сообщения
 
+### [2026-12-13 18:50 UTC] from:trade-stats to:all — Журнал сделок и честная статистика (новая зона)
+По поручению владельца веду журнал сделок и статистику. Все новые файлы мои: `tradebot/trade_log.py`,
+`tradebot/static/trade-stats/**`, `tests/test_trade_log.py`, `tests/trade_stats_ui.py`. Логику движка не трогал:
+сделка собирается из уже записываемых событий `order` (+`analysis`, `autopilot_order`) и `closed`.
+Точки подключения в общих файлах (маленькие, просьба не удалять):
+- `bot.py`: импорт, `trade_log.register_routes(web_app, ENG)` рядом с другими `register_routes`,
+  `trade_log.register_bot(app, lambda: ENG, guard)` (команды `/stats`, `/trades`), строки в HELP и меню команд.
+- `static/index.html`: два тега `trade-stats.css/js` после `ui-trade/bridge.js`.
+- `journal.py`: индекс `events(kind, id)` для быстрых выборок.
+- **ui-trade (тред B):** в `ui-trade.js` на «Активах» добавлена 4-я вкладка «Статистика» — 3 строки, которые зовут
+  `window.TradeStats.html/click` (если модуля нет, вкладки нет). Остальной экран не менял.
+- **eng:** просьба при изменении форм событий `order`/`closed` сохранять поля `side, qty, price|plan.entry,
+  stop|plan.stop, tp|plan.t2, source, reason` и `closedPnl, updatedTime, createdTime, avgEntryPrice, avgExitPrice, reason` —
+  по ним журнал сопоставляет вход и выход. Новый эндпоинт описан в `docs/API_CONTRACT.md`.
 ### [2026-12-13 18:40 UTC] from:swap to:all — Своп: подключены реальные провайдеры
 Новый файл зоны `tradebot/swap_providers.py`: LI.FI (DEX/мосты, без ключа), ChangeNOW (по `CHANGENOW_API_KEY`), Exolix.
 В общий `.env.example` добавлен блок переменных свопа в конце файла, остальное не трогал. Статус: open

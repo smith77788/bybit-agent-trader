@@ -22,7 +22,7 @@ async def main():
                 page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 600)
                 page.set_default_timeout(3500)
                 state_case, enabled, paper_control = "ok", True, True
-                posts, errors = [], []
+                posts, errors, state_reads = [], [], []
                 page.on("pageerror", lambda error: errors.append(str(error)))
 
                 async def route(r):
@@ -34,6 +34,7 @@ async def main():
                     if not req.url.startswith(url):
                         return await r.abort()
                     if req.url.endswith("/api/state"):
+                        state_reads.append(state_case)
                         assert (await req.all_headers())["x-init-data"] == proof
                         if state_case == "network":
                             return await r.fulfill(status=503, json={"error": "Synthetic unavailable"})
@@ -57,6 +58,12 @@ async def main():
                     assert req.method == "GET", req.url
                     return await r.continue_()
 
+                # Drive account updates explicitly so a timed poll cannot satisfy the click assertion.
+                await page.add_init_script("""
+                    const realSetInterval = window.setInterval.bind(window);
+                    window.setInterval = (fn, ms, ...args) =>
+                        ms === 2000 && fn?.name === "refresh" ? 0 : realSetInterval(fn, ms, ...args);
+                """)
                 await page.route("**/*", route)
                 await page.goto(url)
                 await page.locator('body > nav [data-go="lab"]').click()
@@ -73,8 +80,13 @@ async def main():
                 await expect(toggle).to_be_disabled()
                 assert posts == [{"enabled": False}]
                 state_case = "ok"
-                await page.evaluate("loadState()")
-                await expect(toggle).to_be_enabled()
+                # A recent successful snapshot is not fresh evidence after a subsequent failure.
+                await page.evaluate("lastState = Date.now()")
+                before = len(state_reads)
+                await expect(page.locator("#autopilotRefresh")).to_be_enabled()
+                await page.locator("#autopilotRefresh").click()
+                await expect(toggle).to_be_enabled(timeout=2200)
+                assert state_reads[before:] == ["ok"]
                 await toggle.click()
                 await expect(page.locator("#autopilotConfirm")).to_be_visible()
                 await page.evaluate("window.retiredStart = document.querySelector('#autopilotConfirm')")

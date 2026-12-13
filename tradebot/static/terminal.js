@@ -55,6 +55,7 @@ let sending = false,
   hiddenMoney = false,
   toastTimer,
   pageBeforeMarkets = "trade";
+let chartOpenedFromLab = false;
 let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
@@ -142,7 +143,8 @@ function syncTradeView() {
   $("trade").classList.toggle("mobile-book", showBook);
   all("[data-mobile-view]").forEach((b) =>
     b.setAttribute("aria-pressed", String(b.dataset.mobileView === (showBook ? "book" : "chart"))));
-  const hasBack = !terminalLocked && (tab !== "trade" || document.body.classList.contains("wide") || (mobile.matches && showBook));
+  const hasBack = !terminalLocked && (tab !== "trade" || chartOpenedFromLab ||
+    document.body.classList.contains("wide") || (mobile.matches && showBook));
   if (hasBack) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
 }
@@ -158,6 +160,7 @@ if (tg?.isVersionAtLeast?.("6.9")) {
 
 function gate(message) {
   terminalLocked = true;
+  chartOpenedFromLab = false;
   tg?.BackButton?.hide();
   stopBookStream();
   document.querySelector("main").hidden = document.querySelector("body > nav").hidden = true;
@@ -260,6 +263,7 @@ function warnings() {
 }
 function navigation(next, preserveScroll = false) {
   if (terminalLocked || !account) return;
+  if (next !== "trade") chartOpenedFromLab = false;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
   if (next !== tab) {
@@ -300,6 +304,11 @@ function back() {
   }
   if (document.body.classList.contains("wide")) {
     $("wide").click();
+    return;
+  }
+  if (tab === "trade" && chartOpenedFromLab &&
+      (!legacyChartActive() || !mobile.matches || tool !== "book")) {
+    navigation("lab");
     return;
   }
   if (tab === "trade" && mobile.matches && tool === "book") {
@@ -1054,6 +1063,7 @@ async function loadAutopilotStatus(manual = false) {
       const pair = button.dataset.autopilotPair;
       button.onclick = () => {
         if (!button.isConnected || autopilotStatus !== status || !paperAutopilotView()) return;
+        chartOpenedFromLab = true;
         choose(pair, "trade");
       };
       if (pair === focusedPair) button.focus({preventScroll:true});

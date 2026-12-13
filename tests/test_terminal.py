@@ -24,7 +24,10 @@ class Quotes:
         self.calls += 1
         return [{"symbol": s, "lastPrice": str(p), "price24hPcnt": str(change),
                  "turnover24h": str(2_100_000_000 / (i+1)**2), "fundingRate": ".0001",
-                 "highPrice24h": str(p*1.012), "lowPrice24h": str(p*.966)}
+                 "highPrice24h": str(p*1.012), "lowPrice24h": str(p*.966),
+                 "markPrice": str(p + 1), "indexPrice": str(p - 1),
+                 "openInterest": str(1200+i), "openInterestValue": str(250_000+i*1_500),
+                 "nextFundingTime": str(int((time.time()+3600)*1000))}
                 for i, ((s, p), change) in enumerate(zip(self.prices.items(),
                           [.0247, .0139, -.0172, .0055, -.0332, .0182, .0405, -.0033]))]
 
@@ -187,4 +190,40 @@ async def test_observed_calls(desk):
     state = await (await client.get("/api/state", headers=header())).json()
     assert state["agent_events"]["committee"]["status"] == "NO_GO"
     assert state["agent_events"]["chat"]["time"] <= time.time()
+    assert not engine.ex.positions()
+
+
+
+async def test_market_context_uses_same_ticker_snapshot_and_preserves_missing_values(desk, monkeypatch):
+    client, engine, _ = desk
+    current = engine.ex.m.tickers()
+    current[0]["openInterest"] = "0"
+    current[0]["fundingRate"] = "-0.000075"
+    current[1].update(markPrice="Infinity", indexPrice="0", openInterest="-9",
+                      openInterestValue="NaN", fundingRate="missing", nextFundingTime="1000")
+    simulated = iter([current])
+    reads = 0
+
+    def tickers():
+        nonlocal reads
+        reads += 1
+        return next(simulated)
+
+    monkeypatch.setattr(engine.ex.m, "tickers", tickers)
+    first = await client.get("/api/markets", headers=header())
+    second = await client.get("/api/markets", headers=header(43))
+    assert first.status == second.status == 200
+    data = await first.json()
+    assert data == await second.json()
+    assert reads == 1
+    by_symbol = {ticker["symbol"]: ticker for ticker in data["tickers"]}
+    assert by_symbol["BTCUSDT"]["context"] == {
+        "mark": current[0]["markPrice"], "index": current[0]["indexPrice"],
+        "open_interest": "0", "open_interest_value": "250000",
+        "funding": "-0.000075", "next_funding_ms": int(current[0]["nextFundingTime"]),
+    }
+    assert by_symbol["ETHUSDT"]["context"] == {
+        "mark": None, "index": None, "open_interest": None,
+        "open_interest_value": None, "funding": None, "next_funding_ms": None,
+    }
     assert not engine.ex.positions()

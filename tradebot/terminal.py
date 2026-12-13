@@ -24,6 +24,29 @@ def symbol_of(raw) -> str:
     return symbol
 
 
+def _ticker_number(raw, *, positive=False, signed=False):
+    # Bybit V5 ticker amounts are decimal strings. Keep the reported precision.
+    if not isinstance(raw, str) or len(raw) > 40 or not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", raw):
+        return None
+    n = float(raw)
+    if (positive and n <= 0) or (not signed and n < 0):
+        return None
+    return raw
+
+
+def _market_context(ticker):
+    raw_time = ticker.get("nextFundingTime")
+    next_time = int(raw_time) if isinstance(raw_time, str) and re.fullmatch(r"[0-9]{13}", raw_time) else None
+    return dict(
+        mark=_ticker_number(ticker.get("markPrice"), positive=True),
+        index=_ticker_number(ticker.get("indexPrice"), positive=True),
+        open_interest=_ticker_number(ticker.get("openInterest")),
+        open_interest_value=_ticker_number(ticker.get("openInterestValue")),
+        funding=_ticker_number(ticker.get("fundingRate"), signed=True),
+        next_funding_ms=next_time,
+    )
+
+
 def markets(ex):
     rows = []
     for t in ex.tickers():
@@ -32,7 +55,8 @@ def markets(ex):
             continue
         rows.append(dict(symbol=sym, price=t["lastPrice"], change=t.get("price24hPcnt"),
                          high=t.get("highPrice24h"), low=t.get("lowPrice24h"),
-                         turnover=t.get("turnover24h"), funding=t.get("fundingRate")))
+                         turnover=t.get("turnover24h"), funding=t.get("fundingRate"),
+                         context=_market_context(t)))
     rows.sort(key=lambda t: float(t["turnover"] or 0), reverse=True)
     return {"tickers": rows, "time": int(time.time())}
 

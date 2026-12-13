@@ -305,6 +305,7 @@ nav .selected svg {
 }
 #pair {
   min-width: 0;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 #pair svg,
@@ -324,6 +325,18 @@ nav .selected svg {
   font-size: 11px;
   letter-spacing: -0.2px;
   font-weight: 750;
+}
+.coin-tone-0 { background: #234e56; }
+.coin-tone-1 { background: #31496c; }
+.coin-tone-2 { background: #53416c; }
+.coin-tone-3 { background: #57462e; }
+.coin-tone-4 { background: #30594d; }
+.coin-tone-5 { background: #584052; }
+.pair-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .coin.btc {
   background: #f79824;
@@ -636,7 +649,7 @@ textarea::placeholder {
 .marketrow {
   display: grid;
   width: 100%;
-  grid-template-columns: 1.1fr 1fr 0.9fr;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(76px, .75fr);
   text-align: right;
   align-items: center;
   gap: 6px;
@@ -646,6 +659,19 @@ textarea::placeholder {
 }
 .marketrow > :last-child {
   justify-self: end;
+}
+.instrument-name {
+  display: grid;
+  min-width: 0;
+}
+.instrument-name :is(.instrument-base, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.marketrow > :nth-child(2) {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 button.marketrow {
   padding: 12px 0;
@@ -889,7 +915,18 @@ body.wide #trade {
     font-size: 22px;
   }
   .marketrow .coin {
-    display: none;
+    width: 24px;
+    height: 24px;
+  }
+  .marketrow .coin.fallback {
+    font-size: 9px;
+  }
+  .marketrow .title {
+    gap: 6px;
+  }
+  .marketrow .badge {
+    min-width: 68px;
+    padding-inline: 5px;
   }
   nav button {
     font-size: 9px;

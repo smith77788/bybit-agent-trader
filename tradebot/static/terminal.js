@@ -55,6 +55,7 @@ let sending = false,
   hiddenMoney = false,
   toastTimer,
   pageBeforeMarkets = "trade";
+let terminalLocked = false;
 let stateError = "",
   lastState = 0,
   accountBusy = false,
@@ -141,7 +142,7 @@ function syncTradeView() {
   $("trade").classList.toggle("mobile-book", showBook);
   all("[data-mobile-view]").forEach((b) =>
     b.setAttribute("aria-pressed", String(b.dataset.mobileView === (showBook ? "book" : "chart"))));
-  const hasBack = tab !== "trade" || document.body.classList.contains("wide") || (mobile.matches && showBook);
+  const hasBack = !terminalLocked && (tab !== "trade" || document.body.classList.contains("wide") || (mobile.matches && showBook));
   if (hasBack) tg?.BackButton?.show();
   else tg?.BackButton?.hide();
 }
@@ -156,8 +157,10 @@ if (tg?.isVersionAtLeast?.("6.9")) {
 }
 
 function gate(message) {
+  terminalLocked = true;
+  tg?.BackButton?.hide();
   stopBookStream();
-  document.querySelector("main").hidden = document.querySelector("nav").hidden = true;
+  document.querySelector("main").hidden = document.querySelector("body > nav").hidden = true;
   $("gate").hidden = false;
   $("gateText").textContent = message;
   $("mode").textContent = "Закрытый доступ";
@@ -170,6 +173,7 @@ function gate(message) {
 }
 $("retry").onclick = () => location.reload();
 async function api(path, body, options = {}) {
+  if (terminalLocked) throw Error("Доступ к терминалу закрыт. Откройте его заново.");
   if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
   const signal = options.signal ?? (
     typeof AbortSignal.timeout === "function"
@@ -190,8 +194,10 @@ async function api(path, body, options = {}) {
     );
   });
   const data = await r.json().catch(() => null);
+  // Do not repaint from an old read. An already-issued write still owns its receipt.
+  if (terminalLocked && body === undefined) throw Error("Доступ к терминалу закрыт. Откройте его заново.");
   if (options.current && !options.current()) throw Error("Запрос больше не актуален");
-  if (r.status === 403) {
+  if (!terminalLocked && r.status === 403) {
     $("sheet").close();
     gate("Вход недоступен. Откройте новую ссылку через /app с разрешённого Telegram-аккаунта.");
   }
@@ -250,7 +256,7 @@ function warnings() {
   );
 }
 function navigation(next, preserveScroll = false) {
-  if (!account) return;
+  if (terminalLocked || !account) return;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
   if (next !== tab) {
@@ -284,6 +290,7 @@ function navigation(next, preserveScroll = false) {
   if (!preserveScroll) window.scrollTo(0, 0);
 }
 function back() {
+  if (terminalLocked) return;
   if ($("sheet").open) {
     $("sheet").close();
     return;
@@ -1328,7 +1335,7 @@ function switchTool(name) {
 }
 document.addEventListener("click", (event) => {
   const b = event.target.closest("button");
-  if (!b || !account) return;
+  if (!b || !account || terminalLocked) return;
   const d = b.dataset;
   if (d.go) navigation(d.go);
   if (d.research !== undefined && tab === "lab") $("labResearch").open = true;
@@ -1414,10 +1421,10 @@ document.addEventListener("click", (event) => {
 async function start() {
   if (!tg?.initData) return gate("Закрытый торговый терминал. Откройте бота в Telegram и отправьте /app.");
   await loadState();
-  if (!account) return;
+  if (terminalLocked || !account) return;
   symbol = account.symbols[0] || symbol;
   $("gate").hidden = true;
-  document.querySelector("main").hidden = document.querySelector("nav").hidden = false;
+  document.querySelector("main").hidden = document.querySelector("body > nav").hidden = false;
   navigation("trade");
   loadMarkets();
   api("favorites")

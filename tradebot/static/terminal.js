@@ -1240,7 +1240,7 @@ function showLabReport(reading, pair) {
   }
   report(reading);
 }
-function refreshLabReport() {
+function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
   if (labRunningPair !== null) {
     $("result").innerHTML = empty(labRunningPair === symbol
@@ -1248,23 +1248,38 @@ function refreshLabReport() {
       : "Выполняется проверка другой пары. Дождитесь её завершения.");
     return;
   }
-  void lastExperiment();
+  void lastExperiment(restoreFocus);
 }
 $("labResearch").addEventListener("toggle", () => {
   if (tab !== "lab") return;
   if ($("labResearch").open) refreshLabReport();
   else retireLabReport();
 });
-function labReadRetry(target, message, label, current) {
+function focusLabReadResult(target, result, restoreFocus) {
+  // Preserve keyboard position only for this retry, never after the user moves.
+  if (!restoreFocus || !result || document.activeElement !== target) return;
+  if (!result.matches("button")) result.tabIndex = -1;
+  result.focus({preventScroll: true});
+}
+function labReadRetry(target, message, label, current, restoreFocus = false) {
   target.innerHTML = empty(message);
   const retry = document.createElement("button");
   retry.type = "button";
   retry.className = "secondary";
   retry.textContent = label;
-  retry.onclick = () => { if (current()) refreshLabReport(); };
+  retry.onclick = () => {
+    if (!current() || !retry.isConnected) return;
+    const focused = document.activeElement === retry;
+    if (focused) {
+      target.tabIndex = -1;
+      target.focus({preventScroll: true});
+    }
+    refreshLabReport(focused);
+  };
   target.append(retry);
+  focusLabReadResult(target, retry, restoreFocus);
 }
-async function lastExperiment() {
+async function lastExperiment(restoreFocus) {
   const pair = symbol, id = ++labRequest;
   const current = () => id === labRequest && labReportVisible(pair);
   abortLabRead();
@@ -1286,9 +1301,10 @@ async function lastExperiment() {
       labNeedsRead = false;
       $("experiment").disabled = false;
     }
+    focusLabReadResult(target, target.querySelector("p.muted, h3, button"), restoreFocus);
   } catch {
     if (!current()) return;
-    labReadRetry(target, "Не удалось прочитать сохранённый отчёт.", "Повторить чтение", current);
+    labReadRetry(target, "Не удалось прочитать сохранённый отчёт.", "Повторить чтение", current, restoreFocus);
   } finally {
     clearTimeout(deadline);
     if (labRead === controller) labRead = null;

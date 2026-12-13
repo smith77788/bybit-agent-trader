@@ -47,6 +47,7 @@ async def main():
                         trials=[{"regimes": ["calm"], "first": stats, "second": stats}])
                 responses.extend([repaired, generated])
                 reads, writes, errors = [], [], []
+                recovery_started, release_recovery = asyncio.Event(), asyncio.Event()
                 page.on("pageerror", lambda err: errors.append(str(err)))
 
                 async def route(route):
@@ -65,6 +66,9 @@ async def main():
                     if req.url.endswith("/api/lab"):
                         assert (await req.all_headers())["x-init-data"] == proof
                         reads.append(req.url)
+                        if width == 430 and len(reads) == 2:
+                            recovery_started.set()
+                            await release_recovery.wait()
                         return await route.fulfill(json=responses[len(reads) - 1])
                     return await route.continue_()
 
@@ -77,12 +81,22 @@ async def main():
                     await expect(report).to_contain_text("Не удалось прочитать сохранённый отчёт.")
                     assert await report.get_by_role("heading").count() == 0
                     if width == 320:
-                        await report.get_by_role("button", name="Повторить чтение").click()
+                        await report.get_by_role("button", name="Повторить чтение").press("Enter")
                         await expect(report).to_contain_text("Не удалось прочитать сохранённый отчёт.")
                         assert len(reads) == 2
                         assert await report.get_by_role("heading").count() == 0
-                    await report.get_by_role("button", name="Повторить чтение").click()
+                        await expect(report.get_by_role("button", name="Повторить чтение")).to_be_focused()
+                    await report.get_by_role("button", name="Повторить чтение").press("Enter")
+                    if width == 430:
+                        await asyncio.wait_for(recovery_started.wait(), 3)
+                        await expect(report).to_be_focused()
+                        await page.locator("#labResearch > summary").focus()
+                        release_recovery.set()
                     await expect(report.get_by_role("heading")).to_contain_text("BTCUSDT")
+                    if width == 430:
+                        await expect(page.locator("#labResearch > summary")).to_be_focused()
+                    else:
+                        await expect(report.get_by_role("heading")).to_be_focused()
                     await expect(report).to_contain_text("0 сд.")
                     if width in (430, 1280):
                         await expect(report).to_contain_text("Выбранный вариант")

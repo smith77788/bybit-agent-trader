@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from pybit.exceptions import FailedRequestError
@@ -283,8 +286,36 @@ class PaperExchange:
 
     def _save(self):
         self.file.parent.mkdir(parents=True, exist_ok=True)
-        self.file.write_text(json.dumps({"cash": self.cash, "pos": {k: asdict(v) for k, v in self.pos.items()},
-                                         "closed": self.closed[-200:], "last_check": self.last_check}))
+        temp = None
+        try:
+            # Publish a complete snapshot only after the new file is flushed.
+            # The temporary file is on the same filesystem as the ledger.
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.file.parent,
+                                             prefix="." + self.file.name + ".", delete=False) as stream:
+                temp = Path(stream.name)
+                json.dump({"cash": self.cash, "pos": {k: asdict(v) for k, v in self.pos.items()},
+                           "closed": self.closed[-200:], "last_check": self.last_check}, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, self.file)
+        except Exception:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+    @contextmanager
+    def _persist_change(self):
+        """Use under self.lock. Roll back if the replacement cannot commit."""
+        previous = self.cash, {k: replace(p) for k, p in self.pos.items()}, self.closed.copy(), self.last_check
+        try:
+            yield
+            self._save()
+        except Exception:
+            self.cash, self.pos, self.closed, self.last_check = previous
+            raise
 
     # данные делегируются настоящей бирже
     def candles(self, *a, **k):
@@ -331,17 +362,17 @@ class PaperExchange:
             if validate is not None:
                 validate(px)
             entry_fee = px * qty * self.fee
-            self.cash -= entry_fee
-            self.pos[symbol] = Position(symbol, side, qty, px, stop, take_profit,
-                                        opened=int(time.time() * 1000), entry_fee=entry_fee)
-            self._save()
+            with self._persist_change():
+                self.cash -= entry_fee
+                self.pos[symbol] = Position(symbol, side, qty, px, stop, take_profit,
+                                            opened=int(time.time() * 1000), entry_fee=entry_fee)
             return {"orderId": "paper-" + link_id, "avgPrice": px}
 
     def move_stop(self, symbol, stop):
         with self.lock:
             if symbol in self.pos:
-                self.pos[symbol].stop = stop
-                self._save()
+                with self._persist_change():
+                    self.pos[symbol].stop = stop
 
     def cancel_all(self):
         pass
@@ -358,18 +389,17 @@ class PaperExchange:
         del self.pos[p.symbol]
 
     def close_all(self):
-        with self.lock:
+        with self.lock, self._persist_change():
             done = []
             for p in list(self.pos.values()):
                 self._close(p, self.m.last_price(p.symbol), "manual")
                 done.append(p.symbol)
-            self._save()
             return done
 
     def check_exits(self) -> list[dict]:
         """Проверить срабатывание стопов/тейков по минутным свечам с прошлой проверки."""
         events = []
-        with self.lock:
+        with self.lock, self._persist_change():
             now = int(time.time() * 1000)
             for p in list(self.pos.values()):
                 bars = [c for c in self.m.candles(p.symbol, "1", 500) if c.ts + 60_000 > self.last_check]
@@ -395,11 +425,11 @@ class PaperExchange:
                         events.append(self.closed[-1])
                         break
             self.last_check = now
-            self._save()
         return events
 
     def closed_pnl(self, limit=20):
-        return list(reversed(self.closed[-limit:]))
+        with self.lock:
+            return list(reversed(self.closed[-limit:]))
 
     def tickers(self):
         return self.m.tickers()
@@ -432,8 +462,8 @@ class PaperExchange:
             with self.lock:
                 p = self.pos.get(symbol)
                 if p and p.side != side:
-                    self._close(p, self.m.last_price(symbol), "manual")
-                    self._save()
+                    with self._persist_change():
+                        self._close(p, self.m.last_price(symbol), "manual")
             return {"orderId": "paper-close"}
         return self.market_order(symbol, side, qty, stop or 0, take_profit or 0, link_id or "x")
 
@@ -443,11 +473,11 @@ class PaperExchange:
     def set_tpsl(self, symbol, stop, take_profit):
         with self.lock:
             if symbol in self.pos:
-                if stop:
-                    self.pos[symbol].stop = stop
-                if take_profit:
-                    self.pos[symbol].take_profit = take_profit
-                self._save()
+                with self._persist_change():
+                    if stop:
+                        self.pos[symbol].stop = stop
+                    if take_profit:
+                        self.pos[symbol].take_profit = take_profit
 
     def close_position(self, symbol):
         return bool(self.place(symbol, "Sell" if self.pos.get(symbol) and self.pos[symbol].side == "Buy" else "Buy",

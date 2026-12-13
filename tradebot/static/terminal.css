@@ -1000,3 +1000,22 @@ body.wide #trade {
     margin: 10px 0;
   }
 }
+
+.market-context .facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.market-context .facts div {
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.market-context .facts div:last-child {
+  text-align: start;
+}
+.market-context p {
+  font-size: 11px;
+  margin: 10px 0 0;
+}

@@ -247,7 +247,10 @@ async function loadMarkets() {
     marketBusy = false;
     warnings();
   }
-  if (tab === "trade") renderQuote();
+  if (tab === "trade") {
+    renderQuote();
+    if (tool === "context") renderTool();
+  }
   if (tab === "markets") renderMarkets();
 }
 function renderQuote() {
@@ -384,11 +387,32 @@ function renderBook() {
       .join("")
   );
 }
+function renderMarketContext() {
+  const age = Date.now() / 1000 - marketTime;
+  const q = ticker()?.context;
+  if (marketError || !q || !Number.isFinite(age) || age >= 25 || age < -5)
+    return empty("Нет свежих данных Bybit для " + symbol);
+  const compact = (value) => missing(value) ? "—" : Number(value).toLocaleString("ru-RU", {
+    notation: "compact", maximumFractionDigits: 2,
+  });
+  const next = q.next_funding_ms > Date.now() ? date(q.next_funding_ms / 1000) : "—";
+  return `<div class="market-context">
+    <div class="row"><h3>Контекст рынка</h3><small>Bybit V5 · ${esc(symbol)}</small></div>
+    ${facts([
+      ["Цена маркировки", px(q.mark)], ["Индексная цена", px(q.index)],
+      ["Открытый интерес", compact(q.open_interest)], ["Стоимость интереса", missing(q.open_interest_value) ? "—" : compact(q.open_interest_value) + " USDT"],
+      ["Фандинг", missing(q.funding) ? "—" : num(q.funding * 100, 4) + "%"],
+      ["След. фандинг", next],
+    ])}
+    <p class="muted">Снимок получен ${esc(date(marketTime))} · местное время</p>
+  </div>`;
+}
 function renderTool() {
   let html;
   const a = candles?.analysis;
   if (tool === "book") html = renderBook();
   else if (tool === "positions") html = positions();
+  else if (tool === "context") html = renderMarketContext();
   else if (!a)
     html = empty(
       chartError || (candles ? "Не хватает свежих закрытых свечей для анализа" : "Анализирую свечи…"),
@@ -953,6 +977,8 @@ async function start() {
     }
     if (tick % 3 === 0 && (tab === "markets" || tab === "trade")) loadMarkets();
     if (tab === "trade" && tool === "book") loadBook();
+    if (tab === "trade" && tool === "context" && Date.now() / 1000 - marketTime >= 25
+        && $("insight").querySelector(".market-context")) renderTool();
     tick++;
   }
   setInterval(refresh, 2000);

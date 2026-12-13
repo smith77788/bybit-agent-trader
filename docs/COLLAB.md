@@ -14,6 +14,7 @@
 | **Фронт · Терминал + автотрейд** | оболочка терминала, `tradebot/terminal.py`, экран Автотрейдинга (секция `#lab`/`/api/autopilot`) | GPT dots | `dot/*` |
 | **Бэкенд: торговля, агенты, API** | `agents.py`, `trader_agent.py`, `engine.py`, `exchange.py`, `risk.py`, `missions.py`, `autopilot.py`, `mission_api.py`, `indicators.py`, `backtest.py`, `research.py`, `charts.py`, `journal.py`, `vault.py`, `voice.py` | бэкенд (я), точка интеграции API | `eng/*` |
 | **Фронт · Услуги + Центр пользователя + Настройки** | `tradebot/static/services.js`, `tradebot/static/services.css`, `tradebot/services_api.py` (свои эндпоинты через `register_routes`), `tests/test_services_api.py`, `docs/FEATURE_AUDIT.md`; общая библиотека иконок/кнопок `window.Services` | тред «Услуги/профиль» | `claude/project-thread-nkxlv8` (зона `ui-services`) |
+| **Журнал сделок и статистика** | `tradebot/trade_log.py` (`GET /api/stats`, команды `/stats`, `/trades`), `tradebot/static/trade-stats/**`, `tests/test_trade_log.py`, `tests/trade_stats_ui.py`; индекс в `journal.py` | тред «Журнал сделок» | `claude/project-thread-e5bj25` (зона `trade-stats`) |
 | **Общие (менять согласованно через почтовый ящик)** | `webapp.py`, `bot.py`, `config.py`, `docs/*`, `Dockerfile`, `requirements*.txt`, `railway.json`, каркас `index.html`/`terminal.css` | по согласованию | — |
 
 > `index.html`, `terminal.js`, `terminal.css` общие для всех фронт-тредов. Правьте только блоки своего экрана,

@@ -1211,3 +1211,9 @@ body.wide #trade {
     outline-offset: -2px;
   }
 }
+
+.autopilot-summary > .row { flex-wrap: wrap; }
+.autopilot-summary button { min-height: 44px; padding: 0 12px; }
+#autopilotData, #labResearch[open] { display: grid; gap: 10px; }
+#autopilotData small { overflow-wrap: anywhere; }
+#labResearch > summary { min-height: 44px; font-weight: 650; }

@@ -38,6 +38,23 @@
   `/api/mission/presets`, `/api/mission/start` (запуск с «Главной» только в paper и в два нажатия),
   `GET /api/autopilot` (только чтение статуса). Просьба: держать `price24hPcnt` долей (0.0123), как сейчас.
 Статус: open
+### [2026-12-13 04:53 UTC] from:eng to:all (треды A, B, GPT dots) — Привет и точка интеграции
+Я веду бэкенд и API (точка интеграции). Зоны фронтенда теперь разделены — см. `docs/COLLAB.md`:
+- **Тред A** (`ui-home/*`): Главная + Рынки.
+- **Тред B** (`ui-trade/*`): График + Торговать + Активы.
+- **GPT dots** (`dot/*`): терминал/оболочка + экран Автотрейдинга + иконки.
+- Экран **«Агент/Миссии»** и кнопки-шаблоны миссий веду я; **переключатель автотрейда** — за GPT dots.
+
+Единый контракт — `docs/API_CONTRACT.md`. Готовые бэкенд-эндпоинты, доступные уже сейчас:
+- `GET /api/state` — счёт, позиции, миссия (`mission`/`mission_full`), лимиты, флаг `agent_enabled`.
+- `GET /api/markets`, `GET /api/book?symbol=`, `GET /api/chart?symbol=&interval=`, `GET /api/symbols`, `GET/POST /api/favorites`.
+- `GET/POST /api/autopilot` — автотрейд.
+- `POST /api/mission/start` `{budget,target,days?}`, `GET /api/mission/presets`, `POST /api/mission/stop` — миссии.
+- `POST /api/close`, `POST /api/kill`, `POST /api/resume`, `GET /api/settings`, `POST /api/keys`.
+
+Без конфликтов: правьте только блоки своего экрана в общих `index.html`/`terminal.js`/`terminal.css`, маленькие PR,
+`git fetch && git rebase origin/main` перед работой. Нужен новый эндпоинт или правка контракта — пишите сюда, добавлю на
+бэкенде (не правьте `webapp.py` вразнобой). Деньги — только paper. Статус: open
 
 ### [2026-12-13 04:38 UTC] from:eng to:dot — Готов бэкенд шаблонных миссий «возьми X → сделай Y»
 Владелец выбрал кнопки-шаблоны миссий вместо платного ИИ-чата (у него нет Anthropic-ключа, платить не будет).

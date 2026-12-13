@@ -196,6 +196,13 @@
             <button type="button" id="autopilotRefresh" class="secondary">Обновить</button>
           </div>
           <div id="autopilotData" aria-live="polite"></div>
+          <p id="autopilotReceipt" class="muted" hidden></p>
+          <button type="button" id="autopilotToggle" class="primary block" hidden></button>
+          <details id="autopilotRules" hidden>
+            <summary>Правила отбора</summary>
+            <div id="autopilotRuleValues"></div>
+            <p class="muted">Это лимиты и фильтры, не результат последней проверки рынка. 1 б.п. = 0,01%.</p>
+          </details>
         </div>
         <details id="labResearch" class="panel">
           <summary>Проверка стратегии на истории</summary>

@@ -56,8 +56,8 @@ async def check(scenario):
             await page.route("**/*", route)
             try:
                 await page.goto(url)
-                await page.wait_for_selector(".price")
-                await page.click("nav [data-go=lab]")
+                await page.wait_for_selector("#home:not([hidden])")
+                await page.click("body > nav [data-go=lab]")
                 await page.get_by_text("Выключен настройками").wait_for()
                 if scenario == "stale-account":
                     await page.click("#autopilotToggle")
@@ -105,9 +105,9 @@ async def check(scenario):
                 else:
                     await page.click("#autopilotRefresh")
                     await asyncio.wait_for(started.wait(), 3)
-                    await page.click("nav [data-go=markets]")
+                    await page.click("body > nav [data-go=markets]")
                     hold = False
-                    await page.click("nav [data-go=lab]")
+                    await page.click("body > nav [data-go=lab]")
                     await page.get_by_text("Выключен настройками").wait_for()
                 release.set()
                 await asyncio.wait_for(finished.wait(), 3)

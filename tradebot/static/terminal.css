@@ -1237,6 +1237,8 @@ body.wide #trade {
 
 .autopilot-summary > .row { flex-wrap: wrap; }
 .autopilot-summary button { min-height: 44px; padding: 0 12px; }
+.autopilot-pairs { display: flex; flex-wrap: wrap; gap: 8px; }
+.autopilot-pairs button { max-width: 100%; overflow-wrap: anywhere; }
 #autopilotData, #labResearch[open] { display: grid; gap: 10px; }
 #autopilotData small { overflow-wrap: anywhere; }
 #labResearch > summary, #autopilotRules > summary { min-height: 44px; font-weight: 650; }

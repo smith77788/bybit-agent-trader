@@ -55,7 +55,7 @@ let sending = false,
   hiddenMoney = false,
   toastTimer,
   pageBeforeMarkets = "trade";
-let terminalLocked = false;
+let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
   accountBusy = false,
@@ -171,7 +171,10 @@ function gate(message) {
     $("openBot").hidden = false;
   }
 }
-$("retry").onclick = () => location.reload();
+$("retry").onclick = () => {
+  if (terminalLocked) location.reload();
+  else void start();
+};
 async function api(path, body, options = {}) {
   if (terminalLocked) throw Error("Доступ к терминалу закрыт. Откройте его заново.");
   if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
@@ -329,7 +332,10 @@ async function loadState() {
   accountBusy = true;
   const autopilotWasReady = autopilotAccountReady();
   try {
-    account = await api("state");
+    const snapshot = await api("state");
+    if (!Object.prototype.hasOwnProperty.call(modes, snapshot.mode) || !Array.isArray(snapshot.symbols))
+      throw Error("Не получено состояние счёта");
+    account = snapshot;
     lastState = Date.now();
     stateError = "";
     $("mode").textContent = modes[account.mode];
@@ -343,8 +349,14 @@ async function loadState() {
     if (tab === "trade" && tool === "positions") renderTool();
   } catch (e) {
     stateError = "Состояние счёта не обновлено. " + e.message;
-    if (!account) gate(stateError);
-    else if (tab === "account") renderAccount();
+    if (terminalLocked) return;
+    if (!account) {
+      $("gateText").textContent = "Не удалось загрузить счёт. Проверьте соединение и нажмите «Повторить».";
+      $("mode").textContent = "Нет связи";
+      $("retry").hidden = false;
+      return;
+    }
+    if (tab === "account") renderAccount();
     else if (tab === "lab") loadAutopilotStatus();
   } finally {
     accountBusy = false;
@@ -1419,9 +1431,22 @@ document.addEventListener("click", (event) => {
 });
 
 async function start() {
+  if (terminalLocked || shellStarted || startupPending) return;
   if (!tg?.initData) return gate("Закрытый торговый терминал. Откройте бота в Telegram и отправьте /app.");
-  await loadState();
+  startupPending = true;
+  $("settings").hidden = true;
+  $("retry").hidden = true;
+  $("gateText").textContent = "Подключение к терминалу…";
+  $("mode").textContent = "Подключение…";
+  document.querySelector("body > nav").hidden = true;
+  try {
+    await loadState();
+  } finally {
+    startupPending = false;
+  }
   if (terminalLocked || !account) return;
+  shellStarted = true;
+  $("settings").hidden = false;
   symbol = account.symbols[0] || symbol;
   $("gate").hidden = true;
   document.querySelector("main").hidden = document.querySelector("body > nav").hidden = false;

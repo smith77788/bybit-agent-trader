@@ -940,8 +940,8 @@ async function loadAutopilotStatus(manual = false) {
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
   } catch {
     if (present()) {
-      autopilotStatus = null;
-      updateAutopilotToggle();
+      invalidateAutopilotStatus();
+      view = autopilotView;
       target.textContent = "Статус недоступен";
     }
   } finally {

@@ -898,6 +898,29 @@ function updateAutopilotToggle() {
   b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && !!(account?.halted || account?.paused));
   b.textContent = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
 }
+const autopilotNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 6 });
+function renderAutopilotDetails(status) {
+  const rules = $("autopilotRules"), values = $("autopilotRuleValues"), receipt = $("autopilotReceipt");
+  if (!status) {
+    rules.hidden = receipt.hidden = true;
+    values.replaceChildren();
+    receipt.replaceChildren();
+    return;
+  }
+  const reading = (value, unit = "", integral = false) =>
+    Number.isFinite(value) && value >= 0 && (!integral || Number.isSafeInteger(value))
+      ? autopilotNumber.format(value) + unit
+      : "Не получено";
+  values.innerHTML =
+    line("Лимит демо-позиций", reading(status.max_positions, "", true)) +
+    line("Мин. оборот пары за 24 ч", reading(status.min_turnover_musd, " млн USDT")) +
+    line("Макс. спред", reading(status.max_spread_bps, " б.п."));
+  const now = new Date(), time = document.createElement("time");
+  time.dateTime = now.toISOString();
+  time.textContent = now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  receipt.replaceChildren("Статус получен в ", time);
+  rules.hidden = receipt.hidden = false;
+}
 function abortAutopilotRead() {
   autopilotRequest?.controller.abort();
   autopilotRequest = null;
@@ -906,6 +929,7 @@ function invalidateAutopilotStatus() {
   autopilotView++;
   abortAutopilotRead();
   autopilotStatus = null;
+  renderAutopilotDetails(null);
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
 }
@@ -942,6 +966,7 @@ async function loadAutopilotStatus(manual = false) {
     if (sheet.open && sheet.querySelector("#autopilotConfirm") &&
         (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
     autopilotStatus = status;
+    renderAutopilotDetails(status);
     updateAutopilotToggle();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
@@ -984,6 +1009,7 @@ $("autopilotToggle").onclick = () => {
     abortAutopilotRead();
     autopilotView++;
     autopilotStatus = null;
+    renderAutopilotDetails(null);
     updateAutopilotToggle();
     try {
       const result = await api("autopilot", {enabled});

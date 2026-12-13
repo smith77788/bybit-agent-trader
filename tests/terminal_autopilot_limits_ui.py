@@ -55,11 +55,20 @@ async def main():
                         ({"max_orders_per_day": 6, "max_positions": 0}, "Лимит демо-позиций установлен в 0"),
                         ({"max_positions": 2, "scan_top": 0}, "Число пар за проход установлено в 0"),
                         ({"scan_top": 8}, "не подтверждает, что сейчас идёт поиск"),
-                        ({"enabled": False, "orders_today": 6}, "не подтверждает, что сейчас идёт поиск"),
+                        ({"positions": ["BTCUSDT", "ETHUSDT"]}, "Лимит открытых демо-позиций занят: 2 из 2"),
+                        ({"max_positions": 3}, "не подтверждает, что сейчас идёт поиск"),
+                        ({"max_positions": 2, "positions": ["BTCUSDT", "BTCUSDT"]},
+                         "не подтверждает, что сейчас идёт поиск"),
+                        ({"positions": ["BTCUSDT", "invalid pair"]}, "не подтверждает, что сейчас идёт поиск"),
+                        ({"positions": []}, "не подтверждает, что сейчас идёт поиск"),
+                        ({"positions": ["BTCUSDT", "ETHUSDT"], "orders_today": 6}, "Дневной лимит исчерпан"),
+                        ({"enabled": False}, "не подтверждает, что сейчас идёт поиск"),
                     ):
                         status.update(values)
                         await page.locator("#autopilotRefresh").click()
                         await expect(note).to_contain_text(text)
+                        if status["enabled"]:
+                            await expect(toggle).to_be_enabled()
                     await expect(toggle).to_have_text("Запустить демо-автотрейд")
                     await expect(toggle).to_be_enabled()
                     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -67,7 +76,7 @@ async def main():
                 finally:
                     await page.close()
             await browser.close()
-    print("OK — daily/zero caps, updated status, Stop remains enabled, no writes or trades")
+    print("OK — daily/zero and occupied position caps, updated status, Stop remains enabled, no writes or trades")
 
 
 if __name__ == "__main__":

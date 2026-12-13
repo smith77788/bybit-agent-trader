@@ -943,6 +943,12 @@ function autopilotAccountStale() {
 function autopilotStartBlocked() {
   return !autopilotAccountReady() || autopilotAccountStale() || !!(account.halted || account.paused);
 }
+function autopilotPairs(status) {
+  const positions = status?.positions;
+  return Array.isArray(positions) && positions.length > 0 && positions.length <= 50 &&
+    positions.every(symbol => typeof symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(symbol))
+    ? [...new Set(positions)] : [];
+}
 function autopilotReadinessText() {
   if (!autopilotAccountReady()) return "Состояние счёта недоступно. Запуск заблокирован до его обновления.";
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
@@ -957,6 +963,12 @@ function autopilotReadinessText() {
       return "Число пар за проход установлено в 0. Новые позиции не открываются.";
     if (status.orders_today >= status.max_orders_per_day)
       return "Дневной лимит исчерпан: за текущие сутки UTC новые демо-позиции не открываются.";
+    // An empty list also represents a failed position read. Only positive,
+    // validated position evidence can establish an occupied limit.
+    const open = autopilotPairs(status).length;
+    if (Number.isSafeInteger(status.max_positions) && status.max_positions > 0 &&
+        open >= status.max_positions)
+      return `Лимит открытых демо-позиций занят: ${open} из ${status.max_positions} по последнему статусу.`;
   }
   return "Статус настройки не подтверждает, что сейчас идёт поиск или открывается позиция.";
 }
@@ -1067,11 +1079,7 @@ async function loadAutopilotStatus(manual = false) {
     renderAutopilotDetails(status);
     updateAutopilotAvailability();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
-    const positions = status.positions;
-    // The server also returns [] if the read failed. Do not label it "zero positions".
-    const pairs = Array.isArray(positions) && positions.length && positions.length <= 50 &&
-      positions.every(symbol => typeof symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(symbol))
-      ? [...new Set(positions)] : [];
+    const pairs = autopilotPairs(status);
     const focusedPair = target.querySelector("[data-autopilot-pair]:focus")?.dataset.autopilotPair;
     const pairLinks = pairs.length
       ? '<p class="muted">Пары демо-автотрейда</p><div class="autopilot-pairs">' +

@@ -9,7 +9,10 @@
 """
 from __future__ import annotations
 
+from contextlib import closing
+import json
 import logging
+import sqlite3
 import time
 from threading import Lock
 
@@ -35,6 +38,32 @@ class Autopilot:
         self.j = eng.j
         self._admission = Lock()
         self._revision = 0
+
+    def _receipt_path(self):
+        # The Engine owns the KV schema. This receipt uses a separate SQLite
+        # connection to the same DB, never the Engine's active transaction.
+        return self.e.s.data_dir / "journal.sqlite"
+
+    def _save_tick_receipt(self, receipt) -> None:
+        with closing(sqlite3.connect(self._receipt_path(), timeout=0.1)) as db:
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("INSERT OR REPLACE INTO kv VALUES (?, ?)", (TICK_RECEIPT, json.dumps(receipt)))
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+    def _read_tick_receipt(self) -> dict | None:
+        try:
+            uri = self._receipt_path().resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
+                row = db.execute("SELECT v FROM kv WHERE k=?", (TICK_RECEIPT,)).fetchone()
+            data = json.loads(row[0]) if row else None
+            return data if isinstance(data, dict) else None
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            # A damaged optional row must not turn a saved config change into an error.
+            return None
 
     def is_paper(self) -> bool:
         # This release of the automatic scanner is explicitly a demo pilot.
@@ -171,7 +200,7 @@ class Autopilot:
             # execution, repeat it, or replace the earlier order acknowledgement.
             if outcome is not None and self.is_paper():
                 try:
-                    self.j.set(TICK_RECEIPT, {"started_at": started, "finished_at": max(started, time.time()),
+                    self._save_tick_receipt({"started_at": started, "finished_at": max(started, time.time()),
                                              "outcome": outcome, "candidates": candidates, "checked": checked})
                 except Exception:
                     log.warning("autopilot: tick receipt not saved")
@@ -195,7 +224,7 @@ class Autopilot:
         except Exception:
             auto = []
         return {**cfg, "positions": auto, "orders_today": self.j.count_today("autopilot_order"),
-                "paper_control": True, "last_tick": self.j.get(TICK_RECEIPT)}
+                "paper_control": True, "last_tick": self._read_tick_receipt()}
 
 
 def register_routes(app, auto: "Autopilot", notify) -> None:

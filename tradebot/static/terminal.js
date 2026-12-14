@@ -936,6 +936,7 @@ function paperAutopilotView() {
   return paperAutopilotControlView() && autopilotAccountReady();
 }
 const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
+const AUTOPILOT_START_CONSENT_MAX_AGE_MS = 30_000;
 function autopilotAccountStale() {
   const age = Date.now() - lastState;
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
@@ -1150,6 +1151,11 @@ $("autopilotToggle").onclick = () => {
     updateAutopilotAvailability();
     return;
   }
+  // Refreshing the account or scanner status must never renew this consent.
+  const openedWall = Date.now(), openedMono = performance.now();
+  const startConsentCurrent = () =>
+    [Date.now() - openedWall, performance.now() - openedMono].every(
+      age => age >= 0 && age < AUTOPILOT_START_CONSENT_MAX_AGE_MS);
   modal(
     enabled ? "Запустить демо-автотрейд?" : "Остановить демо-автотрейд?",
     `<p>${enabled
@@ -1163,7 +1169,13 @@ $("autopilotToggle").onclick = () => {
     const button = event.currentTarget;
     if (!sheet.open || !sheet.contains(button) || view !== autopilotView) return;
     return submit(button, async (active) => {
-      if (!active() || view !== autopilotView || !paperAutopilotControlView() || autopilotSaving ||
+      if (!active()) return;
+      if (enabled && !startConsentCurrent()) {
+        sheet.close();
+        toast("Подтверждение запуска устарело. Откройте его заново.");
+        return;
+      }
+      if (view !== autopilotView || !paperAutopilotControlView() || autopilotSaving ||
           autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
           (enabled && autopilotStartBlocked())) {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");

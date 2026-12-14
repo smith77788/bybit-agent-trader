@@ -193,11 +193,13 @@ async function api(path, body, options = {}) {
     body: JSON.stringify(body),
     cache: "no-store",
   }).catch(() => {
-    throw Error(
+    const error = Error(
       body === undefined
         ? "Нет связи с сервером"
         : "Ответ не получен. Проверьте состояние счёта перед повтором.",
     );
+    error.temporaryReadFailure = body === undefined;
+    throw error;
   });
   const data = await r.json().catch(() => null);
   // Do not repaint from an old read. An already-issued write still owns its receipt.
@@ -207,7 +209,11 @@ async function api(path, body, options = {}) {
     $("sheet").close();
     gate("Вход недоступен. Откройте новую ссылку через /app с разрешённого Telegram-аккаунта.");
   }
-  if (!r.ok || !data) throw Error(data?.error || "Ответ сервера недоступен · " + r.status);
+  if (!r.ok || !data) {
+    const error = Error(data?.error || "Ответ сервера недоступен · " + r.status);
+    error.temporaryReadFailure = body === undefined && r.status >= 500;
+    throw error;
+  }
   return data;
 }
 function toast(text) {
@@ -934,6 +940,13 @@ const AUTOPILOT_READ_TIMEOUT_MS = 12000;
 const AUTOPILOT_WRITE_TIMEOUT_MS = 20000;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
 let autopilotPageSuspended = false;
+let autopilotStatusProof = null, autopilotStopProof = null;
+function autopilotControlIntent() {
+  if (!paperAutopilotControlView() || !tg?.initData) return null;
+  if (autopilotStatusProof === tg.initData && autopilotStatus?.paper_control === true)
+    return autopilotStatus.enabled ? "stop" : "start";
+  return autopilotStopProof === tg.initData ? "stop" : null;
+}
 function autopilotAccountReady() {
   return account?.mode === "paper" && !stateError && !account.account_error;
 }
@@ -996,9 +1009,10 @@ function updateAutopilotAvailability() {
 }
 function updateAutopilotToggle() {
   const b = $("autopilotToggle");
-  b.hidden = !paperAutopilotControlView() || autopilotStatus?.paper_control !== true;
-  b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && autopilotStartBlocked());
-  const label = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
+  const intent = autopilotControlIntent();
+  b.hidden = !intent;
+  b.disabled = autopilotSaving || !intent || (intent === "start" && autopilotStartBlocked());
+  const label = intent === "stop" ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
   if (b.textContent !== label) b.textContent = label;
 }
 const AUTOPILOT_TICK_OUTCOMES = Object.freeze({
@@ -1053,10 +1067,11 @@ function abortAutopilotRead() {
   autopilotRequest?.controller.abort();
   autopilotRequest = null;
 }
-function invalidateAutopilotStatus() {
+function invalidateAutopilotStatus(keepStop = false) {
   autopilotView++;
   abortAutopilotRead();
-  autopilotStatus = null;
+  autopilotStatus = autopilotStatusProof = null;
+  if (!keepStop) autopilotStopProof = null;
   renderAutopilotDetails(null);
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
@@ -1083,12 +1098,13 @@ function showAutopilotSaving() {
 }
 async function loadAutopilotStatus(manual = false) {
   let view = autopilotView;
-  const present = () => view === autopilotView && foregroundAutopilotView();
+  const proof = tg?.initData;
+  const present = () => view === autopilotView && proof === tg?.initData && foregroundAutopilotView();
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
   if (account?.mode !== "paper") {
     target.textContent = "Сводка доступна только на демосчёте.";
-    if (autopilotRequest || autopilotStatus) invalidateAutopilotStatus();
+    if (autopilotRequest || autopilotStatus || autopilotStopProof) invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
@@ -1096,7 +1112,7 @@ async function loadAutopilotStatus(manual = false) {
   if (autopilotSaving) { showAutopilotSaving(); return; }
   if (autopilotRequest?.view === view) return;
   if (manual) {
-    invalidateAutopilotStatus();
+    invalidateAutopilotStatus(true);
     view = autopilotView;
   }
   const controller = new AbortController();
@@ -1116,6 +1132,8 @@ async function loadAutopilotStatus(manual = false) {
     if (sheet.open && sheet.querySelector("#autopilotConfirm") &&
         (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
     autopilotStatus = status;
+    autopilotStatusProof = proof;
+    autopilotStopProof = status.paper_control === true && status.enabled === true ? proof : null;
     renderAutopilotDetails(status);
     updateAutopilotAvailability();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
@@ -1141,11 +1159,13 @@ async function loadAutopilotStatus(manual = false) {
       };
       if (pair === focusedPair) button.focus({preventScroll:true});
     }
-  } catch {
+  } catch (error) {
     if (present()) {
-      invalidateAutopilotStatus();
+      invalidateAutopilotStatus(error?.temporaryReadFailure === true);
       view = autopilotView;
-      target.textContent = "Статус недоступен";
+      target.textContent = autopilotControlIntent() === "stop"
+        ? "Статус недоступен. Доступна только остановка демо-автотрейда."
+        : "Статус недоступен";
     }
   } finally {
     clearTimeout(timeout);
@@ -1158,9 +1178,9 @@ $("autopilotRefresh").onclick = () => {
   void loadAutopilotStatus(true);
 };
 $("autopilotToggle").onclick = () => {
-  const snapshot = autopilotStatus, view = autopilotView;
-  if (!paperAutopilotControlView() || snapshot?.paper_control !== true || autopilotSaving) return;
-  const enabled = !snapshot.enabled;
+  const intent = autopilotControlIntent(), view = autopilotView, proof = tg?.initData;
+  if (!intent || autopilotSaving) return;
+  const enabled = intent === "start";
   if (enabled && autopilotStartBlocked()) {
     updateAutopilotAvailability();
     return;
@@ -1189,9 +1209,8 @@ $("autopilotToggle").onclick = () => {
         toast("Подтверждение запуска устарело. Откройте его заново.");
         return;
       }
-      if (view !== autopilotView || !paperAutopilotControlView() || autopilotSaving ||
-          autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
-          (enabled && autopilotStartBlocked())) {
+      if (view !== autopilotView || proof !== tg?.initData || autopilotSaving ||
+          autopilotControlIntent() !== intent || (enabled && autopilotStartBlocked())) {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
       }
       autopilotSaving = true;
@@ -1201,7 +1220,7 @@ $("autopilotToggle").onclick = () => {
       $("autopilotCancel").textContent = "Закрыть";
       abortAutopilotRead();
       autopilotView++;
-      autopilotStatus = null;
+      autopilotStatus = autopilotStatusProof = autopilotStopProof = null;
       renderAutopilotDetails(null);
       updateAutopilotToggle();
       // Older Telegram WebViews have AbortController but no AbortSignal.timeout.

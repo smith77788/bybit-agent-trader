@@ -1237,14 +1237,19 @@ $("autopilotToggle").onclick = () => {
       // Older Telegram WebViews have AbortController but no AbortSignal.timeout.
       const controller = new AbortController();
       const deadline = setTimeout(() => controller.abort(), AUTOPILOT_WRITE_TIMEOUT_MS);
+      // Navigation does not cancel an admitted Paper write. A changed Telegram
+      // proof, however, must not inherit the previous proof's receipt or 403.
+      const receiptCurrent = () => proof === tg?.initData;
       try {
-        const result = await api("autopilot", {enabled}, {signal: controller.signal});
+        const result = await api("autopilot", {enabled}, {signal: controller.signal, current: receiptCurrent});
+        if (!receiptCurrent()) return;
         if (result?.paper_control !== true || result.enabled !== enabled)
           throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
         if (active()) sheet.close();
         toast(enabled ? "Настройка демо-автотрейда включена. Фоновый запуск не подтверждён." : "Настройка демо-автотрейда выключена.");
       } catch (e) {
         // A lost reply is not evidence that the request failed. Do not replay it.
+        if (!receiptCurrent()) return;
         if (active()) sheet.close();
         toast("Проверьте статус перед повтором: " + e.message);
       } finally {

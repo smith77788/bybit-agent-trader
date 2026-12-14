@@ -989,6 +989,31 @@ function updateAutopilotToggle() {
   const label = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
   if (b.textContent !== label) b.textContent = label;
 }
+const AUTOPILOT_TICK_OUTCOMES = Object.freeze({
+  disabled: "Настройка выключена, рынок не проверялся",
+  risk_paused: "Пауза по риску, рынок не проверялся",
+  position_limit: "Достигнут лимит позиций",
+  daily_limit: "Достигнут дневной лимит",
+  no_candidates: "Нет подходящих кандидатов",
+  no_entry: "Нет подтверждённого входа",
+  partial: "Часть проверок не завершилась",
+  data_unavailable: "Данные для прохода недоступны",
+  control_changed: "Проход остановлен после изменения настроек",
+  recorded_order: "Демо-заявка записана в журнал",
+  outcome_unknown: "Итог демо-действия неизвестен. Проверьте журнал",
+});
+function autopilotTickLine(status) {
+  const r = status.last_tick;
+  const label = "Последний сохранённый проход";
+  if (!r || !Object.prototype.hasOwnProperty.call(AUTOPILOT_TICK_OUTCOMES, r.outcome) ||
+      !Number.isFinite(r.finished_at) || r.finished_at <= 0 || r.finished_at > 8.64e12 ||
+      !Number.isSafeInteger(r.checked) || !Number.isSafeInteger(r.candidates) ||
+      r.checked < 0 || r.checked > r.candidates || r.candidates > 25)
+    return line(label, "Нет подтверждённой записи");
+  const summary = AUTOPILOT_TICK_OUTCOMES[r.outcome] + " · " + date(r.finished_at) +
+    (r.candidates ? " · проверено " + r.checked + " из " + r.candidates : "");
+  return line(label, summary);
+}
 const autopilotNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 6 });
 function renderAutopilotDetails(status) {
   const rules = $("autopilotRules"), values = $("autopilotRuleValues"), receipt = $("autopilotReceipt");
@@ -1089,6 +1114,7 @@ async function loadAutopilotStatus(manual = false) {
     target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
+      ${status.paper_control === true ? autopilotTickLine(status) : ""}
       ${status.paper_control === true && autopilotAccountReady() ? pairLinks : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {

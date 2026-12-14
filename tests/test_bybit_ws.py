@@ -350,6 +350,6 @@ def test_paper_check_exits_requests_only_needed_minutes(tmp_path: Path):
     ex.market_order("BTCUSDT", "Buy", 0.1, 90, 120, "a")
     ex.last_check = int(time.time() * 1000) - 5 * 60_000
     ex.check_exits()
-    assert m.limits == [7]                             # 5 минут + 2, а не 500
+    assert m.limits == [8]                             # 5 минут + запас, а не 500
     ex.check_exits()
     assert m.limits[-1] == 3

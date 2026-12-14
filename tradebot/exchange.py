@@ -77,6 +77,22 @@ class CandlesUnavailable(ExchangeError):
         super().__init__(f"{BYBIT_DENIED} Запросы свечей на паузе ещё {seconds} с.")
 
 
+EXCHANGE_BUSY = "Биржа Bybit сейчас не отвечает или ограничила частоту запросов. Данные обновятся через несколько секунд."
+
+
+def exchange_unreachable(exc: BaseException) -> bool:
+    """Временный сбой связи с Bybit: таймаут, обрыв, лимит частоты, «retries exceeded». Не ошибка кода."""
+    import requests
+    from pybit.exceptions import InvalidRequestError
+    if isinstance(exc, (requests.exceptions.RequestException, TimeoutError, ConnectionError)):
+        return True
+    if isinstance(exc, FailedRequestError):
+        return True
+    if isinstance(exc, InvalidRequestError):
+        return getattr(exc, "status_code", None) in (10006, 10016, 10018) or "rate limit" in str(exc).lower()
+    return False
+
+
 def denied(exc: Exception) -> bool:
     return isinstance(exc, CandlesUnavailable) or (isinstance(exc, FailedRequestError) and exc.status_code == 403)
 
@@ -114,6 +130,7 @@ class BybitExchange:
         self._instruments: dict[str, tuple[float, Instrument]] = {}
         self._kline_lock = threading.Lock()
         self._kline_retry_at = 0.0
+        self._init_caches()
         self.stream = None     # bybit_ws.PublicStream: живые тикеры/свечи
         self.private = None    # bybit_ws.PrivateStream: позиции/ордера/исполнения/кошелёк
         self._all_instruments: tuple[float, list[dict]] | None = None
@@ -122,12 +139,47 @@ class BybitExchange:
         self.stream, self.private = public, private
 
     def _live(self, symbol: str) -> dict | None:
-        st = self.stream
+        st = getattr(self, "stream", None)
         return st.ticker(symbol) if st is not None else None
 
     def _watch(self, symbol: str) -> None:
-        if self.stream is not None:
+        if getattr(self, "stream", None) is not None:
             self.stream.watch(symbol)
+
+    # ---------- короткий кэш публичных данных ----------
+    # Один экран Mini App, сопровождение позиций, автотрейд и сканер спрашивают одни и те же цены и свечи
+    # почти одновременно. Без кэша каждый такой вопрос — отдельный поход на биржу (~250 мс) и лишний
+    # расход лимита запросов Bybit. Кэш живёт секунды, поэтому решения по-прежнему идут по свежим данным.
+    PRICE_TTL = 2.0
+    TICKERS_TTL = 2.0
+    CANDLES_TTL = {"1": 2.0}
+    CANDLES_TTL_DEFAULT = 5.0
+
+    def _init_caches(self):
+        self._memo: dict = {}
+        self._memo_guard = threading.Lock()
+        self._memo_locks: dict = {}
+
+    def _remember(self, key, ttl: float, fetch):
+        """Вернуть свежее значение из кэша или получить его один раз для всех одновременных вызовов."""
+        if not hasattr(self, "_memo"):
+            self._init_caches()
+        hit = self._memo.get(key)
+        if hit and hit[0] > time.monotonic():
+            return hit[1]
+        with self._memo_guard:
+            lock = self._memo_locks.setdefault(key, threading.Lock())
+        with lock:
+            hit = self._memo.get(key)
+            if hit and hit[0] > time.monotonic():
+                return hit[1]
+            value = fetch()
+            if len(self._memo) > 256:
+                now = time.monotonic()
+                for k in [k for k, v in self._memo.items() if v[0] <= now]:
+                    self._memo.pop(k, None)
+            self._memo[key] = (time.monotonic() + ttl, value)
+            return value
 
     def _klines(self, **params):
         # Пауза только для истории свечей. Не задерживаем закрытие позиций и отмену ордеров.
@@ -149,6 +201,14 @@ class BybitExchange:
 
     # ---------- рыночные данные (публичные) ----------
     def candles(self, symbol: str, interval: str, limit: int = 400, end_ms: int | None = None) -> list[Candle]:
+        if end_ms is not None:     # история для бэктеста не кэшируется
+            return self._candles(symbol, interval, limit, end_ms)
+        ttl = self.CANDLES_TTL.get(interval, self.CANDLES_TTL_DEFAULT)
+        rows = self._remember(("candles", symbol, interval, limit), ttl,
+                              lambda: self._candles(symbol, interval, limit, None))
+        return list(rows)
+
+    def _candles(self, symbol: str, interval: str, limit: int, end_ms: int | None) -> list[Candle]:
         out: list[Candle] = []
         end = end_ms
         while len(out) < limit:
@@ -169,15 +229,27 @@ class BybitExchange:
 
     def ticker(self, symbol: str) -> dict:
         """Полный тикер V5 (lastPrice, markPrice, indexPrice, fundingRate, openInterest, bid1/ask1 и т.д.).
-        Из WebSocket, если поток жив и символ подписан; иначе REST и подписка на будущее."""
+        Из WebSocket, если поток жив и символ подписан; иначе REST (с коротким кэшем) и подписка на будущее."""
         live = self._live(symbol)
         if live and live.get("lastPrice"):
             return dict(live, source="ws")
-        r = self._ok(self.http.get_tickers(category=CATEGORY, symbol=symbol))["list"][0]
+
+        def fetch():
+            return self._ok(self.http.get_tickers(category=CATEGORY, symbol=symbol))["list"][0]
+        r = self._remember(("ticker", symbol), self.PRICE_TTL, fetch)
         self._watch(symbol)
         return dict(r, source="rest")
 
     def last_price(self, symbol: str) -> float:
+        live = self._live(symbol)
+        if live and live.get("lastPrice"):
+            return float(live["lastPrice"])
+        hit = getattr(self, "_memo", {}).get(("tickers",))
+        if hit and hit[0] > time.monotonic():   # свежий общий список тикеров уже есть — без похода на биржу
+            for t in hit[1]:
+                if t.get("symbol") == symbol and t.get("lastPrice"):
+                    self._watch(symbol)
+                    return float(t["lastPrice"])
         return float(self.ticker(symbol)["lastPrice"])
 
     def funding_rate(self, symbol: str) -> float | None:
@@ -358,7 +430,8 @@ class BybitExchange:
 
     # ---------- расширенные действия для агента-трейдера
     def tickers(self) -> list[dict]:
-        return self._ok(self.http.get_tickers(category=CATEGORY))["list"]
+        return self._remember(("tickers",), self.TICKERS_TTL,
+                              lambda: self._ok(self.http.get_tickers(category=CATEGORY))["list"])
 
     def orderbook(self, symbol: str, depth: int = 25) -> dict:
         return self._ok(self.http.get_orderbook(category=CATEGORY, symbol=symbol, limit=depth))
@@ -536,18 +609,39 @@ class PaperExchange:
     def _upnl(self, p: Position, px: float) -> float:
         return (px - p.entry) * p.qty * (1 if p.side == "Buy" else -1)
 
-    def equity(self) -> float:
+    def _snapshot(self) -> tuple[float, list[Position]]:
         with self.lock:
-            return self.cash + sum(self._upnl(p, self.m.last_price(p.symbol)) for p in self.pos.values())
+            return self.cash, [Position(**asdict(p)) for p in self.pos.values()]
+
+    # Цены запрашиваем вне self.lock: поход на биржу не должен держать замок, иначе экран счёта
+    # ждёт минутное сопровождение позиций (и наоборот).
+    def _prices(self, symbols) -> dict[str, float]:
+        """Цены открытых позиций: при нескольких позициях — одним запросом всех тикеров (он же кэш экрана рынков)."""
+        symbols = list(dict.fromkeys(symbols))
+        out: dict[str, float] = {}
+        if len(symbols) > 1 and isinstance(self.m, BybitExchange):
+            try:
+                for t in self.m.tickers():
+                    if t.get("symbol") in symbols and t.get("lastPrice"):
+                        out[t["symbol"]] = float(t["lastPrice"])
+            except Exception:
+                out = {}
+        for sym in symbols:
+            if sym not in out:
+                out[sym] = self.m.last_price(sym)
+        return out
+
+    def equity(self) -> float:
+        cash, pos = self._snapshot()
+        px = self._prices(p.symbol for p in pos)
+        return cash + sum(self._upnl(p, px[p.symbol]) for p in pos)
 
     def positions(self) -> list[Position]:
-        with self.lock:
-            out = []
-            for p in self.pos.values():
-                q = Position(**asdict(p))
-                q.unrealized = self._upnl(p, self.m.last_price(p.symbol))
-                out.append(q)
-            return out
+        _, out = self._snapshot()
+        px = self._prices(q.symbol for q in out)
+        for q in out:
+            q.unrealized = self._upnl(q, px[q.symbol])
+        return out
 
     def market_order(self, symbol, side, qty, stop, take_profit, link_id, *, validate=None):
         if stop <= 0:
@@ -596,12 +690,20 @@ class PaperExchange:
     def check_exits(self) -> list[dict]:
         """Проверить срабатывание стопов/тейков по минутным свечам с прошлой проверки."""
         events = []
+        now = int(time.time() * 1000)
+        with self.lock:
+            since = self.last_check
+            symbols = [p.symbol for p in self.pos.values()]
+        # Свечи грузим без замка и только за минуты с прошлой проверки (обычно 2–3, а не 500).
+        need = min(500, max(3, (now - since) // 60_000 + 3))
+        fetched = {sym: self.m.candles(sym, "1", need) for sym in symbols}
         with self.lock, self._persist_change():
-            now = int(time.time() * 1000)
-            # Нужны только минуты с прошлой проверки (+2 на границы), а не 500 свечей на каждую позицию.
-            need = min(500, max(3, math.ceil((now - min(self.last_check, now)) / 60_000) + 2))
+            if self.last_check != since:   # параллельная проверка уже прошла по этим минутам
+                return events
             for p in list(self.pos.values()):
-                bars = [c for c in self.m.candles(p.symbol, "1", need) if c.ts + 60_000 > self.last_check]
+                if p.symbol not in fetched:   # позиция открыта только что, проверим в следующую минуту
+                    continue
+                bars = [c for c in fetched[p.symbol] if c.ts + 60_000 > self.last_check]
                 for c in bars:
                     long = p.side == "Buy"
                     if c.ts + 60_000 <= p.opened:

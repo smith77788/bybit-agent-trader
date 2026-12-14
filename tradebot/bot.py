@@ -21,7 +21,7 @@ from . import trade_log
 from . import market_api
 from .agents import REGIMES_RU
 from .engine import Engine
-from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
+from .exchange import BYBIT_DENIED, EXCHANGE_BUSY, CandlesUnavailable, denied, exchange_unreachable
 from .trader_agent import TraderAgent
 from . import webapp
 
@@ -55,6 +55,13 @@ def guard(fn):
             if denied(e):
                 if target:
                     await target.reply_text(str(e) if isinstance(e, CandlesUnavailable) else BYBIT_DENIED)
+                return
+            if "message is not modified" in str(e).lower():   # повторное нажатие той же кнопки — не ошибка
+                return
+            if exchange_unreachable(e):
+                log.warning("handler: биржа не ответила: %s", e)
+                if target:
+                    await target.reply_text("⚠️ " + EXCHANGE_BUSY + " Повторите команду чуть позже.")
                 return
             log.exception("handler error")
             if target:
@@ -651,6 +658,9 @@ async def _report_denial(ctx, source: str, exc: Exception):
     await notify(ctx, f"⚠️ {detail} {E(message)} /diag")
 
 
+MANAGE_FAILS = {"n": 0, "next_alert": 0.0}
+
+
 async def job_manage(ctx: ContextTypes.DEFAULT_TYPE):
     try:
         for m in await run(ENG.manage):
@@ -658,9 +668,20 @@ async def job_manage(ctx: ContextTypes.DEFAULT_TYPE):
         for m in await run(AGENT.mission_tick):
             await notify(ctx, E(m))
         await send_trade_cards(ctx)
+        MANAGE_FAILS["n"] = 0
     except Exception as e:
         if denied(e):
             return await _report_denial(ctx, "manage", e)
+        if exchange_unreachable(e):
+            # Разовый таймаут или лимит частоты Bybit — повторим через минуту, не пугая владельца.
+            # Предупреждаем, только если биржа молчит 3 минуты подряд, и не чаще раза в 10 минут.
+            MANAGE_FAILS["n"] += 1
+            log.warning("manage: биржа не ответила (%s подряд): %s", MANAGE_FAILS["n"], e)
+            if MANAGE_FAILS["n"] >= 3 and time.time() >= MANAGE_FAILS["next_alert"]:
+                MANAGE_FAILS["next_alert"] = time.time() + 600
+                await notify(ctx, f"⚠️ Bybit не отвечает уже {MANAGE_FAILS['n']} мин. Сопровождение позиций "
+                                  "повторяется каждую минуту. Проверьте позиции на бирже. /diag")
+            return
         log.exception("manage failed")
         await notify(ctx, f"⚠️ Ошибка сопровождения позиций: {E(str(e))[:500]}")
 
@@ -689,6 +710,9 @@ async def job_autopilot(ctx: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         if denied(e):
             return
+        if exchange_unreachable(e):
+            log.warning("autopilot: биржа не ответила: %s", e)
+            return
         log.exception("autopilot failed")
 
 
@@ -696,6 +720,7 @@ def main():
     global S, ENG, AGENT, AUTO, APP
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("apscheduler").setLevel(logging.WARNING)   # без двух строк «Running job» каждую минуту
     S = config.load()
     ENG = Engine(S)
     AGENT = TraderAgent(ENG)
@@ -756,5 +781,13 @@ def main():
                 await app_.bot.send_message(uid, f"🤖 Бот {webapp.release()} запущен. {MODE_RU[S.mode]}. /app · /diag · /help")
             except Exception:
                 log.exception("hello failed")
+    async def bye(app_):
+        # Корректно останавливаем Mini App сервер: фоновые задачи (оповещения и т.п.) завершаются,
+        # а не «Task was destroyed but it is pending» при каждом перезапуске.
+        runner = app_.bot_data.get("web")
+        if runner is not None:
+            await runner.cleanup()
+
     app.post_init = hello
+    app.post_shutdown = bye
     app.run_polling(allowed_updates=Update.ALL_TYPES)

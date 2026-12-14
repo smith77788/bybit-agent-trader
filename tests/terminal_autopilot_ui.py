@@ -87,6 +87,14 @@ async def check():
             flags.update(held=False,enabled=True)
             await page.click("body > nav [data-go=lab]")
             await page.get_by_text("Разрешён настройками").wait_for()
+            flags["limits"] = {"paper_control": True}
+            await page.click("#autopilotRefresh")
+            await page.get_by_text("Нет подтверждённой записи", exact=True).wait_for()
+            flags["limits"]["last_tick"] = {"outcome":"outcome_unknown","finished_at":1760000000,
+                                             "candidates":4,"checked":3}
+            await page.click("#autopilotRefresh")
+            await page.get_by_text("Итог демо-действия неизвестен", exact=False).wait_for()
+            await page.get_by_text("проверено 3 из 4", exact=False).wait_for()
             for width,height in [(320,667),(390,844),(430,932),(1280,840)]:
                 await page.set_viewport_size({"width":width,"height":height})
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")

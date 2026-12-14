@@ -59,7 +59,7 @@ let chartOpenedFromLab = false;
 let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
-  accountBusy = false,
+  accountRequest = null,
   marketBusy = false,
   chartRequest = 0,
   bookRequest = 0,
@@ -336,15 +336,23 @@ function choose(sym, target = "trade", preserveScroll = false) {
   navigation(target, preserveScroll);
 }
 
+function retireAccountRead() {
+  const request = accountRequest;
+  accountRequest = null;
+  lastState = 0;
+  request?.abort();
+}
 async function loadState() {
-  if (accountBusy) return;
-  accountBusy = true;
+  if (accountRequest || autopilotPageSuspended || terminalLocked) return;
   const autopilotWasReady = autopilotAccountReady();
   // Telegram WebViews without AbortSignal.timeout still need a bounded read.
   const controller = new AbortController();
+  accountRequest = controller;
+  const current = () => accountRequest === controller && !autopilotPageSuspended;
   const deadline = setTimeout(() => controller.abort(), 20000);
   try {
-    const snapshot = await api("state", undefined, {signal:controller.signal});
+    const snapshot = await api("state", undefined, {signal: controller.signal, current});
+    if (!current()) return;
     if (!Object.prototype.hasOwnProperty.call(modes, snapshot.mode) || !Array.isArray(snapshot.symbols))
       throw Error("Не получено состояние счёта");
     account = snapshot;
@@ -360,6 +368,7 @@ async function loadState() {
     }
     if (tab === "trade" && tool === "positions") renderTool();
   } catch (e) {
+    if (!current()) return;
     stateError = "Состояние счёта не обновлено. " + e.message;
     if (terminalLocked) return;
     if (!account) {
@@ -372,8 +381,10 @@ async function loadState() {
     else if (tab === "lab") loadAutopilotStatus();
   } finally {
     clearTimeout(deadline);
-    accountBusy = false;
-    warnings();
+    if (accountRequest === controller) {
+      accountRequest = null;
+      warnings();
+    }
   }
 }
 async function loadMarkets() {
@@ -1053,6 +1064,9 @@ function invalidateAutopilotStatus() {
 function suspendAutopilotPage() {
   if (autopilotPageSuspended) return;
   autopilotPageSuspended = true;
+  // A prior visit's response cannot authorize a new Paper Start or change
+  // access on return. Resume gets a new snapshot; Paper Stop remains allowed.
+  retireAccountRead();
   if (tab !== "lab") return;
   // Only retire this visit's read and unsubmitted confirmation.
   // An already-admitted write keeps its existing completion and reconciliation.

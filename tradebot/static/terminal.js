@@ -1107,6 +1107,15 @@ async function loadAutopilotStatus(manual = false) {
   const present = () => view === autopilotView && proof === tg?.initData && foregroundAutopilotView();
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
+  // A held read from an old proof must not reserve the new visit's refresh,
+  // and its visible receipt is not evidence for the new proof.
+  if ((autopilotRequest && autopilotRequest.proof !== proof) ||
+      (autopilotStatusProof && autopilotStatusProof !== proof) ||
+      (autopilotStopProof && autopilotStopProof !== proof)) {
+    invalidateAutopilotStatus();
+    view = autopilotView;
+    target.replaceChildren();
+  }
   if (account?.mode !== "paper") {
     target.textContent = "Сводка доступна только на демосчёте.";
     if (autopilotRequest || autopilotStatus || autopilotStopProof) invalidateAutopilotStatus();
@@ -1121,7 +1130,7 @@ async function loadAutopilotStatus(manual = false) {
     view = autopilotView;
   }
   const controller = new AbortController();
-  const request = {view, controller};
+  const request = {view, proof, controller};
   const timeout = setTimeout(() => controller.abort(), AUTOPILOT_READ_TIMEOUT_MS);
   autopilotRequest = request;
   refresh.disabled = true;

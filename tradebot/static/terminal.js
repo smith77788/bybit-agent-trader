@@ -211,6 +211,8 @@ async function api(path, body, options = {}) {
   }
   if (!r.ok || !data) {
     const error = Error(data?.error || "Ответ сервера недоступен · " + r.status);
+    error.httpStatus = r.status;
+    if (typeof data?.error === "string") error.apiError = data.error;
     error.temporaryReadFailure = body === undefined && r.status >= 500;
     throw error;
   }
@@ -1408,7 +1410,14 @@ $("experiment").onclick = async () => {
     const reading = await api("lab", {symbol: pair}, {current, signal: controller.signal});
     if (!validLabReport(reading) || reading.symbol !== pair) throw Error("Некорректный отчёт");
     if (current()) showLabReport(reading, pair);
-  } catch {
+  } catch (error) {
+    // The history lock rejects this exact conflict before dispatch. Any other
+    // conflict or incomplete response still leaves this request's result unknown.
+    if (error?.httpStatus === 409 && error.apiError === "Уже идёт расчёт на истории") {
+      if (current()) $("result").innerHTML = empty(
+        "Эта проверка не началась: уже идёт другой расчёт. Дождитесь его завершения.");
+      return;
+    }
     // A transport, gateway or invalid reply does not prove the calculation failed.
     // Keep the next user action read-only until a meaningful response is received.
     if (!terminalLocked) {

@@ -961,6 +961,9 @@ function paperAutopilotView() {
 }
 const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
 const AUTOPILOT_START_CONSENT_MAX_AGE_MS = 30_000;
+const AUTOPILOT_START_CONFIG_FIELDS = Object.freeze([
+  "scan_top", "max_positions", "max_orders_per_day", "min_turnover_musd", "max_spread_bps",
+]);
 function autopilotAccountStale() {
   const age = Date.now() - lastState;
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
@@ -1196,6 +1199,9 @@ $("autopilotToggle").onclick = () => {
     updateAutopilotAvailability();
     return;
   }
+  // Bind Start to the last observed configuration, not usage counters or Stop.
+  const observedConfig = enabled
+    ? AUTOPILOT_START_CONFIG_FIELDS.map(field => autopilotStatus[field]) : null;
   // Refreshing the account or scanner status must never renew this consent.
   const openedWall = Date.now(), openedMono = performance.now();
   const startConsentCurrent = () =>
@@ -1223,6 +1229,12 @@ $("autopilotToggle").onclick = () => {
       if (view !== autopilotView || proof !== tg?.initData || autopilotSaving ||
           autopilotControlIntent() !== intent || (enabled && autopilotStartBlocked())) {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
+      }
+      if (enabled && !AUTOPILOT_START_CONFIG_FIELDS.every(
+          (field, i) => Object.is(autopilotStatus[field], observedConfig[i]))) {
+        sheet.close();
+        toast("Настройки демо-автотрейда изменились. Подтвердите запуск заново.");
+        return;
       }
       autopilotSaving = true;
       showAutopilotSaving();

@@ -1124,6 +1124,12 @@ async function loadAutopilotStatus(manual = false) {
   try {
     const status = await api("autopilot", undefined, {signal: controller.signal, current: present});
     if (!present() || !paperAutopilotControlView()) return;
+    if (status?.paper_control !== true) {
+      invalidateAutopilotStatus();
+      view = autopilotView;
+      target.textContent = "Статус демо-автотрейда не подтверждён сервером.";
+      return;
+    }
     if (typeof status.enabled !== "boolean" ||
         ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error("Некорректный статус");

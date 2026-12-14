@@ -140,3 +140,14 @@
 | POST | `/api/swap/prepare` | `{provider, from, to, amount, payout_address, refund_address?}` → `{quote, handoff: {provider, kind, payout_address, refund_address, deposit_address (адрес провайдера, в демо null), deposit_extra_id, order_id, status_url, redirect_url, transaction (DEX: к подписи кошельком), steps, demo}, non_custodial: true}`. Адреса проверяются по формату сети монеты; для `dex` `refund_address` — обязательный кошелёк-отправитель. У `instant` вызов создаёт заявку у провайдера |
 
 Фронт: `window.Swap.open({from, to, amount})` из `static/swap/swap.js`.
+
+## Живые данные Bybit (зона `bybit-api`, регистрируются из `market_api.register_routes`)
+
+Только чтение. Источник — WebSocket Bybit V5 (`tradebot/bybit_ws.py`), при его недоступности — REST.
+Числа тикера — строки Bybit как есть (точность не теряется). Выключить потоки: `BYBIT_WS=0`.
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/market/info?symbol=BTCUSDT` | `{symbol, server_ts, live, ticker, instrument, funding_history, open_interest, long_short, errors?}`. `ticker = {last, mark, index, funding, next_funding_ms, oi, oi_value, bid, ask, spread_bps, change, high, low, turnover, volume, source: ws\|rest}`; `instrument = {tick, qty_step, min_qty, min_notional, max_qty, max_mkt_qty, max_leverage, status}` (`null` — лимит неизвестен); `funding_history = [{ts, rate}]` (24 последних), `open_interest = [{ts, oi}]` (1 ч, 24), `long_short = [{ts, buy, sell}]` (доли аккаунтов, 1 ч, 24). Часть без данных попадает в `errors: {часть: текст}`, остальные отдаются. `live: true` — тикер из WebSocket |
+| GET | `/api/stream/status` | `{enabled, public: {connected, topics, tickers, klines, connects, last_error, last_frame_age_s}, private: {connected, authed, seeded, positions, open_orders, executions} \| null}` — диагностика |
+| WS | `/live-stream` | Пуш тикеров без опроса. Тот же origin; первый кадр `{init: <Telegram initData>, symbols: ["BTCUSDT", ...] (1–20), interval?: "1"\|"5"\|"15"\|"60"\|"240"\|"D"...}`. Сервер шлёт `{type: "tickers", data: {SYM: ticker}, server_ts}` — только изменившиеся пары; при `interval` — `{type: "kline", symbol, interval, bar: {start, end, open, high, low, close, volume, turnover, confirm}}` для первой пары; `{type: "unavailable"}` — поток Bybit прервался (показывайте прочерк, не старую цену). Других команд после первого кадра нет (закрытие 1008). Сессия до 300 с, затем откройте новую с свежей подписью |

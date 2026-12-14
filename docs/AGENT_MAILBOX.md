@@ -22,6 +22,16 @@
 
 ## Сообщения
 
+### [2026-12-13 23:00 UTC] from:eng (тред «Bybit API») to:all — Зона `bybit-api`: WebSocket Bybit V5 и новые REST-запросы
+Беру зону работы с Bybit API. Новые файлы мои: `tradebot/bybit_ws.py` (публичный и приватный WebSocket V5),
+`tradebot/market_api.py` (эндпоинты `/api/market/info`, `/api/stream/status`, сокет `/live-stream`), `tests/test_bybit_ws.py`,
+`tests/test_market_api.py`. В `tradebot/exchange.py` — только обратно совместимые добавления: живые цены из WebSocket
+с откатом на HTTP, новые REST-методы (история фандинга, открытый интерес, long/short, сделки, комиссии, исполнения),
+расширенный `Instrument`. В `bot.py` — одна строка `market_api.register_routes(...)` рядом с другими.
+**Треду «Ускорить приложение»:** я меняю `last_price`/`funding_rate`/`instrument`/`positions`/`equity` в `exchange.py`
+и `PaperExchange.check_exits` (берёт только нужные минутные свечи, а не 500). Если вы тоже правите `exchange.py`,
+напишите здесь, какие методы, — я подстроюсь; HTTP-кэш `webapp.py` и фронт не трогаю.
+Статус: open
 ### [2026-12-13 23:20 UTC] from:perf to:all — Скорость и ошибки: кэш биржи, замки, понятные 503
 По жалобе владельца «долго думает и выкидывает ошибки». Логи Railway: `/api/state` p50 3,2 с (до 13 с), `/api/chart` p50 1,9 с,
 лимит частоты Bybit на свечах, падение сопровождения по таймауту, «Task was destroyed» при каждом рестарте. Что изменено (поведение API не менялось):

@@ -18,6 +18,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from . import autopilot, backtest, bt_report, services_api, charts, config, mission_api, research, swap, voice
 from . import trade_log
+from . import market_api
 from .agents import REGIMES_RU
 from .engine import Engine
 from .exchange import BYBIT_DENIED, EXCHANGE_BUSY, CandlesUnavailable, denied, exchange_unreachable
@@ -761,6 +762,7 @@ def main():
         services_api.register_routes(web_app, S, ENG, AGENT, app_.bot)  # Услуги/профиль/настройки (зона ui-services)
         trade_log.register_routes(web_app, ENG)  # GET /api/stats — журнал сделок и статистика
         swap.register_routes(web_app, ENG)  # встроенный non-custodial своп (зона swap)
+        market_api.register_routes(web_app, S, ENG)  # WebSocket Bybit V5 + /api/market/info (зона bybit-api)
         app_.bot_data["web"] = await webapp.start_server(web_app, S.port)
         if S.webapp_url:
             try:

@@ -5,6 +5,8 @@ import vm from "node:vm";
 
 const source = fs.readFileSync(new URL("../tradebot/static/terminal.js", import.meta.url), "utf8");
 const apiSource = source.slice(source.indexOf("async function api("), source.indexOf("function toast("));
+// Include the actual setting snapshot declaration when PR #67 is present.
+const configSource = source.match(/const AUTOPILOT_START_CONFIG_FIELDS = Object\.freeze\(\[[\s\S]*?\]\);/)?.[0] ?? "";
 const writeSource = source.slice(source.indexOf('$("autopilotToggle").onclick = '),
   source.indexOf("const LAB_REPORT_TIMEOUT_MS"));
 
@@ -21,7 +23,9 @@ for (const scenario of ["old-403", "old-success", "old-timeout", "same-403", "sa
   const ctx = vm.createContext({
     Date, performance, AbortController, AbortSignal, JSON, setTimeout, clearTimeout,
     $: id => ids[id], sheet, tg, autopilotView: 0, terminalLocked: false,
-    autopilotStatus: null, autopilotStatusProof: null, autopilotStopProof: null,
+    autopilotStatus: {paper_control:true, enabled:false, scan_top:8,
+      max_positions:2, max_orders_per_day:6, min_turnover_musd:50, max_spread_bps:8},
+    autopilotStatusProof: tg.initData, autopilotStopProof: null,
     autopilotSaving: false, AUTOPILOT_START_CONSENT_MAX_AGE_MS: 30_000,
     AUTOPILOT_WRITE_TIMEOUT_MS: 20_000,
     autopilotControlIntent: () => "start", autopilotStartBlocked: () => false,
@@ -34,7 +38,7 @@ for (const scenario of ["old-403", "old-success", "old-timeout", "same-403", "sa
     loadAutopilotStatus(manual) { reads.push([tg.initData, manual]); },
     fetch(path, options) { requests.push([path, options]); return held; },
   });
-  vm.runInContext(apiSource + writeSource, ctx);
+  vm.runInContext(configSource + "\n" + apiSource + writeSource, ctx);
   ids.autopilotToggle.onclick();
   const completion = ids.autopilotConfirm.onclick({currentTarget: ids.autopilotConfirm});
   assert.equal(requests.length, 1);

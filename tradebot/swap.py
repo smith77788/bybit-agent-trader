@@ -341,7 +341,14 @@ def register_routes(app, ENG, providers: list[SwapProvider] | None = None) -> Ag
         if not isinstance(body, dict):
             raise SwapError("Ожидается объект")
         req = agg.request(body.get("from"), body.get("to"), body.get("amount"))
-        return await agg.prepare(body.get("provider"), req, body.get("payout_address"), body.get("refund_address"))
+        provider_id = str(body.get("provider") or "")
+        provider = agg.providers.get(provider_id)
+        # Creating a handoff can send addresses or create an order with a third party.
+        # Read-only quotes and simulated handoffs remain available in Paper.
+        mode = getattr(getattr(ENG, "s", None), "mode", None)
+        if provider is not None and provider.demo is not True and mode not in ("testnet", "live"):
+            raise SwapError("В демо-режиме для реального обмена доступны только котировки", 409)
+        return await agg.prepare(provider_id, req, body.get("payout_address"), body.get("refund_address"))
 
     app.router.add_get("/api/swap/assets", assets)
     app.router.add_get("/api/swap/quotes", quotes)

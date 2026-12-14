@@ -80,7 +80,8 @@ class DemoReceipts:
     def read(self, owner: int, token: str) -> DemoReceipt | None:
         """Use only after authentication; never substitute an owner from client input."""
         key = self._key(owner, token)
-        with closing(self._connect()) as db:
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
             row = db.execute(
                 "SELECT state, claimed_at, settled_at, price"
                 " FROM manual_demo_receipts WHERE owner=? AND token_digest=?", key

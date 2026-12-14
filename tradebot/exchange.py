@@ -1,6 +1,8 @@
 """Подключение к Bybit (USDT-перпетуалы, category=linear) и бумажный (paper) брокер.
 
 BybitExchange: реальный mainnet или testnet через официальный SDK pybit.
+    Если подключены потоки `bybit_ws` (attach_streams), цены, фандинг, позиции и кошелёк берутся из WebSocket,
+    а при его недоступности — из REST, как раньше.
 PaperExchange: настоящие рыночные данные Bybit, но сделки только виртуальные (для прогона перед реальными деньгами).
 """
 from __future__ import annotations
@@ -29,8 +31,16 @@ class Instrument:
     min_qty: float
     tick: float
     min_notional: float = 5.0
+    max_qty: float = math.inf        # лимит лимитного ордера (lotSizeFilter.maxOrderQty)
+    max_mkt_qty: float = math.inf    # лимит рыночного ордера (lotSizeFilter.maxMktOrderQty)
+    max_leverage: float = 0.0        # 0 = неизвестно
+    min_price: float = 0.0
+    max_price: float = math.inf
+    status: str = "Trading"
 
-    def round_qty(self, q: float) -> float:
+    def round_qty(self, q: float, market: bool = True) -> float:
+        # Не больше биржевого лимита на один ордер: иначе Bybit отклонит заявку целиком.
+        q = min(q, self.max_mkt_qty if market else self.max_qty)
         steps = math.floor(q / self.qty_step + 1e-9)
         return round(steps * self.qty_step, 10)
 
@@ -91,16 +101,50 @@ def _fmt(x: float) -> str:
     return f"{x:.10f}".rstrip("0").rstrip(".")
 
 
+def _f(v, default: float = 0.0) -> float:
+    try:
+        return float(v) if v not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def instrument_from(r: dict) -> Instrument:
+    """Instrument из строки /v5/market/instruments-info (category=linear)."""
+    lot, pf, lev = r["lotSizeFilter"], r["priceFilter"], r.get("leverageFilter") or {}
+    return Instrument(r["symbol"], float(lot["qtyStep"]), float(lot["minOrderQty"]), float(pf["tickSize"]),
+                      _f(lot.get("minNotionalValue"), 5.0), _f(lot.get("maxOrderQty"), math.inf),
+                      _f(lot.get("maxMktOrderQty"), _f(lot.get("maxOrderQty"), math.inf)),
+                      _f(lev.get("maxLeverage")), _f(pf.get("minPrice")), _f(pf.get("maxPrice"), math.inf),
+                      r.get("status") or "Trading")
+
+
+INSTRUMENT_TTL = 6 * 3600   # шаг цены/лота у Bybit иногда меняется: перечитываем раз в 6 ч
+
+
 class BybitExchange:
     def __init__(self, key: str = "", secret: str = "", testnet: bool = False):
         from pybit.unified_trading import HTTP  # официальный SDK Bybit
         self.testnet = testnet
         self.http = HTTP(testnet=testnet, api_key=key or None, api_secret=secret or None,
                          recv_window=10000, max_retries=3, retry_delay=2)
-        self._instruments: dict[str, Instrument] = {}
+        self._instruments: dict[str, tuple[float, Instrument]] = {}
         self._kline_lock = threading.Lock()
         self._kline_retry_at = 0.0
         self._init_caches()
+        self.stream = None     # bybit_ws.PublicStream: живые тикеры/свечи
+        self.private = None    # bybit_ws.PrivateStream: позиции/ордера/исполнения/кошелёк
+        self._all_instruments: tuple[float, list[dict]] | None = None
+
+    def attach_streams(self, public=None, private=None) -> None:
+        self.stream, self.private = public, private
+
+    def _live(self, symbol: str) -> dict | None:
+        st = getattr(self, "stream", None)
+        return st.ticker(symbol) if st is not None else None
+
+    def _watch(self, symbol: str) -> None:
+        if getattr(self, "stream", None) is not None:
+            self.stream.watch(symbol)
 
     # ---------- короткий кэш публичных данных ----------
     # Один экран Mini App, сопровождение позиций, автотрейд и сканер спрашивают одни и те же цены и свечи
@@ -183,43 +227,136 @@ class BybitExchange:
         dedup = {c.ts: c for c in out}
         return [dedup[k] for k in sorted(dedup)][-limit:]
 
+    def ticker(self, symbol: str) -> dict:
+        """Полный тикер V5 (lastPrice, markPrice, indexPrice, fundingRate, openInterest, bid1/ask1 и т.д.).
+        Из WebSocket, если поток жив и символ подписан; иначе REST (с коротким кэшем) и подписка на будущее."""
+        live = self._live(symbol)
+        if live and live.get("lastPrice"):
+            return dict(live, source="ws")
+
+        def fetch():
+            return self._ok(self.http.get_tickers(category=CATEGORY, symbol=symbol))["list"][0]
+        r = self._remember(("ticker", symbol), self.PRICE_TTL, fetch)
+        self._watch(symbol)
+        return dict(r, source="rest")
+
     def last_price(self, symbol: str) -> float:
+        live = self._live(symbol)
+        if live and live.get("lastPrice"):
+            return float(live["lastPrice"])
         hit = getattr(self, "_memo", {}).get(("tickers",))
         if hit and hit[0] > time.monotonic():   # свежий общий список тикеров уже есть — без похода на биржу
             for t in hit[1]:
                 if t.get("symbol") == symbol and t.get("lastPrice"):
+                    self._watch(symbol)
                     return float(t["lastPrice"])
-
-        def fetch():
-            r = self._ok(self.http.get_tickers(category=CATEGORY, symbol=symbol))["list"][0]
-            return float(r["lastPrice"])
-        return self._remember(("price", symbol), self.PRICE_TTL, fetch)
+        return float(self.ticker(symbol)["lastPrice"])
 
     def funding_rate(self, symbol: str) -> float | None:
         try:
-            r = self._ok(self.http.get_tickers(category=CATEGORY, symbol=symbol))["list"][0]
-            return float(r.get("fundingRate") or 0)
+            return float(self.ticker(symbol).get("fundingRate") or 0)
         except Exception:
             return None
 
     def instrument(self, symbol: str) -> Instrument:
-        if symbol not in self._instruments:
+        item = self._instruments.get(symbol)
+        if item is None or time.monotonic() - item[0] > INSTRUMENT_TTL:
             r = self._ok(self.http.get_instruments_info(category=CATEGORY, symbol=symbol))["list"][0]
-            lot, pf = r["lotSizeFilter"], r["priceFilter"]
-            self._instruments[symbol] = Instrument(symbol, float(lot["qtyStep"]), float(lot["minOrderQty"]),
-                                                   float(pf["tickSize"]), float(lot.get("minNotionalValue") or 5))
-        return self._instruments[symbol]
+            item = self._instruments[symbol] = (time.monotonic(), instrument_from(r))
+        return item[1]
+
+    def instruments_all(self, ttl: float = 3600) -> list[dict]:
+        """Все USDT-перпетуалы с фильтрами (постранично, по 1000). Кэш на час."""
+        cached = self._all_instruments
+        if cached and time.monotonic() - cached[0] < ttl:
+            return cached[1]
+        rows, cursor = [], ""
+        for _ in range(10):
+            kw = dict(category=CATEGORY, limit=1000)
+            if cursor:
+                kw["cursor"] = cursor
+            res = self._ok(self.http.get_instruments_info(**kw))
+            rows += res.get("list", [])
+            cursor = res.get("nextPageCursor") or ""
+            if not cursor:
+                break
+        now = time.monotonic()
+        for r in rows:
+            try:
+                self._instruments[r["symbol"]] = (now, instrument_from(r))
+            except (KeyError, TypeError, ValueError):
+                pass
+        self._all_instruments = (now, rows)
+        return rows
+
+    # ---------- аналитика рынка (публичные REST V5)
+    def server_time_ms(self) -> int:
+        r = self._ok(self.http.get_server_time())
+        return int(r.get("timeNano", 0)) // 1_000_000 or int(r["timeSecond"]) * 1000
+
+    def funding_history(self, symbol: str, limit: int = 50) -> list[dict]:
+        """История ставок фандинга: [{ts, rate}], старые → новые."""
+        rows = self._ok(self.http.get_funding_rate_history(category=CATEGORY, symbol=symbol,
+                                                           limit=min(200, limit)))["list"]
+        return sorted(({"ts": int(r["fundingRateTimestamp"]), "rate": float(r["fundingRate"])} for r in rows),
+                      key=lambda x: x["ts"])
+
+    def open_interest(self, symbol: str, interval: str = "1h", limit: int = 48) -> list[dict]:
+        """Открытый интерес в монетах: [{ts, oi}], старые → новые. interval: 5min 15min 30min 1h 4h 1d."""
+        rows = self._ok(self.http.get_open_interest(category=CATEGORY, symbol=symbol, intervalTime=interval,
+                                                    limit=min(200, limit)))["list"]
+        return sorted(({"ts": int(r["timestamp"]), "oi": float(r["openInterest"])} for r in rows),
+                      key=lambda x: x["ts"])
+
+    def long_short_ratio(self, symbol: str, period: str = "1h", limit: int = 24) -> list[dict]:
+        """Доля аккаунтов в лонге/шорте: [{ts, buy, sell}], старые → новые."""
+        rows = self._ok(self.http.get_long_short_ratio(category=CATEGORY, symbol=symbol, period=period,
+                                                       limit=min(500, limit)))["list"]
+        return sorted(({"ts": int(r["timestamp"]), "buy": float(r["buyRatio"]), "sell": float(r["sellRatio"])}
+                       for r in rows), key=lambda x: x["ts"])
+
+    def recent_trades(self, symbol: str, limit: int = 60) -> list[dict]:
+        """Последние сделки ленты: [{ts, price, qty, side}], новые первыми."""
+        rows = self._ok(self.http.get_public_trade_history(category=CATEGORY, symbol=symbol,
+                                                           limit=min(1000, limit)))["list"]
+        return [{"ts": int(r["time"]), "price": float(r["price"]), "qty": float(r["size"]), "side": r["side"]}
+                for r in rows]
+
+    def risk_limits(self, symbol: str) -> list[dict]:
+        return self._ok(self.http.get_risk_limit(category=CATEGORY, symbol=symbol))["list"]
+
+    def mark_candles(self, symbol: str, interval: str, limit: int = 200) -> list[Candle]:
+        """Свечи цены маркировки (по ней срабатывают стопы и ликвидации). Объёма нет: volume = 0."""
+        rows = self._ok(self.http.get_mark_price_kline(category=CATEGORY, symbol=symbol, interval=interval,
+                                                       limit=min(1000, limit)))["list"]
+        return sorted((Candle(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), 0.0) for r in rows),
+                      key=lambda c: c.ts)
 
     # ---------- аккаунт (приватные) ----------
     def key_permissions(self) -> dict:
         return self._ok(self.http.get_api_key_information())
 
+    def _wallet(self) -> dict:
+        live = self.private.snapshot_wallet() if self.private is not None else None
+        if live:
+            return live
+        return self._ok(self.http.get_wallet_balance(accountType="UNIFIED"))["list"][0]
+
     def equity(self) -> float:
-        r = self._ok(self.http.get_wallet_balance(accountType="UNIFIED"))["list"][0]
-        return float(r["totalEquity"])
+        return float(self._wallet()["totalEquity"])
+
+    def _rest_positions(self) -> list[dict]:
+        return self._ok(self.http.get_positions(category=CATEGORY, settleCoin="USDT"))["list"]
+
+    def stream_seed(self) -> dict:
+        """Начальное состояние для PrivateStream: REST-снимок после подписки на приватные темы."""
+        return {"positions": self._rest_positions(),
+                "orders": self._ok(self.http.get_open_orders(category=CATEGORY, settleCoin="USDT"))["list"],
+                "wallet": self._ok(self.http.get_wallet_balance(accountType="UNIFIED"))["list"][0]}
 
     def positions(self) -> list[Position]:
-        rows = self._ok(self.http.get_positions(category=CATEGORY, settleCoin="USDT"))["list"]
+        live = self.private.snapshot_positions() if self.private is not None else None
+        rows = live if live is not None else self._rest_positions()
         out = []
         for p in rows:
             if float(p.get("size") or 0) == 0:
@@ -266,6 +403,31 @@ class BybitExchange:
     def closed_pnl(self, limit: int = 20) -> list[dict]:
         return self._ok(self.http.get_closed_pnl(category=CATEGORY, limit=limit))["list"]
 
+    def fee_rates(self, symbol: str = "") -> dict:
+        """Фактические комиссии аккаунта: {taker, maker} (доли, 0.00055 = 0.055%)."""
+        kw = dict(category=CATEGORY)
+        if symbol:
+            kw["symbol"] = symbol
+        rows = self._ok(self.http.get_fee_rates(**kw))["list"]
+        r = rows[0] if rows else {}
+        return {"taker": _f(r.get("takerFeeRate")), "maker": _f(r.get("makerFeeRate")), "symbol": r.get("symbol", symbol)}
+
+    def executions(self, symbol: str = "", limit: int = 50) -> list[dict]:
+        """Исполнения (fills) с комиссиями. Из WebSocket, если он жив, иначе REST /v5/execution/list."""
+        if self.private is not None and self.private.healthy():
+            rows = self.private.recent_executions(limit)
+            return [r for r in rows if not symbol or r.get("symbol") == symbol]
+        kw = dict(category=CATEGORY, limit=min(100, limit))
+        if symbol:
+            kw["symbol"] = symbol
+        return self._ok(self.http.get_executions(**kw))["list"]
+
+    def order_history(self, symbol: str = "", limit: int = 50) -> list[dict]:
+        kw = dict(category=CATEGORY, limit=min(50, limit))
+        if symbol:
+            kw["symbol"] = symbol
+        return self._ok(self.http.get_order_history(**kw))["list"]
+
     # ---------- расширенные действия для агента-трейдера
     def tickers(self) -> list[dict]:
         return self._remember(("tickers",), self.TICKERS_TTL,
@@ -275,10 +437,12 @@ class BybitExchange:
         return self._ok(self.http.get_orderbook(category=CATEGORY, symbol=symbol, limit=depth))
 
     def available_balance(self) -> float:
-        r = self._ok(self.http.get_wallet_balance(accountType="UNIFIED"))["list"][0]
-        return float(r.get("totalAvailableBalance") or 0)
+        return float(self._wallet().get("totalAvailableBalance") or 0)
 
     def open_orders(self) -> list[dict]:
+        live = self.private.snapshot_orders() if self.private is not None else None
+        if live is not None:
+            return live
         return self._ok(self.http.get_open_orders(category=CATEGORY, settleCoin="USDT"))["list"]
 
     def place(self, symbol: str, side: str, qty: float, order_type: str = "Market", price: float | None = None,
@@ -398,6 +562,43 @@ class PaperExchange:
 
     def instrument(self, s):
         return self.m.instrument(s)
+
+    # публичная аналитика — та же, что у настоящей биржи
+    def ticker(self, s):
+        return self.m.ticker(s)
+
+    def instruments_all(self, *a, **k):
+        return self.m.instruments_all(*a, **k)
+
+    def server_time_ms(self):
+        return self.m.server_time_ms()
+
+    def funding_history(self, *a, **k):
+        return self.m.funding_history(*a, **k)
+
+    def open_interest(self, *a, **k):
+        return self.m.open_interest(*a, **k)
+
+    def long_short_ratio(self, *a, **k):
+        return self.m.long_short_ratio(*a, **k)
+
+    def recent_trades(self, *a, **k):
+        return self.m.recent_trades(*a, **k)
+
+    def risk_limits(self, s):
+        return self.m.risk_limits(s)
+
+    def mark_candles(self, *a, **k):
+        return self.m.mark_candles(*a, **k)
+
+    def fee_rates(self, symbol=""):
+        return {"taker": self.fee, "maker": self.fee, "symbol": symbol, "paper": True}
+
+    def executions(self, symbol="", limit=50):
+        return []
+
+    def order_history(self, symbol="", limit=50):
+        return []
 
     def key_permissions(self):
         return {"paper": True}

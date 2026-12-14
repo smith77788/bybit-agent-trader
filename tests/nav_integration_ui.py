@@ -76,6 +76,35 @@ async def check(shots: Path | None):
             assert "Миссия" in trade_txt or "Позиции" in trade_txt, f"экран «Торговать» пуст: {trade_txt[:200]!r}"
             await snap("trade")
 
+            # Основной экран, не standalone preview: одинаковые условия до согласия
+            # для пресета и своей миссии; отмена не отправляет POST.
+            mission_starts = []
+            page.on("request", lambda r: mission_starts.append(r.url)
+                    if r.method == "POST" and r.url.endswith("/api/mission/start") else None)
+            trade = page.locator("#agent .ut-host")
+            await trade.get_by_role("tab", name="Миссия").click()
+            await trade.locator(".preset").first.wait_for()
+            mission_copy = await trade.inner_text()
+            assert "фактический убыток может быть больше" in mission_copy
+            assert "Достижение цели не гарантировано" in mission_copy
+            assert "максимальный убыток" not in mission_copy
+            for custom in (False, True):
+                if custom:
+                    await trade.locator('[data-m="budget"]').fill("5")
+                    await trade.locator('[data-m="target"]').fill("50")
+                    await trade.get_by_role("button", name="Запустить миссию").click()
+                else:
+                    await trade.locator(".preset").first.click()
+                dialog = page.get_by_role("dialog")
+                await dialog.wait_for()
+                consent_copy = await dialog.inner_text()
+                assert "Фактический убыток может превысить бюджет" in consent_copy
+                assert "достижение цели не гарантировано" in consent_copy
+                assert "максимальный убыток" not in consent_copy
+                await dialog.get_by_role("button", name="Отмена").click()
+                await dialog.wait_for(state="hidden")
+            assert not mission_starts, mission_starts
+
             # Активы → UITrade.assets монтируется в #account.
             await page.click(f'{BAR} [data-go="account"]')
             await page.wait_for_selector("#account:not([hidden]) .ut-host.uit")

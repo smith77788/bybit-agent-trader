@@ -27,6 +27,9 @@ jobs:
           cat > "$work/Dockerfile" <<'DOCKERFILE'
           FROM mcr.microsoft.com/playwright/python:v1.57.0-noble@sha256:3de745b23fc4b33fccbcb3f592ee52dd5c80ce79f19f839c825ce23364e403c1
           WORKDIR /deps
+          RUN apt-get update \
+            && apt-get install -y --no-install-recommends python3-venv \
+            && rm -rf /var/lib/apt/lists/*
           COPY requirements.txt requirements-dev.txt ./
           RUN python3 -m venv /opt/ci && /opt/ci/bin/pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt playwright==1.57.0
           ENV PATH="/opt/ci/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

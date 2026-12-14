@@ -1031,10 +1031,15 @@ const AUTOPILOT_TICK_OUTCOMES = Object.freeze({
 function autopilotTickLine(status) {
   const r = status.last_tick;
   const label = "Последний сохранённый проход";
-  if (!r || !Object.prototype.hasOwnProperty.call(AUTOPILOT_TICK_OUTCOMES, r.outcome) ||
-      !Number.isFinite(r.finished_at) || r.finished_at <= 0 || r.finished_at > 8.64e12 ||
+  // Render only a receipt the worker could have saved. Optional malformed
+  // history never changes the independently confirmed Start/Stop setting.
+  if (!r || typeof r !== "object" || Array.isArray(r) || typeof r.outcome !== "string" ||
+      !Object.prototype.hasOwnProperty.call(AUTOPILOT_TICK_OUTCOMES, r.outcome) ||
+      !Number.isFinite(r.started_at) || r.started_at <= 0 ||
+      !Number.isFinite(r.finished_at) || r.finished_at < r.started_at || r.finished_at > 8.64e12 ||
       !Number.isSafeInteger(r.checked) || !Number.isSafeInteger(r.candidates) ||
-      r.checked < 0 || r.checked > r.candidates || r.candidates > 25)
+      r.checked < 0 || r.checked > r.candidates || r.candidates > 25 ||
+      (r.outcome === "recorded_order" && r.checked === 0))
     return line(label, "Нет подтверждённой записи");
   const summary = AUTOPILOT_TICK_OUTCOMES[r.outcome] + " · " + date(r.finished_at) +
     (r.candidates ? " · проверено " + r.checked + " из " + r.candidates : "");

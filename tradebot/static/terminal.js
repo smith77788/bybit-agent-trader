@@ -1362,8 +1362,9 @@ function labReadRetry(target, message, label, current, restoreFocus = false) {
   focusLabReadResult(target, retry, restoreFocus);
 }
 async function lastExperiment(restoreFocus) {
-  const pair = symbol, id = ++labRequest;
-  const current = () => id === labRequest && labReportVisible(pair);
+  const pair = symbol, id = ++labRequest, proof = tg?.initData;
+  const sameVisit = () => id === labRequest && labReportVisible(pair);
+  const current = () => sameVisit() && proof === tg?.initData;
   abortLabRead();
   const controller = new AbortController();
   labRead = controller;
@@ -1390,6 +1391,12 @@ async function lastExperiment(restoreFocus) {
   } finally {
     clearTimeout(deadline);
     if (labRead === controller) labRead = null;
+    // Only a still-open, unsuperseded read transfers to the current proof.
+    // The old reply (including a denial) is never rendered or authoritative.
+    if (sameVisit() && proof !== tg?.initData) {
+      if (tg?.initData) refreshLabReport(restoreFocus);
+      else target.replaceChildren();
+    }
   }
 }
 $("experiment").onclick = async () => {

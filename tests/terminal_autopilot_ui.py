@@ -1,6 +1,7 @@
 """Browser smoke for the demo autopilot dashboard. No order or setting writes."""
 import asyncio
 import json
+import os
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +16,7 @@ async def check():
         app, engine, _ = terminal_app(Path(root))
         async with TestServer(app) as server, async_playwright() as pw:
             url = str(server.make_url("/"))
-            browser = await pw.chromium.launch(executable_path=shutil.which("chromium"))
+            browser = await pw.chromium.launch(executable_path=os.environ.get("CHROME_BIN") or shutil.which("chromium"))
             page = await browser.new_page(viewport={"width":320,"height":667}, is_mobile=True, has_touch=True)
             page.set_default_timeout(4500)
             errors, traffic = [], []
@@ -35,10 +36,10 @@ async def check():
                     if flags["failed"]:
                         return await r.fulfill(status=503,json={"error":"no data"})
                     if flags["bad"]:
-                        return await r.fulfill(json={"enabled":"false"})
+                        return await r.fulfill(json={"enabled":"false","paper_control":True})
                     return await r.fulfill(json={"enabled":flags["enabled"],"max_positions":2,
                         "max_orders_per_day":6,"orders_today":1,"min_turnover_musd":50,
-                        "scan_top":8,"max_spread_bps":8,"positions":[], **flags["limits"]})
+                        "scan_top":8,"max_spread_bps":8,"positions":[],"paper_control":True, **flags["limits"]})
                 if r.request.url.startswith("https://telegram.org/"):
                     return await r.fulfill(content_type="application/javascript",body=
                         "window.Telegram={WebApp:{ready(){},expand(){},initData:"+auth+"}}")
@@ -90,16 +91,32 @@ async def check():
             flags["limits"] = {"paper_control": True}
             await page.click("#autopilotRefresh")
             await page.get_by_text("Нет подтверждённой записи", exact=True).wait_for()
-            flags["limits"]["last_tick"] = {"outcome":"outcome_unknown","finished_at":1760000000,
-                                             "candidates":4,"checked":3}
+            valid_tick = {"outcome":"outcome_unknown","started_at":1759999990,
+                          "finished_at":1760000000,"candidates":4,"checked":3}
+            flags["limits"]["last_tick"] = valid_tick
             await page.click("#autopilotRefresh")
             await page.get_by_text("Итог демо-действия неизвестен", exact=False).wait_for()
             await page.get_by_text("проверено 3 из 4", exact=False).wait_for()
-            for width,height in [(320,667),(390,844),(430,932),(1280,840)]:
+            invalid = [
+                {**valid_tick, "outcome":["recorded_order"]},
+                {**valid_tick, "started_at":None},
+                {**valid_tick, "started_at":1760000005},
+                {**valid_tick, "outcome":"recorded_order", "checked":0},
+            ]
+            for (width,height), bad_tick in zip([(320,667),(390,844),(430,932),(1280,840)], invalid):
                 await page.set_viewport_size({"width":width,"height":height})
+                flags["limits"]["last_tick"] = bad_tick
+                await page.click("#autopilotRefresh")
+                await page.get_by_text("Нет подтверждённой записи", exact=True).wait_for()
+                assert await page.locator("#autopilotToggle").is_enabled()
+                assert "Остановить" in await page.locator("#autopilotToggle").inner_text()
+                assert not await page.get_by_text("Демо-заявка записана", exact=False).count()
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 assert await summary.is_visible()
                 assert await rules.get_by_text("50 млн USDT", exact=True).is_visible()
+                flags["limits"]["last_tick"] = {**valid_tick, "outcome":"recorded_order"}
+                await page.click("#autopilotRefresh")
+                await page.get_by_text("Демо-заявка записана в журнал", exact=False).wait_for()
             await page.locator("#labResearch > summary").click()
             assert await page.locator("#experiment").is_visible()
             assert all(method=="GET" for method,_ in traffic) and not errors and not engine.ex.positions()

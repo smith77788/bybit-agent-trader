@@ -128,6 +128,85 @@ class WorkerCycleTest(unittest.TestCase):
         finally:
             fixture.doCleanups()
 
+    def test_owner_creates_session_without_enabling_and_restart_recovers_it(self):
+        fixture = test_autopilot_net_rank.PaperRankTest()
+        try:
+            fixture.setUp()
+            ap, engine = fixture.ap, fixture.e
+            ap.set_config({"enabled": False})
+            engine.s.allowed_user_ids = {42}
+            ap._managed_cycles = True
+            request = dict(id="owner_1", deadline=time.time() + 3600, goal_profit=10, loss_limit=2, max_cycles=3)
+            with self.assertRaises(PermissionError):
+                ap.create_cycle(43, request)
+            self.assertEqual(ap.status(42)["cycle_session"]["status"], "not_configured")
+            self.assertNotIn("cycle_session", ap.status(43))
+            ap.create_cycle(42, request)
+            ap.create_cycle(42, request)
+            self.assertFalse(ap.status(42)["enabled"])
+            self.assertEqual(engine.ex.positions(), [])
+            restored = PaperExchange(fixture.market, fixture.paper.file, 1000, 5.5)
+            self.assertEqual(restored.configured_cycle().id, "owner_1")
+            ap.set_config({"enabled": True})
+            self.assertEqual(len(ap.tick()), 1)
+        finally:
+            fixture.doCleanups()
+
+    def test_new_session_cannot_replace_or_restart_an_open_cycle(self):
+        fixture = test_autopilot_net_rank.PaperRankTest()
+        try:
+            fixture.setUp()
+            ap, engine = fixture.ap, fixture.e
+            ap.set_config({"enabled": False})
+            engine.s.allowed_user_ids = {42}
+            ap._managed_cycles = True
+            req = dict(id="session_1", deadline=time.time() + 3600, goal_profit=10, loss_limit=4, max_cycles=1)
+            ap.create_cycle(42, req)
+            ap.set_config({"enabled": True})
+            self.assertEqual(len(ap.tick()), 1)
+            ap.set_config({"enabled": False})
+            updated = {**req, "id": "session_2"}
+            with self.assertRaises(CycleRefused):
+                ap.create_cycle(42, updated)
+            engine.ex.close_position("BETTER")
+            ap.create_cycle(42, updated)
+            self.assertEqual(engine.ex.autopilot_history[0]["spec"]["id"], "session_1")
+            self.assertEqual(engine.ex.configured_cycle().id, "session_2")
+            with self.assertRaises(CycleRefused):
+                ap.create_cycle(42, req)
+        finally:
+            fixture.doCleanups()
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+async def test_signed_owner_can_prepare_but_not_start_without_separate_post(tmp_path, monkeypatch):
+    import time as test_clock
+    from aiohttp.test_utils import TestClient, TestServer
+    from test_terminal import header, terminal_app
+    from tradebot.autopilot import Autopilot, register_routes
+
+    monkeypatch.setenv("PAPER_CYCLE_CONTROL", "1")
+    monkeypatch.delenv("PAPER_AUTOPILOT_SESSION", raising=False)
+    app, engine, agent = terminal_app(tmp_path)
+    engine.s.allowed_user_ids = {42}
+    ap = Autopilot(engine, agent)
+    register_routes(app, ap, lambda *_: None)
+    request = dict(id="signed_pilot", deadline=test_clock.time() + 3600,
+                   goal_profit=10, loss_limit=2, max_cycles=3)
+    async with TestClient(TestServer(app)) as client:
+        path = "/api/autopilot"
+        assert (await client.post(path, json={"create_cycle": request})).status == 403
+        assert (await client.post(path, headers=header(), json={"enabled": True})).status == 409
+        bad = await client.post(path, headers=header(), json={"create_cycle": request, "enabled": True})
+        assert bad.status == 400
+        res = await client.post(path, headers=header(), json={"create_cycle": request})
+        assert res.status == 200
+        state = await res.json()
+        assert state["enabled"] is False and state["cycle_session"]["spec"]["id"] == "signed_pilot"
+        assert not engine.ex.positions()
+        res = await client.post(path, headers=header(), json={"enabled": True})
+        assert res.status == 200 and (await res.json())["enabled"] is True
+        assert not engine.ex.positions()

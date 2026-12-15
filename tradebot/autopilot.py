@@ -18,7 +18,8 @@ import sqlite3
 import time
 from threading import Lock
 
-from .paper_cycles import Session
+from .exchange import PaperExchange
+from .paper_cycles import CycleRefused, Session
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +66,9 @@ class Autopilot:
         self._cycle_spec = None
         self._cycle_invalid = False
         raw = os.getenv("PAPER_AUTOPILOT_SESSION")
+        self._managed_cycles = raw is None and os.getenv("PAPER_CYCLE_CONTROL") == "1"
+        if self._managed_cycles:
+            self._rank_net = True
         if raw is not None:
             try:
                 self._cycle_spec = Session(**json.loads(raw))
@@ -103,6 +107,28 @@ class Autopilot:
         # This release of the automatic scanner is explicitly a demo pilot.
         return self.e.s.mode == "paper"
 
+    def _managed_spec(self):
+        if (not self.is_paper() or not isinstance(self.e.ex, PaperExchange)
+                or len(self.e.s.allowed_user_ids) != 1):
+            raise CycleRefused("cycle_control_unavailable")
+        return self.e.ex.configured_cycle()
+
+    def create_cycle(self, owner, body):
+        with self._admission:
+            if not self._managed_cycles or self.e.s.allowed_user_ids != {owner}:
+                raise PermissionError("owner-only Paper session")
+            current = self._managed_spec()
+            spec = Session(**body)
+            if current is not None and current.id == spec.id and current == spec:
+                return
+            if self.config()["enabled"]:
+                raise CycleRefused("stop_autopilot_first")
+            if (spec.loss_limit > self.e.s.mission_max_budget or spec.goal_profit > 100_000
+                    or spec.deadline > time.time() + 7 * 86400):
+                raise ValueError("cycle bounds")
+            self.e.ex.create_cycle_session(spec)
+            self._revision += 1
+
     # ---------- конфигурация (хранится в журнале)
     def config(self) -> dict:
         return {**DEFAULT, **(self.j.get(KEY) or {})}
@@ -113,6 +139,10 @@ class Autopilot:
                 raise ValueError("Автотрейд доступен только на демосчёте")
             if "enabled" in patch and type(patch["enabled"]) is not bool:
                 raise ValueError("enabled должен быть логическим значением")
+            if self._managed_cycles and patch.get("enabled") is True:
+                spec = self._managed_spec()
+                if spec is None or self.e.ex.cycle_status(spec)["status"] != "ready":
+                    raise CycleRefused("session_not_ready")
             cfg = self.config()
             previous = cfg.copy()
             for k, v in patch.items():
@@ -156,6 +186,10 @@ class Autopilot:
                 return []
             cfg = self.config()
             revision = self._revision
+            try:
+                cycle_spec = self._managed_spec() if self._managed_cycles else self._cycle_spec
+            except CycleRefused:
+                cycle_spec = None
         started = time.time()
         checked = candidates = 0
         msgs: list[str] = []
@@ -171,9 +205,9 @@ class Autopilot:
             nonlocal candidates, checked
             if not cfg["enabled"]:
                 return finish("disabled")
-            if self._cycle_invalid:
+            if self._cycle_invalid or (self._managed_cycles and cycle_spec is None):
                 return finish("disabled")
-            if self._cycle_spec and self.e.ex.cycle_status(self._cycle_spec)["status"] != "ready":
+            if cycle_spec and self.e.ex.cycle_status(cycle_spec)["status"] != "ready":
                 return finish("no_entry")
             if self.e.risk.halted or self.e.risk.paused_reason():
                 return finish("risk_paused")
@@ -250,7 +284,7 @@ class Autopilot:
                         if any(p.symbol == sym for p in current):
                             continue
                         admitted = True
-                        opts = {"cycle": self._cycle_spec} if self._cycle_spec is not None else {}
+                        opts = {"cycle": cycle_spec} if cycle_spec is not None else {}
                         plan, _ = (self.e.execute(sym, entry_rule=guard, **opts) if guard is not None
                                    else self.e.execute(sym))
                         if plan:
@@ -287,7 +321,7 @@ class Autopilot:
                 self.j.set(POS_PREFIX + sym, None)
 
     # ---------- для /api/autopilot
-    def status(self) -> dict:
+    def status(self, owner=None) -> dict:
         cfg = self.config()
         if not self.is_paper():
             return {**cfg, "enabled": False, "positions": [], "orders_today": 0,
@@ -301,6 +335,10 @@ class Autopilot:
                "paper_control": True, "last_tick": self._read_tick_receipt()}
         if self._cycle_invalid:
             out["cycle_session"] = {"status": "invalid_config"}
+        elif self._managed_cycles and self.e.s.allowed_user_ids == {owner}:
+            spec = self._managed_spec()
+            out["cycle_control"] = True
+            out["cycle_session"] = (self.e.ex.cycle_status(spec) if spec else {"status": "not_configured"})
         elif self._cycle_spec is not None:
             out["cycle_session"] = self.e.ex.cycle_status(self._cycle_spec)
         return out
@@ -315,19 +353,30 @@ def register_routes(app, auto: "Autopilot", notify) -> None:
     from aiohttp import web
 
     async def handler(request):
+        from .webapp import UID
+        owner = request.get(UID)
         if request.method == "GET":
-            return web.json_response(await _run(auto.status))
+            return web.json_response(await _run(auto.status, owner))
         if not auto.is_paper():
             return web.json_response({"error": "Автотрейд доступен только на демосчёте"}, status=409)
         body = await request.json()
         if not isinstance(body, dict):
             return web.json_response({"error": "ожидается объект настроек"}, status=400)
         try:
-            await _run(auto.set_config, body)
+            if "create_cycle" in body:
+                if set(body) != {"create_cycle"}:
+                    raise ValueError("one operation per request")
+                await _run(auto.create_cycle, owner, body["create_cycle"])
+            else:
+                await _run(auto.set_config, body)
+        except PermissionError:
+            return web.json_response({"error": "Нет доступа к настройкам циклов"}, status=403)
+        except CycleRefused as err:
+            return web.json_response({"error": "Сессия не может быть изменена", "reason": str(err)}, status=409)
         except (ValueError, TypeError, OverflowError):
             return web.json_response({"error": "Некорректные настройки демо-автотрейда"}, status=400)
         # The response confirms only the saved setting; no real trade/message.
-        return web.json_response(await _run(auto.status))
+        return web.json_response(await _run(auto.status, owner))
 
     async def _run(fn, *a):
         import asyncio

@@ -509,12 +509,14 @@ class PaperExchange:
         self.fee = fee_bps / 1e4
         self.lock = threading.Lock()
         self.autopilot_session = None
+        self.autopilot_history = []
         if state_file.is_file():
             s = json.loads(state_file.read_text())
             self.cash = s["cash"]
             self.pos = {k: Position(**v) for k, v in s["pos"].items()}
             self.closed = s.get("closed", [])
             self.autopilot_session = s.get("autopilot_session")
+            self.autopilot_history = s.get("autopilot_history", [])
             self.last_check = s.get("last_check", int(time.time() * 1000))
         else:
             self.cash, self.pos, self.closed = start_equity, {}, []
@@ -534,6 +536,8 @@ class PaperExchange:
                             "closed": self.closed[-200:], "last_check": self.last_check}
                 if self.autopilot_session is not None:
                     snapshot["autopilot_session"] = self.autopilot_session
+                if self.autopilot_history:
+                    snapshot["autopilot_history"] = self.autopilot_history
                 json.dump(snapshot, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -551,12 +555,14 @@ class PaperExchange:
         """Use under self.lock. Roll back if the replacement cannot commit."""
         previous = self.cash, {k: replace(p) for k, p in self.pos.items()}, self.closed.copy(), self.last_check
         session_before = copy.deepcopy(self.autopilot_session)
+        history_before = self.autopilot_history.copy()
         try:
             yield
             self._save()
         except Exception:
             self.cash, self.pos, self.closed, self.last_check = previous
             self.autopilot_session = session_before
+            self.autopilot_history = history_before
             raise
 
     # данные делегируются настоящей бирже
@@ -651,6 +657,33 @@ class PaperExchange:
         for q in out:
             q.unrealized = self._upnl(q, px[q.symbol])
         return out
+
+    def configured_cycle(self):
+        with self.lock:
+            return paper_cycles.Session(**self.autopilot_session["spec"]) if self.autopilot_session else None
+
+    def create_cycle_session(self, spec):
+        with self.lock:
+            state = self.autopilot_session
+            if state and state["spec"]["id"] == spec.id:
+                if state["spec"] != asdict(spec):
+                    raise paper_cycles.CycleRefused("session_mismatch")
+                return
+            if any(item["spec"]["id"] == spec.id for item in self.autopilot_history):
+                raise paper_cycles.CycleRefused("session_mismatch")
+            if state and paper_cycles.terms(state, paper_cycles.Session(**state["spec"])) not in (
+                    "goal_reached", "loss_limit", "risk_exhausted", "expired", "cycle_limit"):
+                raise paper_cycles.CycleRefused("prior_session_active")
+            if self.pos or not math.isfinite(self.cash) or self.cash < spec.loss_limit:
+                raise paper_cycles.CycleRefused("account_not_idle_or_insufficient_cash")
+            if len(self.autopilot_history) >= 20:
+                raise paper_cycles.CycleRefused("history_limit")
+            if spec.deadline <= time.time():
+                raise paper_cycles.CycleRefused("expired")
+            with self._persist_change():
+                if state:
+                    self.autopilot_history.append(state)
+                self.autopilot_session = {"spec": asdict(spec), "cycles": []}
 
     def cycle_budget(self, spec):
         with self.lock:

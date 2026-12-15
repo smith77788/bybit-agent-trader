@@ -274,27 +274,95 @@ class Executor:
         inst = self._inst(leg)
         for _ in range(UNWIND_ATTEMPTS):
             self.refresh_leg(c, leg)
-            held = leg.filled_qty - leg.exit_filled_qty
-            if leg.side is Side.BUY and leg.fee_base > 0:
-                held = (held * leg.multiplier - leg.fee_base) / leg.multiplier
-            qty = floor_to(held, inst.step)
+            held = self.held_qty(leg)
+            qty = floor_to(abs(held), inst.step)
             if qty < inst.min_qty:
                 return True
+            # a two-sided (market-making) leg can be net short of its nominal side: then buy back
+            direction = leg.side.opposite if held > 0 else leg.side
             try:
-                await self._aggressive(c, leg, leg.side.opposite, qty, purpose, 2000, 200.0)
+                await self._aggressive(c, leg, direction, qty, purpose, 2000, 200.0)
             except (ExchangeError, FatFingerError, TradingLockedError) as exc:
                 log.error("unwind_leg_error", symbol=inst.symbol, error=str(exc))
                 await asyncio.sleep(0.1)
         self.refresh_leg(c, leg)
+        return floor_to(abs(self.held_qty(leg)), inst.step) < inst.min_qty
+
+    def chain_balances(self, c: Cycle) -> dict[str, Decimal]:
+        """Net coin amounts produced by a conversion chain's fills (fees in the received coin deducted)."""
+        out: dict[str, Decimal] = {}
+        for leg in c.legs:
+            self.refresh_leg(c, leg)
+            inst = self._inst(leg)
+            lf = self._leg_fills(c.cycle_id, leg.index)
+            for st in (*lf.entry.values(), *lf.exit.values()):
+                if st.filled_qty == 0:
+                    continue
+                base_amt = st.filled_qty * inst.multiplier
+                quote_amt = st.filled_qty * st.avg_price
+                sign = 1 if st.side is Side.BUY else -1
+                out[inst.base] = out.get(inst.base, ZERO) + sign * base_amt
+                out[inst.quote] = out.get(inst.quote, ZERO) - sign * quote_amt
+                fee_ccy = st.fee_ccy or (inst.base if st.side is Side.BUY else inst.quote)
+                out[fee_ccy] = out.get(fee_ccy, ZERO) - st.cum_fee
+        return out
+
+    async def _liquidate_chain(self, c: Cycle, purpose: Purpose, quote: str) -> bool:
+        """Sell every coin left over by a broken conversion chain back into ``quote``."""
+        ok = True
+        for coin, amount in self.chain_balances(c).items():
+            if coin == quote or amount <= 0:
+                continue
+            inst = self.registry.maybe(Category.SPOT, f"{coin}{quote}")
+            if inst is None:
+                ok = False
+                continue
+            leg = next((lg for lg in c.legs if lg.symbol == inst.symbol and lg.side is Side.SELL
+                        and lg.category is Category.SPOT), None)
+            if leg is None:
+                leg = Leg(max(lg.index for lg in c.legs) + 1, Category.SPOT, inst.symbol, Side.SELL, ZERO)
+                c.legs.append(leg)
+            qty = floor_to(amount, inst.step)
+            if qty < inst.min_qty:
+                continue
+            try:
+                await self._aggressive(c, leg, Side.SELL, qty, purpose, 2000, 200.0)
+            except (ExchangeError, FatFingerError, TradingLockedError) as exc:
+                log.error("chain_liquidation_failed", coin=coin, error=str(exc))
+            left = self.chain_balances(c).get(coin, ZERO)
+            ok = ok and floor_to(max(left, ZERO), inst.step) < inst.min_qty
+        return ok
+
+    def _chain_pnl(self, c: Cycle, quote: str) -> Decimal:
+        """Conversion chains mix quote currencies (e.g. ETHBTC): value every coin delta in ``quote`` at mid."""
+        total = ZERO
+        for coin, amount in self.chain_balances(c).items():
+            if coin == quote:
+                total += amount
+                continue
+            inst = self.registry.maybe(Category.SPOT, f"{coin}{quote}")
+            book = self._book(inst) if inst is not None else None
+            if book is not None and book.valid:
+                total += amount * Decimal(str(book.mid()))
+        return total
+
+    @staticmethod
+    def held_qty(leg: Leg) -> Decimal:
+        """Exchange units still held in the leg's nominal direction (negative = net opposite), after base fees."""
         held = leg.filled_qty - leg.exit_filled_qty
-        return floor_to(held, inst.step) < inst.min_qty
+        if leg.side is Side.BUY and leg.fee_base > 0:
+            held = (held * leg.multiplier - leg.fee_base) / leg.multiplier
+        return held
 
     async def _emergency_unwind(self, c: Cycle, reason: str, purpose: Purpose = Purpose.UNWIND) -> None:
         if c.state is not CycleState.EMERGENCY_UNWIND:
             await self.store.transition(c, CycleState.EMERGENCY_UNWIND, reason)
         await self.store.risk_event("UNWIND", "critical", {"cycle_id": c.cycle_id, "reason": reason})
         await self.alert("critical", f"Emergency Unwind {c.cycle_id}", {"reason": reason, "strategy": c.strategy})
-        results = await asyncio.gather(*(self._flatten_leg(c, leg, purpose) for leg in c.legs))
+        if c.meta.get("unwind") == "to_quote":
+            results = [await self._liquidate_chain(c, purpose, str(c.meta.get("quote", "USDT")))]
+        else:
+            results = list(await asyncio.gather(*(self._flatten_leg(c, leg, purpose) for leg in c.legs)))
         await self._finalise_pnl(c)
         if all(results):
             await self.store.transition(c, CycleState.CLOSED, f"unwound: {reason}")
@@ -450,6 +518,9 @@ class Executor:
     async def _finalise_pnl(self, c: Cycle) -> None:
         """Realised PnL in quote currency: signed cash flows of all fills − quote fees − base fees at last price
         + funding received. Residual dust is marked at mid."""
+        if c.meta.get("unwind") == "to_quote":
+            c.realized_pnl = self._chain_pnl(c, str(c.meta.get("quote", "USDT")))
+            return
         total = ZERO
         for leg in c.legs:
             self.refresh_leg(c, leg)

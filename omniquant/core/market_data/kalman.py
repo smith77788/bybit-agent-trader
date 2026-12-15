@@ -69,5 +69,10 @@ class KalmanHedge:
         return KalmanState(float(self.theta[0]), float(self.theta[1]), spread, z, iz, self.n)
 
     @property
+    def spread_sd(self) -> float:
+        """Exponentially weighted standard deviation of the spread (log units)."""
+        return math.sqrt(max(self._var, 0.0))
+
+    @property
     def ready(self) -> bool:
         return self.n >= self.warmup

@@ -88,12 +88,13 @@ class FakeExchange:
 
     def _fill(self, o: dict, qty: D) -> None:
         cat = Category(o["category"])
-        bid, ask = self.prices[o["category"]]
+        bid, ask = self.prices.get(o["symbol"]) or self.prices[o["category"]]
         px = D(o["price"]) if o["price"] is not None and o["type"] == "Limit" and o["tif"] != "IOC" else (
             ask if o["side"] == "Buy" else bid)
         rate = FEES[cat].taker
+        base = o["symbol"][:-4] if o["symbol"].endswith("USDT") else o["symbol"][:-3]
         if cat is Category.SPOT and o["side"] == "Buy":
-            fee, ccy = qty * rate, "ETH"
+            fee, ccy = qty * rate, base
         else:
             fee, ccy = qty * px * rate, "USDT"
         filled = D(o["filled"]) + qty
@@ -192,6 +193,8 @@ class FakeExchange:
         for o in self.orders.values():
             if o["category"] == category:
                 q = D(o["filled"])
+                if o["symbol"] != "ETHUSDT":
+                    continue
                 if category == "spot" and o["side"] == "Buy" and o["fee_ccy"] == "ETH":
                     q -= D(o["fee"])
                 total += q if o["side"] == "Buy" else -q

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from ..core.math.precision import floor_to, hedge_for_fill
+from ..core.math.precision import ceil_to, floor_to, hedge_for_fill
 from ..core.types import Instrument, Side
 from .state_machine import Cycle, Leg
 
@@ -24,6 +24,10 @@ def leg_net_base(leg: Leg) -> Decimal:
 def hedge_target(c: Cycle, leg1: Leg, inst2: Instrument, leg2_price: Decimal | None = None) -> Decimal:
     mode = c.meta.get("hedge_mode", BASE)
     if mode == BASE:
+        fee = Decimal(str(c.meta.get("hedge_fee_base", "0")))
+        if fee > 0:
+            # hedge leg is a spot buy charged in the base coin: gross up so the *net* coins cover leg 1
+            return ceil_to(leg_net_base(leg1) / inst2.multiplier / (Decimal(1) - fee), inst2.step)
         qty, _ = hedge_for_fill(inst2, leg_net_base(leg1))
         return qty
     if mode == NOTIONAL:

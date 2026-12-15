@@ -63,20 +63,48 @@ def heuristic_persistence(rates: list[float], breakeven: float, k: int, current:
     return q ** k
 
 
-ModelFn = Callable[[str], tuple[float, str] | None]
+ModelFn = Callable[[str, float, float], tuple[float, str] | None]
+"""(symbol, current_rate, breakeven_rate) → (probability, model_version) or None to defer to the heuristic."""
+
+PredictionHook = Callable[[str, float, float, float], None]
+"""(symbol, breakeven_rate, model_probability, heuristic_probability) — used for live model monitoring."""
 
 
 class FundingSignals:
     def __init__(self, history: FundingHistory, k: int) -> None:
         self.history, self.k = history, k
         self.model: ModelFn | None = None
+        self.on_prediction: PredictionHook | None = None
+
+    def heuristic(self, symbol: str, current_rate: float, breakeven: float) -> float:
+        return heuristic_persistence(self.history.rates(symbol), breakeven, self.k, current_rate)
 
     def persistence(self, symbol: str, current_rate: float, breakeven: float) -> tuple[float, str]:
+        h = self.heuristic(symbol, current_rate, breakeven)
         if self.model is not None and current_rate >= breakeven:
-            out = self.model(symbol)
+            out = self.model(symbol, current_rate, breakeven)
             if out is not None:
+                if self.on_prediction is not None:
+                    self.on_prediction(symbol, breakeven, out[0], h)
                 return out
-        return heuristic_persistence(self.history.rates(symbol), breakeven, self.k, current_rate), HEURISTIC
+        return h, HEURISTIC
+
+
+def heuristic_fill(features: dict[str, float]) -> tuple[float, float]:
+    """(fill probability, adverse-selection probability) from VPIN, one-sided flow and spread width.
+
+    Toxicity rises with VPIN and the magnitude of standardised order-flow imbalance; fill odds fall with the
+    spread in ticks (queue position proxy) and with toxicity.
+    """
+    vpin = features.get("vpin", 0.0)
+    vpin = 0.0 if vpin != vpin else vpin
+    ofi_z = features.get("ofi_z_5", 0.0)
+    ofi_z = 0.0 if ofi_z != ofi_z else abs(ofi_z)
+    adverse = min(1.0, 0.5 * vpin + 0.15 * ofi_z)
+    spread_ticks = features.get("spread_ticks", 1.0)
+    spread_ticks = max(1.0 if spread_ticks != spread_ticks else spread_ticks, 1.0)
+    fill = min(1.0, 0.6 / spread_ticks + 0.2 * (1 - vpin))
+    return fill, adverse
 
 
 FillModelFn = Callable[[str, dict[str, float]], tuple[float, float, str] | None]
@@ -94,10 +122,5 @@ class FillSignals:
             out = self.model(symbol, features)
             if out is not None:
                 return out
-        # heuristic: toxicity from VPIN and one-sided flow; fill odds from queue position proxy (spread in ticks)
-        vpin = features.get("vpin", 0.0)
-        ofi_z = abs(features.get("ofi_z_5", 0.0))
-        adverse = min(1.0, 0.5 * vpin + 0.15 * ofi_z)
-        spread_ticks = max(features.get("spread_ticks", 1.0), 1.0)
-        fill = min(1.0, 0.6 / spread_ticks + 0.2 * (1 - vpin))
+        fill, adverse = heuristic_fill(features)
         return fill, adverse, HEURISTIC

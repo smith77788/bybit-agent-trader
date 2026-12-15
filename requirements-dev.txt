@@ -3,3 +3,4 @@ pytest-aiohttp
 pytest-asyncio
 statsmodels==0.15.0
 pytest-timeout==2.4.0
+hypothesis==6.174.1

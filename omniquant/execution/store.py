@@ -303,10 +303,10 @@ class Store:
         await self._tx([("insert into strategy_outcomes(strategy,regime,pnl_bps,ts_ms) values(?,?,?,?)",
                          (strategy, regime, pnl_bps, now_ms()))])
 
-    async def strategy_outcomes(self, since_ms: int = 0) -> list[tuple[str, str, float]]:
-        cur = await self.db.execute("select strategy,regime,pnl_bps from strategy_outcomes where ts_ms>=? order by id",
-                                    (since_ms,))
-        return [(r[0], r[1], float(r[2])) for r in await cur.fetchall()]
+    async def strategy_outcomes(self, since_ms: int = 0) -> list[tuple[str, str, float, int]]:
+        cur = await self.db.execute("select strategy,regime,pnl_bps,ts_ms from strategy_outcomes where ts_ms>=? "
+                                    "order by id", (since_ms,))
+        return [(r[0], r[1], float(r[2]), int(r[3])) for r in await cur.fetchall()]
 
     async def register_model(self, name: str, version: str, metrics: dict[str, Any], path: str, active: bool) -> None:
         stmts: list[tuple[str, tuple[Any, ...]]] = []
@@ -315,6 +315,17 @@ class Store:
         stmts.append(("insert or replace into models(name,version,trained_ms,metrics,path,active) values(?,?,?,?,?,?)",
                       (name, version, now_ms(), _dumps(metrics), path, int(active))))
         await self._tx(stmts)
+
+    async def deactivate_model(self, name: str, reason: str) -> None:
+        await self._tx([("update models set active=0 where name=? and active=1", (name,)),
+                        ("insert into risk_events(ts_ms,kind,severity,payload) values(?,?,?,?)",
+                         (now_ms(), "model_rollback", "warning", _dumps({"model": name, "reason": reason})))])
+
+    async def model_history(self, name: str, limit: int = 10) -> list[dict[str, Any]]:
+        cur = await self.db.execute("select version,metrics,path,trained_ms,active from models where name=? "
+                                    "order by trained_ms desc limit ?", (name, limit))
+        return [{"version": r[0], "metrics": orjson.loads(r[1]), "path": r[2], "trained_ms": r[3],
+                 "active": bool(r[4])} for r in await cur.fetchall()]
 
     async def active_model(self, name: str) -> dict[str, Any] | None:
         cur = await self.db.execute("select version,metrics,path,trained_ms from models where name=? and active=1",

@@ -185,10 +185,19 @@ class BybitGateway:
                                        "endTime": end_ms, "limit": limit}, signed=False)
         return list(res.get("list") or [])
 
-    async def open_interest(self, symbol: str, interval: str = "5min", limit: int = 200) -> list[dict[str, Any]]:
+    async def open_interest(self, symbol: str, interval: str = "5min", limit: int = 200,
+                            end_ms: int | None = None) -> list[dict[str, Any]]:
         res = await self.rest.request("GET", "/v5/market/open-interest",
                                       {"category": "linear", "symbol": symbol, "intervalTime": interval,
-                                       "limit": limit}, signed=False)
+                                       "limit": limit, "endTime": end_ms}, signed=False)
+        return list(res.get("list") or [])
+
+    async def premium_klines(self, symbol: str, interval: str, limit: int = 1000,
+                             end_ms: int | None = None) -> list[list[str]]:
+        """Premium index (perp vs index basis) klines: ``[startTime, open, high, low, close]``, newest first."""
+        res = await self.rest.request("GET", "/v5/market/premium-index-price-kline",
+                                      {"category": "linear", "symbol": symbol, "interval": interval,
+                                       "limit": limit, "end": end_ms}, signed=False)
         return list(res.get("list") or [])
 
     async def klines(self, category: Category, symbol: str, interval: str, limit: int = 1000,
@@ -220,6 +229,22 @@ class BybitGateway:
             p = codec.position(r, inst.multiplier if inst else Decimal(1))
             if p.size != 0:
                 out.append(p)
+        return out
+
+    async def funding_settlements(self, start_ms: int, end_ms: int) -> list[dict[str, Any]]:
+        """Perp funding settlements from the UTA transaction log (``funding`` > 0 means received).
+
+        The endpoint accepts at most a 7-day window; longer ranges are split.
+        """
+        out: list[dict[str, Any]] = []
+        week = 7 * 86_400_000 - 1
+        lo = start_ms
+        while lo < end_ms:
+            hi = min(lo + week, end_ms)
+            out.extend(await self.rest.paged("/v5/account/transaction-log",
+                                             {"accountType": "UNIFIED", "category": "linear", "type": "SETTLEMENT",
+                                              "startTime": lo, "endTime": hi, "limit": 50}, signed=True))
+            lo = hi + 1
         return out
 
     async def spot_borrow_hourly_rate(self, coin: str) -> Decimal:

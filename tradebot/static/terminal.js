@@ -211,6 +211,8 @@ async function api(path, body, options = {}) {
   }
   if (!r.ok || !data) {
     const error = Error(data?.error || "Ответ сервера недоступен · " + r.status);
+    error.httpStatus = r.status;
+    if (typeof data?.error === "string") error.apiError = data.error;
     error.temporaryReadFailure = body === undefined && r.status >= 500;
     throw error;
   }
@@ -971,6 +973,9 @@ function paperAutopilotView() {
 }
 const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
 const AUTOPILOT_START_CONSENT_MAX_AGE_MS = 30_000;
+const AUTOPILOT_START_CONFIG_FIELDS = Object.freeze([
+  "scan_top", "max_positions", "max_orders_per_day", "min_turnover_musd", "max_spread_bps",
+]);
 function autopilotAccountStale() {
   const age = Date.now() - lastState;
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
@@ -1118,6 +1123,15 @@ async function loadAutopilotStatus(manual = false) {
   const present = () => view === autopilotView && proof === tg?.initData && foregroundAutopilotView();
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
+  // A held read from an old proof must not reserve the new visit's refresh,
+  // and its visible receipt is not evidence for the new proof.
+  if ((autopilotRequest && autopilotRequest.proof !== proof) ||
+      (autopilotStatusProof && autopilotStatusProof !== proof) ||
+      (autopilotStopProof && autopilotStopProof !== proof)) {
+    invalidateAutopilotStatus();
+    view = autopilotView;
+    target.replaceChildren();
+  }
   if (account?.mode !== "paper") {
     target.textContent = "Сводка доступна только на демосчёте.";
     if (autopilotRequest || autopilotStatus || autopilotStopProof) invalidateAutopilotStatus();
@@ -1132,7 +1146,7 @@ async function loadAutopilotStatus(manual = false) {
     view = autopilotView;
   }
   const controller = new AbortController();
-  const request = {view, controller};
+  const request = {view, proof, controller};
   const timeout = setTimeout(() => controller.abort(), AUTOPILOT_READ_TIMEOUT_MS);
   autopilotRequest = request;
   refresh.disabled = true;
@@ -1207,6 +1221,9 @@ $("autopilotToggle").onclick = () => {
     updateAutopilotAvailability();
     return;
   }
+  // Bind Start to the last observed configuration, not usage counters or Stop.
+  const observedConfig = enabled
+    ? AUTOPILOT_START_CONFIG_FIELDS.map(field => autopilotStatus[field]) : null;
   // Refreshing the account or scanner status must never renew this consent.
   const openedWall = Date.now(), openedMono = performance.now();
   const startConsentCurrent = () =>
@@ -1235,6 +1252,12 @@ $("autopilotToggle").onclick = () => {
           autopilotControlIntent() !== intent || (enabled && autopilotStartBlocked())) {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
       }
+      if (enabled && !AUTOPILOT_START_CONFIG_FIELDS.every(
+          (field, i) => Object.is(autopilotStatus[field], observedConfig[i]))) {
+        sheet.close();
+        toast("Настройки демо-автотрейда изменились. Подтвердите запуск заново.");
+        return;
+      }
       autopilotSaving = true;
       showAutopilotSaving();
       button.textContent = "Сохраняем…";
@@ -1248,14 +1271,19 @@ $("autopilotToggle").onclick = () => {
       // Older Telegram WebViews have AbortController but no AbortSignal.timeout.
       const controller = new AbortController();
       const deadline = setTimeout(() => controller.abort(), AUTOPILOT_WRITE_TIMEOUT_MS);
+      // Navigation does not cancel an admitted Paper write. A changed Telegram
+      // proof, however, must not inherit the previous proof's receipt or 403.
+      const receiptCurrent = () => proof === tg?.initData;
       try {
-        const result = await api("autopilot", {enabled}, {signal: controller.signal});
+        const result = await api("autopilot", {enabled}, {signal: controller.signal, current: receiptCurrent});
+        if (!receiptCurrent()) return;
         if (result?.paper_control !== true || result.enabled !== enabled)
           throw Error("Не удалось подтвердить настройку. Проверьте статус перед повтором.");
         if (active()) sheet.close();
         toast(enabled ? "Настройка демо-автотрейда включена. Фоновый запуск не подтверждён." : "Настройка демо-автотрейда выключена.");
       } catch (e) {
         // A lost reply is not evidence that the request failed. Do not replay it.
+        if (!receiptCurrent()) return;
         if (active()) sheet.close();
         toast("Проверьте статус перед повтором: " + e.message);
       } finally {
@@ -1374,8 +1402,9 @@ function labReadRetry(target, message, label, current, restoreFocus = false) {
   focusLabReadResult(target, retry, restoreFocus);
 }
 async function lastExperiment(restoreFocus) {
-  const pair = symbol, id = ++labRequest;
-  const current = () => id === labRequest && labReportVisible(pair);
+  const pair = symbol, id = ++labRequest, proof = tg?.initData;
+  const sameVisit = () => id === labRequest && labReportVisible(pair);
+  const current = () => sameVisit() && proof === tg?.initData;
   abortLabRead();
   const controller = new AbortController();
   labRead = controller;
@@ -1402,6 +1431,12 @@ async function lastExperiment(restoreFocus) {
   } finally {
     clearTimeout(deadline);
     if (labRead === controller) labRead = null;
+    // Only a still-open, unsuperseded read transfers to the current proof.
+    // The old reply (including a denial) is never rendered or authoritative.
+    if (sameVisit() && proof !== tg?.initData) {
+      if (tg?.initData) refreshLabReport(restoreFocus);
+      else target.replaceChildren();
+    }
   }
 }
 $("experiment").onclick = async () => {
@@ -1421,7 +1456,14 @@ $("experiment").onclick = async () => {
     const reading = await api("lab", {symbol: pair}, {current, signal: controller.signal});
     if (!validLabReport(reading) || reading.symbol !== pair) throw Error("Некорректный отчёт");
     if (current()) showLabReport(reading, pair);
-  } catch {
+  } catch (error) {
+    // The history lock rejects this exact conflict before dispatch. Any other
+    // conflict or incomplete response still leaves this request's result unknown.
+    if (error?.httpStatus === 409 && error.apiError === "Уже идёт расчёт на истории") {
+      if (current()) $("result").innerHTML = empty(
+        "Эта проверка не началась: уже идёт другой расчёт. Дождитесь его завершения.");
+      return;
+    }
     // A transport, gateway or invalid reply does not prove the calculation failed.
     // Keep the next user action read-only until a meaningful response is received.
     if (!terminalLocked) {

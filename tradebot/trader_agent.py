@@ -589,9 +589,9 @@ class TraderAgent:
                     break  # неизвестный исход заявки, нельзя пробовать вторую пару
                 continue
             if res.get("ok"):
-                return [f"🎯 Миссия: открыл {res['symbol']} по правилам "
-                        f"({'LONG' if sig['side'] == 'Buy' else 'SHORT'} {res['qty']:g}, "
-                        f"стоп {res['stop']:g}), риск ~{res['max_loss_usdt']:.2f} USDT"]
+                return [f"🎯 Миссия (направленная, бумага): открыл {res['symbol']} по правилам "
+                        f"({'LONG' if sig['side'] == 'Buy' else 'SHORT'} {res['qty']:g} шт. "
+                        f"по ~{res['approx_price']:g}, стоп {res['stop']:g}), риск ~{res['max_loss_usdt']:.2f} USDT"]
         return []
 
     # ================================================================ цикл Claude

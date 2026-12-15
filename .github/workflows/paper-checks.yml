@@ -55,6 +55,7 @@ jobs:
             --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
             --volume "$PWD:/app:ro" --workdir /app \
             -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/app \
+            -e CHROME_BIN=/usr/local/bin/chromium \
             bitchange-paper-ci bash -euc '
               python -m pytest -o cache_dir=/tmp/pytest-cache
               for script in "$@"; do

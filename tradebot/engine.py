@@ -9,7 +9,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from . import agents
+from . import agents, paper_cycles
 from .config import Settings
 from .desk import rules
 from .exchange import BybitExchange, ExchangeError, PaperExchange
@@ -188,17 +188,17 @@ class Engine:
                    verdict=a.committee.verdict, rejects=a.rejects, plan=a.plan.__dict__ if a.plan else None)
         return a
 
-    def execute(self, symbol: str, *, entry_rule=None) -> tuple[OrderPlan | None, list[str]]:
+    def execute(self, symbol: str, *, entry_rule=None, cycle=None) -> tuple[OrderPlan | None, list[str]]:
         """Исполнить: заново прогоняет анализ и ВСЕ проверки риска на свежих данных, затем ставит ордер."""
-        if entry_rule is not None and (self.s.mode != "paper" or not isinstance(self.ex, PaperExchange)):
+        if (entry_rule is not None or cycle is not None) and (self.s.mode != "paper" or not isinstance(self.ex, PaperExchange)):
             return None, ["Экспериментальный отбор доступен только на демосчёте"]
         a = self.analyze(symbol)
         if not a.plan:
             return None, a.rejects or [a.note]
         with self.entry_lock:
-            return self._execute(symbol, a, entry_rule=entry_rule)
+            return self._execute(symbol, a, entry_rule=entry_rule, cycle=cycle)
 
-    def _execute(self, symbol, a, *, entry_rule=None):
+    def _execute(self, symbol, a, *, entry_rule=None, cycle=None):
         p = a.plan
         ex = self.ex
         bars, _ = self.closed_candles(symbol)
@@ -231,6 +231,19 @@ class Engine:
             if dispatch:
                 self.claim_signal(symbol, bars[-1].ts)
 
+        if cycle is not None:
+            if self.s.mode != "paper" or not isinstance(ex, PaperExchange):
+                return None, ["Циклы доступны только на демосчёте"]
+            try:
+                cash_risk = ex.cycle_budget(cycle)
+            except paper_cycles.CycleRefused as err:
+                return None, [str(err)]
+            per_unit = abs(p.entry - p.stop) + (p.entry + p.stop) * ex.fee
+            if not math.isfinite(per_unit) or per_unit <= 0:
+                return None, ["Не удалось рассчитать риск цикла"]
+            p.qty = min(p.qty, inst.round_qty(cash_risk / per_unit))
+            if p.qty <= 0 or p.qty < inst.min_qty or p.qty * p.entry < inst.min_notional:
+                return None, ["Лот не помещается в бюджет цикла"]
         if self.s.mode != "paper" and any(not o.get("reduceOnly") for o in self.ex.open_orders()):
             return None, ["Есть незавершённые заявки на вход"]
         try:
@@ -238,11 +251,12 @@ class Engine:
             ex.ensure_leverage(symbol, max(1, math.ceil(self.s.risk.max_leverage)))
             link = f"tb-{uuid.uuid4().hex[:16]}"
             if isinstance(ex, PaperExchange):
-                res = ex.market_order(symbol, p.side, p.qty, p.stop, p.t2, link, validate=validate)
+                cycle_kwargs = {"cycle": cycle} if cycle is not None else {}
+                res = ex.market_order(symbol, p.side, p.qty, p.stop, p.t2, link, validate=validate, **cycle_kwargs)
             else:
                 validate(ex.last_price(symbol))
                 res = ex.market_order(symbol, p.side, p.qty, p.stop, p.t2, link)
-        except rules.EntryError as err:
+        except (rules.EntryError, paper_cycles.CycleRefused) as err:
             return None, [str(err)]
         self.j.log("order", symbol, mode=self.s.mode, link=link, plan=p.__dict__, result=res)
         self.j.set(f"t1:{symbol}", {"t1": p.t1, "entry": p.entry, "side": p.side, "moved": False})

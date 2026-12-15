@@ -1116,6 +1116,89 @@ function showAutopilotSaving() {
   if (target.textContent !== text) target.textContent = text;
   $("autopilotRefresh").disabled = true;
 }
+function autopilotCycleSummary(session) {
+  if (!session || typeof session !== "object") return "";
+  const labels = new Map([
+    ["ready", "Готов к следующему циклу"], ["position_open", "Позиция открыта"],
+    ["goal_reached", "Цель достигнута"], ["loss_limit", "Достигнут лимит убытка"],
+    ["risk_exhausted", "Бюджет риска исчерпан"], ["expired", "Время сессии истекло"],
+    ["cycle_limit", "Достигнут лимит циклов"], ["session_mismatch", "Конфигурация сессии изменилась"],
+    ["invalid_config", "Сессия не настроена"], ["not_configured", "Сессия ещё не создана"],
+  ]);
+  const label = labels.get(session.status) || "Состояние не подтверждено";
+  if (!Array.isArray(session.cycles) || !Number.isInteger(session.spec?.max_cycles))
+    return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
+  const good = session.cycles.filter(c => c && Number.isInteger(c.cycle) && c.cycle > 0);
+  const closed = good.filter(c => c.state === "closed" && Number.isFinite(c.pnl));
+  const total = closed.reduce((sum, c) => sum + c.pnl, 0);
+  const amount = v => (v > 0 ? "+" : "") + v.toFixed(2) + " USDT";
+  const exit = new Map([["stop", "Стоп"], ["take_profit", "Цель сделки"], ["manual", "Закрыт вручную"]]);
+  const rows = good.slice(-12).reverse().map(c => {
+    const pnl = c.state === "closed" && Number.isFinite(c.pnl) ? amount(c.pnl) : "Итог не записан";
+    const state = c.state === "open" ? "Позиция открыта" : exit.get(c.reason) || "Закрытие";
+    const fmt = v => Number.isFinite(v) ? String(v) : "—";
+    return `<details><summary>Цикл ${c.cycle} · ${esc(c.symbol || "—")} · ${esc(pnl)}</summary>
+      <p class="muted">${esc(state)} · Вход ${esc(fmt(c.entry))} → Выход ${esc(fmt(c.exit))}</p></details>`;
+  }).join("");
+  const hidden = good.length > 12 ? "<p class=\"muted\">Показаны 12 последних циклов.</p>" : "";
+  return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
+    <p class="muted">Закрыто: ${closed.length} / ${session.spec.max_cycles} · P&amp;L: ${esc(amount(total))}</p>
+    ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
+}
+
+let cycleCreatePending = false;
+function autopilotCycleForm(status) {
+  if (status.cycle_control !== true || status.enabled !== false) return "";
+  const allowed = ["not_configured", "expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"];
+  if (!allowed.includes(status.cycle_session?.status)) return "";
+  return `<details><summary>Новая демо-сессия</summary>
+    <form data-autopilot-cycle-form>
+      <p class="muted">Сохранение не запускает автотрейд. Лимит считается по плановому стопу; при гэпе потери могут быть больше.</p>
+      <label>Цель прибыли, USDT <input name="goal_profit" type="number" step="0.01" min="0.01" max="100000" required></label>
+      <label>Лимит риска, USDT <input name="loss_limit" type="number" step="0.01" min="0.01" required></label>
+      <label>Количество циклов <input name="max_cycles" type="number" min="1" max="100" value="3" required></label>
+      <label>Срок, часов <input name="hours" type="number" min="1" max="167" value="24" required></label>
+      <button type="submit" class="secondary">Сохранить демо-сессию</button>
+    </form></details>`;
+}
+function bindAutopilotCycleForm(target, status) {
+  const form = target.querySelector("[data-autopilot-cycle-form]");
+  if (!form) return;
+  const button = form.querySelector("button");
+  button.disabled = cycleCreatePending;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const proof = tg?.initData, view = autopilotView;
+    const current = () => proof && proof === tg?.initData && view === autopilotView && paperAutopilotView();
+    if (!current() || !form.isConnected || autopilotStatus !== status
+        || cycleCreatePending || autopilotSaving || !form.reportValidity()) return;
+    if (!globalThis.crypto?.randomUUID) {
+      toast("Для создания сессии откройте актуальную версию Telegram.");
+      return;
+    }
+    const formData = new FormData(form);
+    const cycle = {id: crypto.randomUUID(), goal_profit: Number(formData.get("goal_profit")),
+                   loss_limit: Number(formData.get("loss_limit")), max_cycles: Number(formData.get("max_cycles")),
+                   deadline: Math.floor(Date.now() / 1000) + 3600 * Number(formData.get("hours"))};
+    cycleCreatePending = true;
+    button.disabled = true;
+    try {
+      const receipt = await api("autopilot", {create_cycle: cycle}, {current});
+      if (current() && receipt?.cycle_session?.spec?.id === cycle.id && receipt.enabled === false)
+        toast("Демо-сессия сохранена. Автотрейд не запускался.");
+      else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");
+    } catch (error) {
+      if (current()) toast(error?.message || "Результат неизвестен. Проверяю состояние.");
+    } finally {
+      cycleCreatePending = false;
+      if (current()) {
+        if (button.isConnected) button.disabled = false;
+        void loadAutopilotStatus(true);
+      }
+    }
+  };
+}
+
 async function loadAutopilotStatus(manual = false) {
   if (account?.personal_demo) return;
   let view = autopilotView;
@@ -1184,8 +1267,10 @@ async function loadAutopilotStatus(manual = false) {
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
       ${status.paper_control === true ? autopilotTickLine(status) : ""}
+      ${status.paper_control === true && autopilotAccountReady() ? autopilotCycleSummary(status.cycle_session) + autopilotCycleForm(status) : ""}
       ${status.paper_control === true && autopilotAccountReady() ? pairLinks : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
+    bindAutopilotCycleForm(target, status);
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
       const pair = button.dataset.autopilotPair;
       button.onclick = () => {

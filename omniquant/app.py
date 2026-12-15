@@ -38,7 +38,8 @@ from .core.types import ZERO, Category, Purpose
 from .execution.executor import ExecParams, Executor
 from .execution.recovery import Recovery
 from .execution.router import OrderRouter
-from .execution.state_machine import Cycle
+from .execution.hedging import BASE
+from .execution.state_machine import Cycle, CycleState
 from .execution.store import Store
 from .ml.collector import MicroCollector
 from .ml.history import HistoryStore
@@ -53,8 +54,8 @@ from .risk.fat_finger import FatFingerGuard
 from .risk.killswitch import KillReport, KillSwitch, load_lock, unlock_system
 from .risk.reconciliation import Reconciler
 from .risk.state import TradingState
-from .risk.watchdog import HardRiskWatchdog
-from .strategies.base import AlphaOpportunity, BaseAlphaStrategy, MarketContext
+from .risk.watchdog import HardRiskWatchdog, LadderParams
+from .strategies.base import AlphaOpportunity, BaseAlphaStrategy, MarketContext, unrealized_pnl
 from .strategies.funding import DeltaNeutralFundingStrategy
 from .strategies.market_maker import ToxicAwareMarketMakerStrategy
 from .strategies.pairs import KalmanPairsArbitrageStrategy
@@ -116,6 +117,8 @@ class Engine:
         self.train_results: list[TrainOutcome] = []
         self._latency_blocked = False
         self._last_observe_log = 0.0
+        self._open_cycles: list[Cycle] = []
+        self._defensive_paused: set[str] = set()
 
     # ================================================================== wiring
     async def _build(self) -> None:
@@ -145,8 +148,11 @@ class Engine:
         self.kill = KillSwitch(self.gw, self.router, self.executor, self.store, self.registry, self.state, self.alert)
         self.watchdog = HardRiskWatchdog(
             self.gw, self.store, self.executor, self.kill, self.cb, self.state, self.guard,
-            max_daily_loss_pct=s.max_daily_loss_pct, margin_warn=s.margin_warn_mmr, margin_crit=s.margin_crit_mmr,
-            reserve=s.min_free_margin_reserve, interval_ms=s.watchdog_interval_ms)
+            ladder=LadderParams.from_pct(s.dd_pause_pct, s.dd_defensive_pct, s.dd_hard_stop_pct, s.risk_cooldown_s,
+                                         s.max_unhedged_delta_frac, s.unhedged_grace_s),
+            margin_warn=s.margin_warn_mmr, margin_crit=s.margin_crit_mmr,
+            reserve=s.min_free_margin_reserve, interval_ms=s.watchdog_interval_ms,
+            net_delta_usdt=self.net_delta_usdt, hedged_mtm_usdt=self.hedged_mtm_usdt, on_defensive=self._defensive)
         self.recon = Reconciler(self.gw, self.store, self.executor, self.registry, s.dust_usdt, s.recon_interval_s)
         self.vol = VolatilityMonitor(self.cb, s.cb_vol_sigma)
         self.fees = FeeBook(DEFAULT_FEES)
@@ -162,7 +168,10 @@ class Engine:
                                     s.funding_min_cycles_k, self.alert)
         self.trainer = Trainer(s, self.store, self.models)
         self.collector = MicroCollector(s.data_dir)
-        self.allocator = MetaAllocator(s.strategies)
+        self.allocator = MetaAllocator(s.strategies, probation=frozenset(s.probation_strategies),
+                                       probation_weight=s.probation_weight, promote_confidence=s.promote_confidence,
+                                       promote_min_cycles=s.promote_min_cycles,
+                                       demote_confidence=s.demote_confidence)
         self.regime = RegimeDetector()
         self.vpins: dict[str, VPIN] = {}
         self.strategies: dict[StrategyName, BaseAlphaStrategy] = {}
@@ -269,6 +278,68 @@ class Engine:
             available = equity
         self.ctx.equity, self.ctx.available = equity, available
         self.guard.set_equity(equity)
+        self._open_cycles = await self.store.open_cycles()
+
+    # ------------------------------------------------------------------ risk measures for the watchdog
+    def _price(self, coin: str, symbol: str) -> Decimal | None:
+        for key in ((Category.SPOT, f"{coin}USDT"), (Category.LINEAR, symbol)):
+            t = self.ctx.tickers.get(key)
+            if t is not None and t.bid > 0 and t.ask > 0:
+                inst = self.registry.maybe(*key)
+                mult = inst.multiplier if inst is not None and key[0] is Category.LINEAR else Decimal(1)
+                return t.mid / mult
+        return None
+
+    def net_delta_usdt(self) -> Decimal:
+        """Net base exposure (USDT) of the cycles that are meant to be base-neutral (carry, triangular)."""
+        base_of = self.registry.base_of()
+        per_coin: dict[str, tuple[Decimal, str]] = {}
+        for c in self._open_cycles:
+            if c.meta.get("hedge_mode", BASE) != BASE or c.strategy == StrategyName.MM.value:
+                continue
+            for coin, d in c.base_delta(base_of).items():
+                prev = per_coin.get(coin, (ZERO, c.legs[0].symbol))
+                per_coin[coin] = (prev[0] + d, prev[1])
+        total = ZERO
+        for coin, (d, sym) in per_coin.items():
+            px = self._price(coin, sym)
+            if px is not None:
+                total += d * px
+        return total
+
+    def hedged_mtm_usdt(self) -> Decimal:
+        """Unrealised mark-to-market of fully hedged base-neutral cycles: basis noise, excluded from risk equity."""
+        total = ZERO
+        for c in self._open_cycles:
+            if c.state is not CycleState.HEDGED or c.meta.get("hedge_mode", BASE) != BASE:
+                continue
+            if c.strategy not in (StrategyName.FUNDING.value,):
+                continue
+            u = unrealized_pnl(self.ctx, c)
+            if u is not None:
+                total += u
+        return total
+
+    async def _defensive(self, active: bool, why: str) -> None:
+        """DEFENSIVE level: directional strategies stop and close; hedged carry keeps earning."""
+        directional = [n for n in self.strategies if n is not StrategyName.FUNDING]
+        if active:
+            for n in directional:
+                if n.value not in self.state.paused_strategies:
+                    self.state.paused_strategies.add(n.value)
+                    self._defensive_paused.add(n.value)
+            mm = self.strategies.get(StrategyName.MM)
+            if isinstance(mm, ToxicAwareMarketMakerStrategy):
+                await mm.stop_all()
+            for c in await self.store.open_cycles():
+                if c.strategy in {n.value for n in directional}:
+                    try:
+                        await self.executor.force_close(c, f"defensive: {why}")
+                    except Exception as e:
+                        log.error("defensive_close_failed", cycle_id=c.cycle_id, error=repr(e))
+        else:
+            self.state.paused_strategies -= self._defensive_paused
+            self._defensive_paused.clear()
 
     # ================================================================== lifecycle
     async def start(self) -> None:
@@ -438,7 +509,15 @@ class Engine:
     async def unlock(self, operator: str) -> None:
         await unlock_system(self.store, self.state, operator)
         self.state.killing = False
+        if self.has_keys:
+            # the stop is over: measure future drawdown from where the account stands now
+            await self.watchdog.rebase(f"unlock by {operator}")
         await self.alert("warning", "SYSTEM_LOCKED cleared", {"by": operator})
+
+    async def rebase(self, operator: str) -> None:
+        """Operator: reset the high-water mark (e.g. after a withdrawal from the sub-account)."""
+        if self.has_keys:
+            await self.watchdog.rebase(f"rebase by {operator}")
 
     # ================================================================== learning loops
     async def refresh_regime(self) -> None:
@@ -618,7 +697,10 @@ class Engine:
             "uptime_s": (now_ms() - self.started_ms) // 1000 if self.started_ms else 0,
             "locked": self.state.locked, "lock_reason": self.state.lock_reason, "killing": self.state.killing,
             "equity": str(self.ctx.equity), "deployable": str(self.ctx.deployable),
-            "day_peak": str(self.watchdog.day_peak) if self.has_keys else None,
+            "risk_level": self.watchdog.level.name if self.has_keys else None,
+            "high_water_mark": str(self.watchdog.hwm) if self.has_keys else None,
+            "drawdown_pct": round(float(self.watchdog.drawdown) * 100, 3) if self.has_keys else None,
+            "probation": sorted(s.value for s in self.allocator.capped(self.regime.current)),
             "regime": self.regime.current.value,
             "weights": {k.value: round(v, 3) for k, v in alloc.weights.items()} if alloc else {},
             "open_cycles": [{"id": c.cycle_id, "strategy": c.strategy, "state": c.state.value,

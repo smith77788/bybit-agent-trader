@@ -14,6 +14,12 @@ Each (regime, strategy) arm keeps a Normal-Inverse-Gamma posterior over per-cycl
 exponentially age-discounted outcomes. Weights are the share of Thompson draws each strategy wins, blended
 with the configured priors by evidence (λ = n₀ / (n₀ + effective outcomes)), floored for exploration, and
 scaled by a regime risk multiplier. Per-asset and per-order rails are enforced downstream by ``size_cap``.
+
+Capital by proof: strategies on *probation* (by default the directional ones: pairs, market making,
+triangular) are capped at a token weight until their real outcomes show ``P(mean PnL > 0) ≥ promote_confidence``
+over at least ``promote_min_cycles`` (Student-t posterior pooled over regimes). A promoted strategy keeps full
+access until confidence falls below 0.5. Any strategy whose confidence drops below ``demote_confidence`` (after
+≥ 10 outcomes) is put back on the token weight. Capital freed by caps goes to the uncapped strategies.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 import numpy as np
+from scipy.stats import t as student_t
 
 from ..config import StrategyName
 from ..core.types import ZERO
@@ -123,6 +130,17 @@ class NIG:
         bn = self.beta0 + ss / 2 + self.kappa0 * self.w * (xbar - self.m0) ** 2 / (2 * kn)
         return mn, kn, an, bn
 
+    def merge(self, other: NIG) -> None:
+        self.w += other.w
+        self.sum_x += other.sum_x
+        self.sum_x2 += other.sum_x2
+
+    def prob_positive(self) -> float:
+        """Posterior P(mean > 0): Student-t with 2α d.o.f., location m, scale sqrt(β / (α κ))."""
+        mn, kn, an, bn = self.posterior()
+        scale = math.sqrt(bn / (an * kn))
+        return float(student_t.cdf(mn / scale, 2 * an)) if scale > 0 else float(mn > 0)
+
     def sample_means(self, rng: np.random.Generator, n: int) -> np.ndarray:
         mn, kn, an, bn = self.posterior()
         var = bn / rng.gamma(an, 1.0, size=n)             # σ² ~ InvGamma(α, β)
@@ -135,6 +153,7 @@ class Allocation:
     scale: float
     weights: dict[StrategyName, float]
     evidence: dict[StrategyName, float] = field(default_factory=dict)
+    capped: frozenset[StrategyName] = frozenset()
 
     def budgets(self, deployable: Decimal) -> dict[StrategyName, Decimal]:
         if deployable <= 0:
@@ -146,7 +165,9 @@ class Allocation:
 class MetaAllocator:
     def __init__(self, strategies: tuple[StrategyName, ...], priors: dict[StrategyName, float] | None = None,
                  n0: float = 20.0, floor: float = 0.02, half_life_days: float = 14.0, draws: int = 2000,
-                 seed: int | None = None) -> None:
+                 seed: int | None = None, probation: frozenset[StrategyName] = frozenset(),
+                 probation_weight: float = 0.02, promote_confidence: float = 0.9, promote_min_cycles: int = 30,
+                 demote_confidence: float = 0.2) -> None:
         pri = {s: (priors or DEFAULT_PRIORS).get(s, 0.0) for s in strategies}
         tot = sum(pri.values()) or 1.0
         self.priors = {s: v / tot for s, v in pri.items()} if sum(pri.values()) else \
@@ -155,10 +176,51 @@ class MetaAllocator:
         self.n0, self.floor, self.half_life_ms, self.draws = n0, floor, half_life_days * 86_400_000, draws
         self.rng = np.random.default_rng(seed)
         self.arms: dict[tuple[Regime, StrategyName], NIG] = {}
+        self.probation, self.probation_weight = probation, probation_weight
+        self.promote_confidence, self.promote_min, self.demote_confidence = (
+            promote_confidence, promote_min_cycles, demote_confidence)
+        self.promoted: set[StrategyName] = set()
+        self.counts: dict[StrategyName, int] = {}
+        self.arm_counts: dict[tuple[Regime, StrategyName], int] = {}
+
+    def confidence(self, strategy: StrategyName) -> tuple[float, float]:
+        """(effective outcomes, P(mean > 0)) pooled across regimes."""
+        pooled = NIG()
+        for (_, s), arm in self.arms.items():
+            if s is strategy:
+                pooled.merge(arm)
+        return pooled.w, pooled.prob_positive()
+
+    def capped(self, regime: Regime | None = None) -> frozenset[StrategyName]:
+        """Strategies limited to the token weight: unproven probationers everywhere, plus (for ``regime``) any
+        strategy whose outcomes in that regime show P(mean > 0) < ``demote_confidence``."""
+        out = set()
+        for s in self.strategies:
+            if s in self.probation and s not in self.promoted:
+                out.add(s)
+                continue
+            regimes = [regime] if regime is not None else list(Regime)
+            for r in regimes:
+                arm = self.arms.get((r, s))
+                if arm is not None and self.arm_counts.get((r, s), 0) >= 10 and \
+                        arm.prob_positive() < self.demote_confidence:
+                    out.add(s)
+        return frozenset(out)
+
+    def _update_promotions(self) -> None:
+        for s in self.probation:
+            n, p = self.confidence(s)
+            if s in self.promoted:
+                if p < 0.5:
+                    self.promoted.discard(s)
+            elif self.counts.get(s, 0) >= self.promote_min and p >= self.promote_confidence:
+                self.promoted.add(s)
 
     def fit(self, outcomes: list[tuple[str, str, float, int]], now_ms: int) -> None:
         """Rebuild posteriors from (strategy, regime, pnl_bps, ts_ms) with exponential age discounting."""
         self.arms.clear()
+        self.counts = {}
+        self.arm_counts = {}
         valid_s = {s.value: s for s in self.strategies}
         valid_r = {r.value: r for r in Regime}
         for strat, regime, pnl, ts in outcomes:
@@ -167,6 +229,10 @@ class MetaAllocator:
             w = 0.5 ** (max(now_ms - ts, 0) / self.half_life_ms)
             # winsorise single outcomes so one outlier cannot dominate the posterior
             self.arms.setdefault((valid_r[regime], valid_s[strat]), NIG()).add(max(-500.0, min(500.0, pnl)), w)
+            self.counts[valid_s[strat]] = self.counts.get(valid_s[strat], 0) + 1
+            key = (valid_r[regime], valid_s[strat])
+            self.arm_counts[key] = self.arm_counts.get(key, 0) + 1
+        self._update_promotions()
 
     def allocate(self, regime: Regime) -> Allocation:
         scale, mult = REGIME_POLICY[regime]
@@ -192,7 +258,16 @@ class MetaAllocator:
             raw[s] = max(w * mult.get(s, 1.0), self.floor)
         tot = sum(raw.values())
         weights = {s: (raw.get(s, 0.0) / tot if s in raw else 0.0) for s in self.strategies}
-        return Allocation(regime, scale, weights, evidence)
+        caps = self.capped(regime)
+        excess = sum(max(weights[s] - self.probation_weight, 0.0) for s in caps)
+        for s in caps:
+            weights[s] = min(weights[s], self.probation_weight)
+        free = [s for s in allowed if s not in caps]
+        free_tot = sum(weights[s] for s in free)
+        if excess > 0 and free_tot > 0:
+            for s in free:
+                weights[s] += excess * weights[s] / free_tot
+        return Allocation(regime, scale, weights, evidence, caps)
 
 
 def cycle_outcome_bps(c: Cycle, funding: Decimal = ZERO) -> float | None:

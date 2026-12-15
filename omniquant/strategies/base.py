@@ -75,6 +75,20 @@ class MarketContext:
         return base * (Decimal(1) - Decimal(str(self.settings.min_free_margin_reserve)))
 
 
+def unrealized_pnl(ctx: MarketContext, c: Cycle) -> Decimal | None:
+    """Mark-to-mid PnL of what the cycle still holds (USDT); None if a price is missing."""
+    total = ZERO
+    for lg in c.legs:
+        delta = lg.net_base_delta
+        if delta == 0 or lg.avg_price <= 0:
+            continue
+        t = ctx.ticker(lg.category, lg.symbol)
+        if t is None or t.bid <= 0 or t.ask <= 0:
+            return None
+        total += delta / lg.multiplier * (t.mid - lg.avg_price)
+    return total
+
+
 def depth_notional(book: L2Book, is_bid: bool, levels: int = 5) -> Decimal:
     prices, sizes = book.levels(is_bid, levels)
     return Decimal(str(float((prices * sizes).sum())))

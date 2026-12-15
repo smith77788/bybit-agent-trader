@@ -188,3 +188,41 @@ async def test_alert_dedup_and_sinks():
     assert d.suppressed == 1
     assert format_alert("critical", "T", {"a": {"b": 1}}).startswith("🚨 [Omni-Quant] T\na: {\"b\":1}")
     await d.close()
+
+
+async def test_risk_measures_and_defensive_mode(tmp_path):
+    eng = await built(tmp_path, Mode.TRADE, testnet=True, strategies=(StrategyName.FUNDING, StrategyName.PAIRS),
+                      **KEYS)
+    try:
+        t = lambda cat, bid, ask: TickerSnapshot(cat, "ETHUSDT", D(bid), D(ask), D(bid), D(10**9))
+        eng.ctx.tickers[(Category.SPOT, "ETHUSDT")] = t(Category.SPOT, "2990", "2990")
+        eng.ctx.tickers[(Category.LINEAR, "ETHUSDT")] = t(Category.LINEAR, "2995", "2995")
+        carry = Cycle("fd1", "funding", CycleState.HEDGED,
+                      [Leg(1, Category.SPOT, "ETHUSDT", Side.BUY, D(1), filled_qty=D(1), avg_price=D(3000)),
+                       Leg(2, Category.LINEAR, "ETHUSDT", Side.SELL, D(1), filled_qty=D("0.9"), avg_price=D(3001))],
+                      trace_id="t", meta={"hedge_mode": "base"})
+        pair = Cycle("pr1", "pairs", CycleState.HEDGED,
+                     [Leg(1, Category.LINEAR, "ETHUSDT", Side.BUY, D(1), filled_qty=D(1), avg_price=D(3000))],
+                     trace_id="p", meta={"hedge_mode": "notional"})
+        eng._open_cycles = [carry, pair]
+        # carry MTM: spot (2990−3000)·1 + perp −0.9·(2995−3001) = −10 + 5.4
+        assert eng.hedged_mtm_usdt() == D("-4.6")
+        # only base-neutral cycles count toward unhedged delta: 0.1 ETH × 2990
+        assert eng.net_delta_usdt() == D("299.0")
+
+        closed = []
+
+        async def force_close(c, reason, purpose=None):
+            closed.append((c.cycle_id, reason))
+
+        eng.executor.force_close = force_close
+        eng.strategies[StrategyName.PAIRS] = StubStrategy(eng.ctx, [])
+        await eng.store.create_cycle(pair)
+        await eng._defensive(True, "drawdown 1.6%")
+        assert eng.state.paused_strategies == {"pairs"} and closed == [("pr1", "defensive: drawdown 1.6%")]
+        await eng._defensive(False, "recovered")
+        assert eng.state.paused_strategies == set()
+        st = await eng.status()
+        assert st["risk_level"] == "NORMAL" and st["probation"] == ["pairs"]
+    finally:
+        await eng.stop()

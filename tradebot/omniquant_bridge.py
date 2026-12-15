@@ -46,6 +46,11 @@ def status_text(st: dict[str, Any]) -> str:
     if st.get("locked"):
         lines.append(f"🔒 SYSTEM_LOCKED: {e(str(st.get('lock_reason') or ''))} — /oq unlock после проверки")
     lines.append(f"Капитал: {e(st['equity'])} USDT, к размещению {e(st['deployable'])}")
+    if st.get("risk_level"):
+        lines.append(f"Риск: {e(st['risk_level'])}, просадка от максимума {st.get('drawdown_pct', 0)}% "
+                     f"(максимум {e(str(st.get('high_water_mark')))})")
+    if st.get("probation"):
+        lines.append("На испытательном сроке (минимальный капитал): " + ", ".join(e(x) for x in st["probation"]))
     if st.get("weights"):
         lines.append("Распределение: " + ", ".join(f"{e(k)} {v:.0%}" for k, v in st["weights"].items()))
     cycles = st.get("open_cycles") or []
@@ -152,6 +157,12 @@ class OmniQuantBridge:
         rep = await self.engine.kill_now(reason)
         return ("Omni-Quant: всё закрыто" if rep.clean else f"Omni-Quant: закрыто с ошибками: {'; '.join(rep.errors)}")
 
+    async def rebase(self, operator: str) -> str:
+        if not self.running:
+            return "Omni-Quant не запущен"
+        await self.engine.rebase(operator)
+        return "Omni-Quant: точка отсчёта просадки сброшена на текущий капитал"
+
     async def unlock(self, operator: str) -> str:
         if not self.running:
             return "Omni-Quant не запущен"
@@ -173,7 +184,8 @@ def register_routes(web_app: Any, bridge: OmniQuantBridge) -> None:
 
 
 def register_bot(app: Any, get_bridge: Any, guard: Any) -> None:
-    """/oq — статус; /oq unlock — снять SYSTEM_LOCKED; /oq kill — закрыть всё, что открыл движок."""
+    """/oq — статус; /oq unlock — снять SYSTEM_LOCKED; /oq kill — закрыть всё, что открыл движок;
+    /oq rebase — сбросить максимум капитала (после вывода средств с суб-аккаунта)."""
     from telegram.constants import ParseMode
     from telegram.ext import CommandHandler
 
@@ -184,6 +196,8 @@ def register_bot(app: Any, get_bridge: Any, guard: Any) -> None:
         who = str(u.effective_user.id if u.effective_user else "telegram")
         if arg == "unlock":
             text = await bridge.unlock(f"telegram:{who}")
+        elif arg == "rebase":
+            text = await bridge.rebase(f"telegram:{who}")
         elif arg == "kill":
             text = await bridge.kill(f"telegram /oq kill by {who}")
         else:

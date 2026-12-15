@@ -28,7 +28,7 @@ from ..execution.hedging import BASE, hedge_target, mirror_exit_qty
 from ..execution.state_machine import Cycle, CycleState, Leg
 from ..ml.signals import FundingSignals
 from ..ops.logging import get
-from .base import AlphaOpportunity, BaseAlphaStrategy, MarketContext, size_cap
+from .base import AlphaOpportunity, BaseAlphaStrategy, MarketContext, size_cap, unrealized_pnl
 
 log = get(__name__)
 
@@ -58,6 +58,17 @@ class DeltaNeutralFundingStrategy(BaseAlphaStrategy):
         fp = self.ctx.fees.get(Category.LINEAR, pair.perp.symbol)
         rt = roundtrip_bps([(fs, spot_first, spot_first), (fp, not spot_first, not spot_first)])
         return rt, float(fs.taker if not spot_first else fs.maker)
+
+    async def position_pnl(self, c: Cycle, pair: CarryPair) -> Decimal | None:
+        """Realised + funding received + mark-to-mid − estimated exit fees (USDT)."""
+        unreal = unrealized_pnl(self.ctx, c)
+        if unreal is None:
+            return None
+        spot_leg = next(lg for lg in c.legs if lg.category is Category.SPOT)
+        notional = (spot_leg.filled_qty - spot_leg.exit_filled_qty) * spot_leg.avg_price
+        rt_bps, _ = self._fees(pair, True)
+        exit_fees = notional * Decimal(str(rt_bps / 2 / 10_000))
+        return c.realized_pnl + await self.ctx.store.funding_total(c.cycle_id) + unreal - exit_fees
 
     def breakeven_rate(self, pair: CarryPair) -> float:
         """Per-interval funding needed to pay the round trip within K settlements."""
@@ -184,9 +195,14 @@ class DeltaNeutralFundingStrategy(BaseAlphaStrategy):
             pair = CarryPair(spot, perp)
             breakeven = self.breakeven_rate(pair)
             prob, _ = self.signals.persistence(perp.symbol, float(tp.funding_rate), breakeven)
-            reason = ""
-            if float(tp.funding_rate) < 0:
-                reason = f"funding turned negative ({float(tp.funding_rate):.6f})"
+            rate = float(tp.funding_rate)
+            reason, forced = "", False
+            if rate < 0:
+                settled = self.signals.history.rates(perp.symbol, 2)
+                sustained = len(settled) == 2 and all(r < 0 for r in settled)
+                forced = sustained or rate < -breakeven
+                reason = (f"funding negative ({rate:.6f})" + (", sustained" if sustained else "")
+                          + (", deeper than break-even" if rate < -breakeven else ""))
             elif prob < s.funding_min_persistence_prob / 2:
                 reason = f"persistence fell to {prob:.2f}"
             else:
@@ -199,6 +215,14 @@ class DeltaNeutralFundingStrategy(BaseAlphaStrategy):
                     if opp.score - switch_cost_per_h >= s.rotation_margin * max(current, 1e-9):
                         reason = f"rotation to {opp.key}: {opp.score:.2f} vs {current:.2f} bps/h"
                         break
-            if reason:
-                log.info("funding_exit", cycle_id=c.cycle_id, reason=reason)
-                await self.ctx.executor.passive_exit(c, mirror_exit_qty)
+            if not reason:
+                continue
+            if not forced:
+                # never realise a loss for an opportunistic exit: leave only when the whole cycle is in profit
+                pnl = await self.position_pnl(c, pair)
+                if pnl is None or pnl < 0:
+                    log.info("funding_exit_deferred", cycle_id=c.cycle_id, reason=reason,
+                             pnl=None if pnl is None else str(pnl))
+                    continue
+            log.info("funding_exit", cycle_id=c.cycle_id, reason=reason, forced=forced)
+            await self.ctx.executor.passive_exit(c, mirror_exit_qty)

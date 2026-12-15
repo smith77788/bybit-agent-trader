@@ -423,3 +423,33 @@ def test_cycle_outcome_bps():
     assert cycle_outcome_bps(c, Decimal("0.5")) == pytest.approx(20.0)
     c.legs[0].filled_qty = Decimal(0)
     assert cycle_outcome_bps(c) is None
+
+
+def test_probation_capital_by_proof():
+    probation = frozenset({StrategyName.PAIRS, StrategyName.MM, StrategyName.TRIANGULAR})
+    a = MetaAllocator(ALL, seed=2, probation=probation, probation_weight=0.02, promote_min_cycles=30)
+    w = a.allocate(Regime.LOW_VOL_RANGE)
+    assert w.capped == probation
+    for s in probation:
+        assert w.weights[s] <= 0.02 + 1e-12
+    assert w.weights[StrategyName.FUNDING] == pytest.approx(1 - 0.06)   # freed capital goes to proven carry
+    now = T0
+    good = [("pairs", "low_vol_range", 12.0 + (i % 7), now - i * 60_000) for i in range(40)]
+    a.fit(good, now)
+    assert StrategyName.PAIRS in a.promoted
+    w = a.allocate(Regime.LOW_VOL_RANGE)
+    assert StrategyName.PAIRS not in w.capped and w.weights[StrategyName.PAIRS] > 0.1
+    # it starts losing: confidence collapses and the strategy goes back to the token weight
+    bad = good + [("pairs", "low_vol_range", -60.0, now) for _ in range(60)]
+    a.fit(bad, now)
+    assert StrategyName.PAIRS not in a.promoted
+    assert a.allocate(Regime.LOW_VOL_RANGE).weights[StrategyName.PAIRS] <= 0.02 + 1e-12
+    # too few outcomes are not proof, however good they look
+    b = MetaAllocator(ALL, probation=probation, promote_min_cycles=30)
+    b.fit([("mm", "low_vol_range", 30.0, now) for _ in range(10)], now)
+    assert StrategyName.MM not in b.promoted
+    # even the core strategy is cut to the token weight when it clearly loses
+    c = MetaAllocator(ALL, probation=probation)
+    c.fit([("funding", "low_vol_range", -20.0 + (i % 3), now) for i in range(30)], now)
+    assert StrategyName.FUNDING in c.capped(Regime.LOW_VOL_RANGE)
+    assert StrategyName.FUNDING not in c.capped(Regime.FUNDING_SPIKE)      # judged per regime

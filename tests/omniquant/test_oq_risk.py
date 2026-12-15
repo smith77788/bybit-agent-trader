@@ -17,7 +17,7 @@ from omniquant.risk.fat_finger import FatFingerError, FatFingerGuard
 from omniquant.risk.killswitch import LOCK_KEY, KillSwitch, load_lock, unlock_system
 from omniquant.risk.reconciliation import Reconciler
 from omniquant.risk.state import TradingState
-from omniquant.risk.watchdog import MARGIN_TRIP, HardRiskWatchdog
+from omniquant.risk.watchdog import CAUTION_TRIP, MARGIN_TRIP, HardRiskWatchdog, LadderParams, Level
 
 
 async def hedged(s, base=D("1.0")):
@@ -32,10 +32,15 @@ def kill_switch(s):
                       s.ex.alert)
 
 
-def watchdog(s, ks, clock=lambda: 1_000_000.0):
+def watchdog(s, ks, clock=lambda: 1_000_000.0, **kw):
     return HardRiskWatchdog(s.fx, s.store, s.ex, ks, s.router.cb, s.router.state, s.router.guard,
-                            max_daily_loss_pct=0.5, margin_warn=0.5, margin_crit=0.7, reserve=0.2,
-                            interval_ms=1000, clock=clock)
+                            ladder=LadderParams.from_pct(0.5, 1.5, 3.0, 3600, 0.05, 60), margin_warn=0.5,
+                            margin_crit=0.7, reserve=0.2, interval_ms=1000, clock=clock, **kw)
+
+
+def wallet(equity, available=None):
+    return WalletSnapshot(D(equity), D(available if available is not None else equity * 0.8), D("0.01"),
+                          D("0.005"), {})
 
 
 def entry(symbol="ETHUSDT"):
@@ -77,38 +82,89 @@ async def test_kill_switch_sells_residual_coins(tmp_path):
 
 
 # ------------------------------------------------------------------ watchdog
-async def test_drawdown_kill_switch_and_system_locked(tmp_path):
+async def test_ladder_pauses_defends_recovers_and_hard_stops(tmp_path):
     s = await make_stack(tmp_path)
     await hedged(s)
-    ks = kill_switch(s)
-    wd = watchdog(s, ks)
-    s.fx.wallet_override = WalletSnapshot(D(10_000), D(8_000), D("0.01"), D("0.005"), {})
-    await wd.check_once()
-    assert wd.day_peak == D(10_000) and not s.router.state.locked
-    s.fx.wallet_override = WalletSnapshot(D(9_960), D(8_000), D("0.01"), D("0.005"), {})   # −0.4%
-    await wd.check_once()
-    assert not s.router.state.locked
-    s.fx.wallet_override = WalletSnapshot(D(9_949), D(8_000), D("0.01"), D("0.005"), {})   # −0.51%
-    await wd.check_once()
-    assert s.router.state.locked and "daily drawdown" in s.router.state.lock_reason
-    assert s.fx.net_position("linear") == 0
-    events = [e["kind"] for e in await s.store.recent_risk_events()]
-    assert "KILL" in events
+    now = [1_000_000.0]
+    events = []
 
+    async def defensive(active, why):
+        events.append(active)
 
-async def test_day_peak_persists_and_resets_next_day(tmp_path):
-    s = await make_stack(tmp_path)
-    now = [86_400.0 * 100 + 10]
-    wd = watchdog(s, kill_switch(s), clock=lambda: now[0])
-    s.fx.wallet_override = WalletSnapshot(D(5_000), D(4_000), D(0), D(0), {})
+    wd = watchdog(s, kill_switch(s), clock=lambda: now[0], on_defensive=defensive)
+    s.fx.wallet_override = wallet(10_000)
+    await wd.check_once()
+    assert wd.hwm == D(10_000) and wd.level is Level.NORMAL
+    s.fx.wallet_override = wallet(9_960)                        # −0.4 %: nothing happens
+    await wd.check_once()
+    assert wd.level is Level.NORMAL and s.router.state.allows(Purpose.ENTRY)
+    s.fx.wallet_override = wallet(9_940)                        # −0.6 %: no new entries, positions kept
+    await wd.check_once()
+    assert wd.level is Level.CAUTION and s.router.cb.blocks(names=(CAUTION_TRIP,))
+    assert not s.router.state.locked and s.fx.net_position("linear") != 0
+    s.fx.wallet_override = wallet(9_980)                        # back above the resume band → auto clear
+    await wd.check_once()
+    assert wd.level is Level.NORMAL and not s.router.cb.blocks(names=(CAUTION_TRIP,))
+    s.fx.wallet_override = wallet(9_840)                        # −1.6 %: defensive
+    await wd.check_once()
+    assert wd.level is Level.DEFENSIVE and events == [True]
+    s.fx.wallet_override = wallet(9_990)                        # recovered, but cooldown not elapsed
+    await wd.check_once()
+    assert wd.level is Level.DEFENSIVE
+    now[0] += 3601
+    await wd.check_once()
+    assert wd.level is Level.NORMAL and events == [True, False]
+    # restart restores an active level
+    s.fx.wallet_override = wallet(9_930)
     await wd.check_once()
     wd2 = watchdog(s, kill_switch(s), clock=lambda: now[0])
     await wd2.load()
-    assert wd2.day_peak == D(5_000)
-    now[0] += 86_400
-    s.fx.wallet_override = WalletSnapshot(D(4_000), D(3_000), D(0), D(0), {})
+    assert wd2.level is Level.CAUTION and wd2.hwm == D(10_000)
+    s.fx.wallet_override = wallet(9_690)                        # −3.1 %: hard stop
     await wd2.check_once()
-    assert wd2.day_peak == D(4_000) and not s.router.state.locked
+    assert wd2.level is Level.HARD and s.router.state.locked and "hard stop" in s.router.state.lock_reason
+    assert s.fx.net_position("linear") == 0
+    assert "KILL" in [e["kind"] for e in await s.store.recent_risk_events(30)]
+    await wd2.rebase("unlock")
+    assert wd2.hwm == D(9_690) and wd2.level is Level.HARD
+
+
+async def test_hedged_basis_noise_is_not_a_loss_and_profit_raises_hwm(tmp_path):
+    s = await make_stack(tmp_path)
+    noise = [D(0)]
+    wd = watchdog(s, kill_switch(s), hedged_mtm_usdt=lambda: noise[0])
+    s.fx.wallet_override = wallet(10_000)
+    await wd.check_once()
+    noise[0] = D(-400)                          # basis moved against a fully hedged carry: equity −4 %
+    s.fx.wallet_override = wallet(9_600)
+    await wd.check_once()
+    assert wd.level is Level.NORMAL and wd.drawdown == 0 and not s.router.state.locked
+    noise[0] = D(0)                             # real profit: the high-water mark follows it (no daily reset)
+    s.fx.wallet_override = wallet(10_300)
+    await wd.check_once()
+    assert wd.hwm == D(10_300)
+
+
+async def test_unhedged_delta_beyond_grace_kills(tmp_path):
+    s = await make_stack(tmp_path)
+    now = [1_000_000.0]
+    delta = [D(800)]                            # 8 % of equity unhedged
+    wd = watchdog(s, kill_switch(s), clock=lambda: now[0], net_delta_usdt=lambda: delta[0])
+    s.fx.wallet_override = wallet(10_000)
+    await wd.check_once()
+    assert not s.router.state.locked            # within grace: reconciliation gets its chance
+    delta[0] = D(10)
+    now[0] += 30
+    await wd.check_once()
+    delta[0] = D(800)
+    now[0] += 30
+    await wd.check_once()
+    now[0] += 59
+    await wd.check_once()
+    assert not s.router.state.locked            # grace restarted when the hedge came back
+    now[0] += 2
+    await wd.check_once()
+    assert s.router.state.locked and "unhedged" in s.router.state.lock_reason
 
 
 async def test_margin_guard_trips_and_cuts_both_legs(tmp_path):

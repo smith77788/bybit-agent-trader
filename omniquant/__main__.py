@@ -41,7 +41,8 @@ async def _status(s: Settings) -> dict[str, Any]:
     try:
         return {
             "lock": await store.get_state(LOCK_KEY, {"locked": False}),
-            "day_peak": await store.get_state("day_peak", {}),
+            "risk_hwm": await store.get_state("risk_hwm", {}),
+            "risk_level": await store.get_state("risk_level", 0),
             "open_cycles": [{"id": c.cycle_id, "strategy": c.strategy, "state": c.state.value}
                             for c in await store.open_cycles()],
             "models": {n: (await store.active_model(n) or {}).get("version", "heuristic")

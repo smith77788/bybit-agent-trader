@@ -43,7 +43,13 @@ class Settings(BaseSettings):
     capital_limit_usdt: Annotated[Decimal, Field(ge=0)] = Decimal(0)   # 0 = use full account equity
     max_asset_weight: Annotated[float, Field(gt=0.0, le=0.25)] = 0.15
     min_free_margin_reserve: Annotated[float, Field(ge=0.10, lt=1.0)] = 0.20
-    max_daily_loss_pct: Annotated[float, Field(gt=0.0, le=5.0)] = 0.5
+    # graduated drawdown ladder on hedge-adjusted equity vs its high-water mark (percent)
+    dd_pause_pct: Annotated[float, Field(gt=0.0, le=5.0)] = 0.5          # no new entries
+    dd_defensive_pct: Annotated[float, Field(gt=0.0, le=8.0)] = 1.5      # close directional strategies
+    dd_hard_stop_pct: Annotated[float, Field(gt=0.0, le=10.0)] = 3.0     # kill + manual unlock
+    risk_cooldown_s: Annotated[float, Field(ge=0, le=86_400)] = 3600.0  # recovered time before auto-resume
+    max_unhedged_delta_frac: Annotated[float, Field(gt=0.0, le=0.25)] = 0.05
+    unhedged_grace_s: Annotated[float, Field(gt=0, le=600)] = 60.0
     max_single_order_equity_frac: Annotated[float, Field(gt=0.0, le=0.10)] = 0.05
     max_single_order_book_frac: Annotated[float, Field(gt=0.0, le=0.5)] = 0.10
     max_orders_per_minute: Annotated[int, Field(gt=0, le=60)] = 6          # ENTRY orders per symbol
@@ -90,6 +96,13 @@ class Settings(BaseSettings):
     margin_warn_mmr: Fraction = 0.5
     margin_crit_mmr: Fraction = 0.7
 
+    # ---------------- capital by proof: risky strategies earn capital with real results
+    probation_strategies: tuple[StrategyName, ...] = (StrategyName.PAIRS, StrategyName.MM, StrategyName.TRIANGULAR)
+    probation_weight: Annotated[float, Field(gt=0.0, le=0.1)] = 0.02
+    promote_confidence: Annotated[float, Field(gt=0.5, lt=1.0)] = 0.9
+    promote_min_cycles: Annotated[int, Field(ge=5, le=1000)] = 30
+    demote_confidence: Annotated[float, Field(gt=0.0, lt=0.5)] = 0.2
+
     # ---------------- ML / self-learning
     retrain_interval_h: Annotated[float, Field(gt=0)] = 24.0
     walk_forward_folds: Annotated[int, Field(ge=2, le=50)] = 5
@@ -109,6 +122,8 @@ class Settings(BaseSettings):
     def _coherent(self) -> Settings:
         if self.pairs_z_stop <= self.pairs_z_entry or self.pairs_z_exit >= self.pairs_z_entry:
             raise ValueError("pairs thresholds must satisfy z_exit < z_entry < z_stop")
+        if not self.dd_pause_pct < self.dd_defensive_pct < self.dd_hard_stop_pct:
+            raise ValueError("drawdown ladder must satisfy pause < defensive < hard stop")
         if self.margin_crit_mmr <= self.margin_warn_mmr:
             raise ValueError("margin_crit_mmr must exceed margin_warn_mmr")
         if self.chase_step_ms > self.chase_max_ms:

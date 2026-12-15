@@ -33,7 +33,7 @@ class Quotes:
 
     def candles(self, symbol, iv, limit):
         px = self.last_price(symbol)
-        bars = synth(min(limit, 800), .00014, .002, seed=7, start=px, step_ms=INTERVAL_MIN[iv]*60000)
+        bars = synth(min(limit, 1800), .00014, .002, seed=7, start=px, step_ms=INTERVAL_MIN[iv]*60000)
         ratio = px / bars[-1].close
         for i, bar in enumerate(bars):
             bar.open *= ratio

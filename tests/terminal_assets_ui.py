@@ -24,6 +24,9 @@ async def check():
             flags = {"fail": False, "no_history": False, "no_pnl": False}
             page.on("pageerror",lambda e: errors.append(str(e)))
             async def route(r):
+                # Keep exercising the fallback terminal when the primary UITrade bridge is offline.
+                if "/static/ui-trade/bridge.js" in r.request.url:
+                    return await r.fulfill(content_type="application/javascript", body="")
                 if r.request.url.startswith(url):
                     if r.request.method != "GET":
                         posts.append(r.request.url)

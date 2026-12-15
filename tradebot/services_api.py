@@ -33,7 +33,7 @@ from .webapp import UID, verify_init_data
 
 log = logging.getLogger(__name__)
 
-SERVICES = ("deposit", "withdraw", "transfer", "convert", "alerts", "calc", "pulse", "autopilot", "missions",
+SERVICES = ("desk", "deposit", "withdraw", "transfer", "convert", "alerts", "calc", "pulse", "autopilot", "missions",
             "markets", "trade", "assets", "export", "demo", "profile", "security", "notifications", "help",
             "about", "keys", "kill", "fees")
 DEFAULT_PREFS = {"nickname": "", "colors": "green-up", "wake_lock": False,
@@ -184,6 +184,7 @@ class Services:
         out = {
             "user": {k: (user or {}).get(k) for k in ("id", "first_name", "last_name", "username", "photo_url",
                                                        "language_code", "is_premium")} | {"id": uid},
+            "personal_demo": getattr(S, "personal_demo", False),
             "mode": S.mode, "live_confirmed": bool(getattr(S, "live_confirm", False)),
             "keys_set": bool(S.bybit_key and S.bybit_secret),
             "key_hint": (S.bybit_key[:4] + "…" + S.bybit_key[-3:]) if S.bybit_key else "",

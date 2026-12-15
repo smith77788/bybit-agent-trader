@@ -59,7 +59,7 @@ let chartOpenedFromLab = false;
 let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
-  accountBusy = false,
+  accountRequest = null,
   marketBusy = false,
   chartRequest = 0,
   bookRequest = 0,
@@ -183,21 +183,23 @@ async function api(path, body, options = {}) {
   if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
   const signal = options.signal ?? (
     typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(path === "lab" || path === "chat" ? 180000 : 20000)
+      ? AbortSignal.timeout(path === "lab" || path === "chat" || path === "desk/review" ? 180000 : 20000)
       : undefined
   );
   const r = await fetch("/api/" + path, {
     signal,
     method: body === undefined ? "GET" : "POST",
-    headers: { "X-Init-Data": tg.initData, "Content-Type": "application/json" },
+    headers: { "X-Init-Data": tg.initData, "Content-Type": "application/json", ...(options.labSymbol ? {"X-Lab-Symbol":options.labSymbol} : {}) },
     body: JSON.stringify(body),
     cache: "no-store",
   }).catch(() => {
-    throw Error(
+    const error = Error(
       body === undefined
         ? "Нет связи с сервером"
         : "Ответ не получен. Проверьте состояние счёта перед повтором.",
     );
+    error.temporaryReadFailure = body === undefined;
+    throw error;
   });
   const data = await r.json().catch(() => null);
   // Do not repaint from an old read. An already-issued write still owns its receipt.
@@ -207,7 +209,11 @@ async function api(path, body, options = {}) {
     $("sheet").close();
     gate("Вход недоступен. Откройте новую ссылку через /app с разрешённого Telegram-аккаунта.");
   }
-  if (!r.ok || !data) throw Error(data?.error || "Ответ сервера недоступен · " + r.status);
+  if (!r.ok || !data) {
+    const error = Error(data?.error || "Ответ сервера недоступен · " + r.status);
+    error.temporaryReadFailure = body === undefined && r.status >= 500;
+    throw error;
+  }
   return data;
 }
 function toast(text) {
@@ -263,6 +269,8 @@ function warnings() {
 }
 function navigation(next, preserveScroll = false) {
   if (terminalLocked || !account) return;
+  if (next === "agent" && !$("agent").classList.contains("ut-takeover")) next = "desk";
+  if (tab === "desk" && next !== tab) deskVersion++;
   if (next !== "trade") chartOpenedFromLab = false;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
@@ -286,11 +294,12 @@ function navigation(next, preserveScroll = false) {
     loadMarkets();
   }
   if (tab === "account") renderAccount();
-  if (tab === "agent") renderAgent();
+  if (tab === "desk") showDesk(deskTab);
   if (tab === "lab") {
     $("labSymbol").innerHTML = pair(symbol);
     $("labInterval").textContent = period(account.interval) + " · до 5000 свечей";
     if ($("labResearch").open) refreshLabReport();
+    else if (account.personal_demo) $("labResearch").open=true;
     $("autopilotData").replaceChildren();
     loadAutopilotStatus();
   }
@@ -336,30 +345,46 @@ function choose(sym, target = "trade", preserveScroll = false) {
   navigation(target, preserveScroll);
 }
 
+function retireAccountRead() {
+  const request = accountRequest;
+  accountRequest = null;
+  lastState = 0;
+  request?.abort();
+}
 async function loadState() {
-  if (accountBusy) return;
-  accountBusy = true;
+  if (accountRequest || autopilotPageSuspended || terminalLocked) return;
   const autopilotWasReady = autopilotAccountReady();
   // Telegram WebViews without AbortSignal.timeout still need a bounded read.
   const controller = new AbortController();
+  accountRequest = controller;
+  const current = () => accountRequest === controller && !autopilotPageSuspended;
   const deadline = setTimeout(() => controller.abort(), 20000);
   try {
-    const snapshot = await api("state", undefined, {signal:controller.signal});
+    const snapshot = await api("state", undefined, {signal: controller.signal, current});
+    if (!current()) return;
     if (!Object.prototype.hasOwnProperty.call(modes, snapshot.mode) || !Array.isArray(snapshot.symbols))
       throw Error("Не получено состояние счёта");
     account = snapshot;
     lastState = Date.now();
     stateError = "";
-    $("mode").textContent = modes[account.mode];
+    $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
+    if (account.personal_demo) {
+      document.querySelector("#lab h1").textContent="Стратегии";
+      document.querySelector(".autopilot-summary").hidden=true;
+      document.querySelector("#deskTabs").hidden=true;
+      const btn=document.querySelector('body > nav [data-go="lab"]');
+      if (btn?.lastChild.nodeType === Node.TEXT_NODE) btn.lastChild.textContent="Стратегии";
+    }
     $("mode").classList.toggle("live", account.mode === "live");
     if (tab === "account") renderAccount();
-    if (tab === "agent" && !sending) renderAgent();
+    if (tab === "desk" && deskTab === "chat" && !sending) renderAgent();
     if (tab === "lab") {
       if (!autopilotWasReady || !autopilotAccountReady()) loadAutopilotStatus();
       else updateAutopilotAvailability();
     }
     if (tab === "trade" && tool === "positions") renderTool();
   } catch (e) {
+    if (!current()) return;
     stateError = "Состояние счёта не обновлено. " + e.message;
     if (terminalLocked) return;
     if (!account) {
@@ -372,8 +397,10 @@ async function loadState() {
     else if (tab === "lab") loadAutopilotStatus();
   } finally {
     clearTimeout(deadline);
-    accountBusy = false;
-    warnings();
+    if (accountRequest === controller) {
+      accountRequest = null;
+      warnings();
+    }
   }
 }
 async function loadMarkets() {
@@ -884,7 +911,7 @@ $("chatForm").onsubmit = async (event) => {
     sending = false;
     $("chatForm").querySelector("button").disabled = false;
     await loadState();
-    if (tab === "agent") {
+    if (tab === "desk" && deskTab === "chat") {
       renderAgent();
       window.scrollTo(0, document.body.scrollHeight);
     }
@@ -898,7 +925,7 @@ function report({ report: r, symbol: s, ts }) {
     return;
   }
   const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
-  $("result").innerHTML = `<div class="panel">
+  $("result").innerHTML = walkReport(r.walk)+`<div class="panel">
     <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${date(ts)}</small></div>
     <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
     <div>${row("Базовая стратегия", r.baseline)}
@@ -923,6 +950,13 @@ const AUTOPILOT_READ_TIMEOUT_MS = 12000;
 const AUTOPILOT_WRITE_TIMEOUT_MS = 20000;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
 let autopilotPageSuspended = false;
+let autopilotStatusProof = null, autopilotStopProof = null;
+function autopilotControlIntent() {
+  if (!paperAutopilotControlView() || !tg?.initData) return null;
+  if (autopilotStatusProof === tg.initData && autopilotStatus?.paper_control === true)
+    return autopilotStatus.enabled ? "stop" : "start";
+  return autopilotStopProof === tg.initData ? "stop" : null;
+}
 function autopilotAccountReady() {
   return account?.mode === "paper" && !stateError && !account.account_error;
 }
@@ -936,6 +970,7 @@ function paperAutopilotView() {
   return paperAutopilotControlView() && autopilotAccountReady();
 }
 const AUTOPILOT_START_ACCOUNT_MAX_AGE_MS = 30_000;
+const AUTOPILOT_START_CONSENT_MAX_AGE_MS = 30_000;
 function autopilotAccountStale() {
   const age = Date.now() - lastState;
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
@@ -984,9 +1019,10 @@ function updateAutopilotAvailability() {
 }
 function updateAutopilotToggle() {
   const b = $("autopilotToggle");
-  b.hidden = !paperAutopilotControlView() || autopilotStatus?.paper_control !== true;
-  b.disabled = autopilotSaving || !autopilotStatus || (autopilotStatus.enabled === false && autopilotStartBlocked());
-  const label = autopilotStatus?.enabled ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
+  const intent = autopilotControlIntent();
+  b.hidden = !intent;
+  b.disabled = autopilotSaving || !intent || (intent === "start" && autopilotStartBlocked());
+  const label = intent === "stop" ? "Остановить демо-автотрейд" : "Запустить демо-автотрейд";
   if (b.textContent !== label) b.textContent = label;
 }
 const AUTOPILOT_TICK_OUTCOMES = Object.freeze({
@@ -1005,10 +1041,15 @@ const AUTOPILOT_TICK_OUTCOMES = Object.freeze({
 function autopilotTickLine(status) {
   const r = status.last_tick;
   const label = "Последний сохранённый проход";
-  if (!r || !Object.prototype.hasOwnProperty.call(AUTOPILOT_TICK_OUTCOMES, r.outcome) ||
-      !Number.isFinite(r.finished_at) || r.finished_at <= 0 || r.finished_at > 8.64e12 ||
+  // Render only a receipt the worker could have saved. Optional malformed
+  // history never changes the independently confirmed Start/Stop setting.
+  if (!r || typeof r !== "object" || Array.isArray(r) || typeof r.outcome !== "string" ||
+      !Object.prototype.hasOwnProperty.call(AUTOPILOT_TICK_OUTCOMES, r.outcome) ||
+      !Number.isFinite(r.started_at) || r.started_at <= 0 ||
+      !Number.isFinite(r.finished_at) || r.finished_at < r.started_at || r.finished_at > 8.64e12 ||
       !Number.isSafeInteger(r.checked) || !Number.isSafeInteger(r.candidates) ||
-      r.checked < 0 || r.checked > r.candidates || r.candidates > 25)
+      r.checked < 0 || r.checked > r.candidates || r.candidates > 25 ||
+      (r.outcome === "recorded_order" && r.checked === 0))
     return line(label, "Нет подтверждённой записи");
   const summary = AUTOPILOT_TICK_OUTCOMES[r.outcome] + " · " + date(r.finished_at) +
     (r.candidates ? " · проверено " + r.checked + " из " + r.candidates : "");
@@ -1041,10 +1082,11 @@ function abortAutopilotRead() {
   autopilotRequest?.controller.abort();
   autopilotRequest = null;
 }
-function invalidateAutopilotStatus() {
+function invalidateAutopilotStatus(keepStop = false) {
   autopilotView++;
   abortAutopilotRead();
-  autopilotStatus = null;
+  autopilotStatus = autopilotStatusProof = null;
+  if (!keepStop) autopilotStopProof = null;
   renderAutopilotDetails(null);
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
@@ -1052,6 +1094,9 @@ function invalidateAutopilotStatus() {
 function suspendAutopilotPage() {
   if (autopilotPageSuspended) return;
   autopilotPageSuspended = true;
+  // A prior visit's response cannot authorize a new Paper Start or change
+  // access on return. Resume gets a new snapshot; Paper Stop remains allowed.
+  retireAccountRead();
   if (tab !== "lab") return;
   // Only retire this visit's read and unsubmitted confirmation.
   // An already-admitted write keeps its existing completion and reconciliation.
@@ -1067,13 +1112,15 @@ function showAutopilotSaving() {
   $("autopilotRefresh").disabled = true;
 }
 async function loadAutopilotStatus(manual = false) {
+  if (account?.personal_demo) return;
   let view = autopilotView;
-  const present = () => view === autopilotView && foregroundAutopilotView();
+  const proof = tg?.initData;
+  const present = () => view === autopilotView && proof === tg?.initData && foregroundAutopilotView();
   const target = $("autopilotData"), refresh = $("autopilotRefresh");
   if (!present()) return;
   if (account?.mode !== "paper") {
     target.textContent = "Сводка доступна только на демосчёте.";
-    if (autopilotRequest || autopilotStatus) invalidateAutopilotStatus();
+    if (autopilotRequest || autopilotStatus || autopilotStopProof) invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
@@ -1081,7 +1128,7 @@ async function loadAutopilotStatus(manual = false) {
   if (autopilotSaving) { showAutopilotSaving(); return; }
   if (autopilotRequest?.view === view) return;
   if (manual) {
-    invalidateAutopilotStatus();
+    invalidateAutopilotStatus(true);
     view = autopilotView;
   }
   const controller = new AbortController();
@@ -1093,6 +1140,12 @@ async function loadAutopilotStatus(manual = false) {
   try {
     const status = await api("autopilot", undefined, {signal: controller.signal, current: present});
     if (!present() || !paperAutopilotControlView()) return;
+    if (status?.paper_control !== true) {
+      invalidateAutopilotStatus();
+      view = autopilotView;
+      target.textContent = "Статус демо-автотрейда не подтверждён сервером.";
+      return;
+    }
     if (typeof status.enabled !== "boolean" ||
         ![status.scan_top, status.orders_today, status.max_orders_per_day].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error("Некорректный статус");
@@ -1101,6 +1154,8 @@ async function loadAutopilotStatus(manual = false) {
     if (sheet.open && sheet.querySelector("#autopilotConfirm") &&
         (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
     autopilotStatus = status;
+    autopilotStatusProof = proof;
+    autopilotStopProof = status.paper_control === true && status.enabled === true ? proof : null;
     renderAutopilotDetails(status);
     updateAutopilotAvailability();
     const title = status.enabled ? "Разрешён настройками" : "Выключен настройками";
@@ -1126,11 +1181,13 @@ async function loadAutopilotStatus(manual = false) {
       };
       if (pair === focusedPair) button.focus({preventScroll:true});
     }
-  } catch {
+  } catch (error) {
     if (present()) {
-      invalidateAutopilotStatus();
+      invalidateAutopilotStatus(error?.temporaryReadFailure === true);
       view = autopilotView;
-      target.textContent = "Статус недоступен";
+      target.textContent = autopilotControlIntent() === "stop"
+        ? "Статус недоступен. Доступна только остановка демо-автотрейда."
+        : "Статус недоступен";
     }
   } finally {
     clearTimeout(timeout);
@@ -1143,13 +1200,18 @@ $("autopilotRefresh").onclick = () => {
   void loadAutopilotStatus(true);
 };
 $("autopilotToggle").onclick = () => {
-  const snapshot = autopilotStatus, view = autopilotView;
-  if (!paperAutopilotControlView() || snapshot?.paper_control !== true || autopilotSaving) return;
-  const enabled = !snapshot.enabled;
+  const intent = autopilotControlIntent(), view = autopilotView, proof = tg?.initData;
+  if (!intent || autopilotSaving) return;
+  const enabled = intent === "start";
   if (enabled && autopilotStartBlocked()) {
     updateAutopilotAvailability();
     return;
   }
+  // Refreshing the account or scanner status must never renew this consent.
+  const openedWall = Date.now(), openedMono = performance.now();
+  const startConsentCurrent = () =>
+    [Date.now() - openedWall, performance.now() - openedMono].every(
+      age => age >= 0 && age < AUTOPILOT_START_CONSENT_MAX_AGE_MS);
   modal(
     enabled ? "Запустить демо-автотрейд?" : "Остановить демо-автотрейд?",
     `<p>${enabled
@@ -1163,9 +1225,14 @@ $("autopilotToggle").onclick = () => {
     const button = event.currentTarget;
     if (!sheet.open || !sheet.contains(button) || view !== autopilotView) return;
     return submit(button, async (active) => {
-      if (!active() || view !== autopilotView || !paperAutopilotControlView() || autopilotSaving ||
-          autopilotStatus?.paper_control !== true || autopilotStatus.enabled === enabled ||
-          (enabled && autopilotStartBlocked())) {
+      if (!active()) return;
+      if (enabled && !startConsentCurrent()) {
+        sheet.close();
+        toast("Подтверждение запуска устарело. Откройте его заново.");
+        return;
+      }
+      if (view !== autopilotView || proof !== tg?.initData || autopilotSaving ||
+          autopilotControlIntent() !== intent || (enabled && autopilotStartBlocked())) {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
       }
       autopilotSaving = true;
@@ -1175,7 +1242,7 @@ $("autopilotToggle").onclick = () => {
       $("autopilotCancel").textContent = "Закрыть";
       abortAutopilotRead();
       autopilotView++;
-      autopilotStatus = null;
+      autopilotStatus = autopilotStatusProof = autopilotStopProof = null;
       renderAutopilotDetails(null);
       updateAutopilotToggle();
       // Older Telegram WebViews have AbortController but no AbortSignal.timeout.
@@ -1210,6 +1277,7 @@ function abortLabRead() {
 function retireLabReport() {
   labRequest++;
   abortLabRead();
+  $("labHistory").hidden=true;
   $("result").replaceChildren();
 }
 function labReportVisible(pair) {
@@ -1264,7 +1332,7 @@ function showLabReport(reading, pair) {
     }
     return;
   }
-  report(reading);
+  showExperiments(reading);
 }
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
@@ -1315,7 +1383,7 @@ async function lastExperiment(restoreFocus) {
   const target = $("result");
   target.innerHTML = empty("Читаем сохранённый отчёт…");
   try {
-    const reading = await api("lab", undefined, {current, signal: controller.signal});
+    const reading = await api("lab", undefined, {current, signal: controller.signal, labSymbol:pair});
     if (!current()) return;
     if (!emptyLabReport(reading) && !validLabReport(reading)) throw Error("Некорректный отчёт");
     showLabReport(reading, pair);
@@ -1339,6 +1407,7 @@ async function lastExperiment(restoreFocus) {
 $("experiment").onclick = async () => {
   const b = $("experiment"), pair = symbol;
   if (labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
+  $("labHistory").hidden=true;
   labRunningPair = pair;
   b.disabled = true;
   const id = ++labRequest;
@@ -1411,7 +1480,7 @@ async function submit(btn, fn) {
 function confirmAction(title, text, path, body = {}) {
   modal(
     title,
-    `<p>${esc(text)}</p><b>${modes[account.mode]} · Общий счёт</b>
+    `<p>${esc(text)}</p><b>${modes[account.mode]} · ${account.personal_demo?"Личный счёт":"Общий счёт"}</b>
     <button class="danger" id="confirm">Подтвердить</button><button class="secondary" id="cancel">Отмена</button>`,
   );
   $("cancel").onclick = () => sheet.close();
@@ -1448,7 +1517,7 @@ $("settings").onclick = async () => {
     `<div>${line("Режим", modes[account.mode])}${line("Версия", release)}
     ${line("Агент", account.agent_enabled ? account.model : "Модель отключена")}
     ${line("Расход за день", "$" + num(account.llm_cost_today, 4))}</div>
-    <p>Закрытый терминал. Доступ к общему счёту и миссиям есть у всех разрешённых пользователей бота. Избранное и переписка с ботом привязаны к Telegram ID. Не передавайте ключи в чате.</p>
+    <p>Закрытый терминал. ${account.personal_demo?"Личный учебный счёт. Реальные средства не используются.":"Общий счёт и миссии доступны только операторам."} Избранное и переписка с ботом привязаны к Telegram ID. Не передавайте ключи в чате.</p>
     <div id="connection"></div><a href="https://www.tradingview.com/" rel="noopener" target="_blank" class="muted">Графики TradingView Lightweight Charts™ ↗</a>
     <small>© 2025 TradingView, Inc. · Apache 2.0</small>`,
   );
@@ -1490,7 +1559,7 @@ function ticket(side, previous) {
     ${field("Объём, USDT", "amount", previous?.amount || "")}
     <div class="row">${field("Стоп-лосс", "stop", previous?.stop || (price - step).toFixed(prec(price)))}
     ${field("Тейк-профит", "target", previous?.target || (price + step * 2).toFixed(prec(price)))}</div>
-    <p>Общий демо-счёт. Для проверки риска используется интервал стратегии ${period(account.interval)}. Проверьте параметры перед подтверждением.</p>
+    <p>${account.personal_demo?"Личный":"Общий"} демо-счёт. Для проверки риска используется интервал стратегии ${period(account.interval)}. Проверьте параметры перед подтверждением.</p>
     <button class="primary" id="preview">Рассчитать риск</button></form>`,
   );
   $("orderForm").onsubmit = (e) => {
@@ -1513,7 +1582,8 @@ function ticket(side, previous) {
         ${line("Ориентир входа", px(q.entry))}${line("Объём", num(q.entry * q.qty) + " USDT")}
         ${line("Стоп-лосс", px(q.stop), "red")}${line("Тейк-профит", px(q.target), "green")}
         ${line("Комиссии при стопе", num(q.fees, 4) + " USDT")}
-        ${line("Риск с комиссиями", num(q.risk, 4) + " USDT", "red")}</div>
+        ${line("Риск с комиссиями", num(q.risk, 4) + " USDT", "red")}
+        ${line("За стопом на 2 ATR", num(q.gap, 4) + " USDT", "red")}</div>
         <p><span id="expires"></span> При разрыве цены убыток может быть больше.</p>
         <button class="${long ? "buy" : "sell"}" id="execute">Открыть демо-позицию</button>
         <button id="edit" class="secondary">Изменить заявку</button>`,
@@ -1556,9 +1626,10 @@ document.addEventListener("click", (event) => {
   const b = event.target.closest("button");
   if (!b || !account || terminalLocked) return;
   const d = b.dataset;
-  if (d.go) navigation(d.go);
+  if (d.go && !b.closest(".ut-host")) navigation(d.go);
+  if (d.desk) showDesk(d.desk);
   if (d.research !== undefined && tab === "lab") $("labResearch").open = true;
-  if (d.symbol) choose(d.symbol, tab === "markets" && pageBeforeMarkets === "lab" ? "lab" : "trade",
+  if (d.symbol) choose(d.symbol, tab === "markets" && ["desk","lab"].includes(pageBeforeMarkets) ? pageBeforeMarkets : "trade",
     !!b.closest("#marketRail"));
   if (d.iv && d.iv !== interval && b.closest("#periods") && legacyChartActive()) {
     interval = d.iv;
@@ -1617,8 +1688,9 @@ document.addEventListener("click", (event) => {
         ["Закрытие", date(a.close_time)],
       ])}
       <p>Это сигнал правил по закрытой свече до проверки размера позиции и лимитов счёта.</p>
-      <button id="checkInLab" class="primary">Проверка на истории</button>`,
+      <button id="deskButton" class="primary">Анализ агентов</button><button id="checkInLab" class="secondary">В лабораторию</button>`,
     );
+    $("deskButton").onclick=()=>{sheet.close();deskTab="review";navigation("desk");};
     $("checkInLab").onclick = () => {
       sheet.close();
       navigation("lab");
@@ -1708,4 +1780,5 @@ async function start() {
     } else resume();
   });
 }
+$("deskRefresh").onclick=loadDesk;
 start();

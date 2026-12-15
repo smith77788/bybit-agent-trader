@@ -46,7 +46,7 @@
       if (typeof window.choose !== "function") return;
       const from = peek(() => pageBeforeMarkets, "trade");
       const onMarkets = peek(() => tab, "") === "markets";
-      window.choose(sym, onMarkets && from === "lab" ? "lab" : "trade");
+      window.choose(sym, onMarkets && ["desk","lab"].includes(from) ? from : "trade");
     },
     go(screen, opts) {
       if (typeof window.navigation !== "function") return;

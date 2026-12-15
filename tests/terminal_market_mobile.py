@@ -39,7 +39,7 @@ async def check():
             await page.goto(url)
             await page.wait_for_selector("#home:not([hidden])")  # старт на «Главной» (ui-home)
             await page.click("nav [data-go=trade]")
-            await page.wait_for_selector(".price")
+            await page.wait_for_selector("#trade .ut-host .last")
             await page.click("nav [data-go=markets]")
             await page.wait_for_selector("#uiMarkets [data-uh-sym]")
             row = page.locator("#uiMarkets [data-uh-sym=UNKNOWNLONGTICKERUSDT]")

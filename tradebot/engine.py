@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import threading
 import time
 import uuid
 from dataclasses import dataclass
 
 from . import agents
 from .config import Settings
+from .desk import rules
 from .exchange import BybitExchange, ExchangeError, PaperExchange
+from .indicators import atr
 from .journal import Journal
 from .risk import OrderPlan, RiskManager
 from .vault import Vault
@@ -36,12 +40,13 @@ class Engine:
     def __init__(self, s: Settings, ex=None):
         self.s = s
         self.history_lock = asyncio.Lock()
+        self.entry_lock = threading.RLock()
         self.agent_events = {}
         self._started_ms = int(time.time() * 1000)
         s.data_dir.mkdir(parents=True, exist_ok=True)
         self.j = Journal(s.data_dir / "journal.sqlite")
         self.risk = RiskManager(s, self.j)
-        self.vault = Vault(self.j)
+        self.vault = Vault(self.j, key="" if s.personal_demo else None)
         self.closed_events: list[dict] = []
         self.on_exchange = None   # хук: биржа заменена (новые ключи) — market_api переподключает WebSocket
         if not (s.bybit_key and s.bybit_secret) and self.vault.enabled:
@@ -111,12 +116,12 @@ class Engine:
         return warn
 
     # ---------- данные
-    def closed_candles(self, symbol: str, limit: int = 400):
-        c = self.ex.candles(symbol, self.s.interval, limit + 1)
-        step = INTERVAL_MIN.get(self.s.interval, 60) * 60_000
+    def closed_candles(self, symbol: str, limit: int = 400, *, interval=None):
+        interval = interval or self.s.interval
+        step = INTERVAL_MIN[interval] * 60_000
+        c = self.ex.candles(symbol, interval, limit + 1)
         now = int(time.time() * 1000)
-        if c and c[-1].ts + step > now:      # последняя свеча ещё не закрыта
-            c = c[:-1]
+        c = [b for b in c if b.ts + step <= now][-limit:]
         age_min = (now - (c[-1].ts + step)) / 60_000 if c else 1e9
         return c, age_min
 
@@ -129,10 +134,25 @@ class Engine:
         if result.by_llm:
             self.record_agent("committee", result.verdict if result.received_verdict else "без вердикта")
 
+    def claim_signal(self, symbol, bar_ts):
+        """One automated admission per symbol and closed strategy bar, including uncertain receipts.
+
+        Call while holding entry_lock, after all checks and before dispatch. A manual
+        demo confirmation has its own single-use token and does not consume this key.
+        """
+        key = f"signal_entry:{self.s.mode}:{self.s.interval}:{symbol}"
+        if self.j.get(key) == bar_ts:
+            raise rules.EntryError("На эту свечу заявка уже отправлялась. Дождитесь следующего сигнала")
+        self.j.set(key, bar_ts)
+
     def analyze(self, symbol: str, with_committee: bool = True) -> Analysis:
-        candles, age = self.closed_candles(symbol)
+        candles, _ = self.closed_candles(symbol)
+        step = INTERVAL_MIN[self.s.interval] * 60_000
         if len(candles) < 250:
             raise ExchangeError(f"{symbol}: мало истории ({len(candles)} свечей)")
+        if (not rules.continuous(candles, step) or
+                not rules.fresh(candles[-1].ts, step, self.s.risk.max_data_age_min)):
+            raise ExchangeError(f"{symbol}: нет свежей непрерывной истории")
         reg = agents.detect_regime(candles)
         sig, note, snap = agents.strategist(symbol, candles, reg.regime)
         self.record_agent("analysis", symbol)
@@ -148,8 +168,22 @@ class Engine:
         a.price_now = self.ex.last_price(symbol)
         equity = self.ex.equity()
         self.risk.update_equity(equity)
-        a.plan, a.rejects = self.risk.plan(sig, equity, self.ex.instrument(symbol), self.ex.positions(),
+        inst = self.ex.instrument(symbol)
+        age = (time.time() * 1000 - candles[-1].ts - step) / 60000
+        a.plan, a.rejects = self.risk.plan(sig, equity, inst, self.ex.positions(),
                                            a.committee.size_mult, a.price_now, age)
+        if a.plan:
+            p = a.plan
+            cap = rules.limit(candles, p.qty, p.entry, p.stop, sig.atr, equity, self.s.fee_bps,
+                              self.s.risk.risk_per_trade_pct, inst)
+            model = {"GO": "GO", "GO_SMALLER": "GO SMALLER", "NO_GO": "NO-GO"}.get(a.committee.verdict)
+            verdict = rules.combine(cap.verdict if cap else "NO-GO", model)
+            if not cap or verdict == "NO-GO" or not rules.fresh(candles[-1].ts, step, self.s.risk.max_data_age_min):
+                a.plan = None
+                a.rejects.append("Проверьте время свечи, комиссии, объём рынка и риск разрыва цены")
+            else:
+                p.qty, p.notional, p.risk_usdt = cap.qty, p.entry * cap.qty, cap.loss
+                p.checks.append(f"{verdict} · риск при разрыве 2 ATR {cap.gap:.2f} USDT")
         self.j.log("analysis", symbol, regime=reg.regime, note=note, side=sig.side, entry=sig.entry, stop=sig.stop,
                    verdict=a.committee.verdict, rejects=a.rejects, plan=a.plan.__dict__ if a.plan else None)
         return a
@@ -159,10 +193,52 @@ class Engine:
         a = self.analyze(symbol)
         if not a.plan:
             return None, a.rejects or [a.note]
+        with self.entry_lock:
+            return self._execute(symbol, a)
+
+    def _execute(self, symbol, a):
         p = a.plan
-        self.ex.ensure_leverage(symbol, max(1, int(self.s.risk.max_leverage + 0.999)))
-        link = f"tb-{uuid.uuid4().hex[:16]}"
-        res = self.ex.market_order(symbol, p.side, p.qty, p.stop, p.t2, link)
+        ex = self.ex
+        bars, _ = self.closed_candles(symbol)
+        step = INTERVAL_MIN[self.s.interval] * 60000
+        if (not rules.continuous(bars, step)
+                or not rules.fresh(bars[-1].ts, step, self.s.risk.max_data_age_min)
+                or (getattr(a, "snapshot", None) and a.snapshot.bar_ts != bars[-1].ts)):
+            return None, ["Сигнал устарел. Нужен новый анализ"]
+        signal = getattr(a, "signal", None) or agents.Signal(
+            symbol, p.side, "strategy", p.entry, p.stop, p.t1, p.t2, atr(bars)[-1])
+        mult = a.committee.size_mult if getattr(a, "committee", None) else 1.0
+        inst = ex.instrument(symbol)
+        positions = ex.positions()
+        equity = ex.equity()
+        self.risk.update_equity(equity)
+
+        # PaperExchange calls validate under its non-reentrant lock. No account reads here.
+        def validate(px, *, dispatch=True):
+            age = (time.time() * 1000 - bars[-1].ts - step) / 60000
+            current, rejects = self.risk.plan(signal, equity, inst, positions, mult, px, age)
+            cap = rules.limit(bars, p.qty, px, p.stop, signal.atr, equity, self.s.fee_bps,
+                              self.s.risk.risk_per_trade_pct, inst)
+            if (not current or current.qty < p.qty or not cap or cap.qty < p.qty or self.ex is not ex
+                    or not rules.fresh(bars[-1].ts, step, self.s.risk.max_data_age_min)):
+                raise rules.EntryError(" · ".join(rejects) or "Изменились цена, лимит или данные сигнала")
+            p.entry, p.notional, p.risk_usdt = px, px * p.qty, cap.loss
+            if dispatch:
+                self.claim_signal(symbol, bars[-1].ts)
+
+        if self.s.mode != "paper" and any(not o.get("reduceOnly") for o in self.ex.open_orders()):
+            return None, ["Есть незавершённые заявки на вход"]
+        try:
+            validate(p.entry, dispatch=False)
+            ex.ensure_leverage(symbol, max(1, math.ceil(self.s.risk.max_leverage)))
+            link = f"tb-{uuid.uuid4().hex[:16]}"
+            if isinstance(ex, PaperExchange):
+                res = ex.market_order(symbol, p.side, p.qty, p.stop, p.t2, link, validate=validate)
+            else:
+                validate(ex.last_price(symbol))
+                res = ex.market_order(symbol, p.side, p.qty, p.stop, p.t2, link)
+        except rules.EntryError as err:
+            return None, [str(err)]
         self.j.log("order", symbol, mode=self.s.mode, link=link, plan=p.__dict__, result=res)
         self.j.set(f"t1:{symbol}", {"t1": p.t1, "entry": p.entry, "side": p.side, "moved": False})
         return p, []

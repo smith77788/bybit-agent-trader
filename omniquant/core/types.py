@@ -124,6 +124,8 @@ class OrderState:
     exchange_order_id: str = ""
     price: Decimal | None = None
     reject_reason: str = ""
+    cum_fee: Decimal = ZERO
+    fee_ccy: str = ""
 
     @property
     def remaining(self) -> Decimal:

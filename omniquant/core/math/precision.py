@@ -82,7 +82,7 @@ def validate_order(inst: Instrument, qty: Decimal, price: Decimal) -> None:
         raise PrecisionError(f"{inst.symbol}: qty {qty} outside [{inst.min_qty}, {inst.max_qty}]")
     if price <= 0 or price != floor_to(price, inst.tick):
         raise PrecisionError(f"{inst.symbol}: price {price} not on tick {inst.tick}")
-    if qty * inst.multiplier * price < inst.min_notional:
+    if qty * price < inst.min_notional:      # price is quoted per exchange unit (per 1000 for 1000x perps)
         raise PrecisionError(f"{inst.symbol}: notional {qty * price} below {inst.min_notional}")
 
 

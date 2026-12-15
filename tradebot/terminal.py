@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from . import agents
 from .engine import INTERVAL_MIN
+from .desk import rules
 from .exchange import PaperExchange
 from .indicators import atr
 
@@ -67,7 +68,7 @@ def chart_data(ex, symbol, interval):
     step = INTERVAL_MIN[interval] * 60000
     closed = [b for b in bars if b.ts + step <= now * 1000][-400:]
     analysis = None
-    if len(closed) >= 250 and closed[-1].ts + 2 * step >= now * 1000:
+    if len(closed) >= 250 and closed[-1].ts + 2 * step > now * 1000 and rules.continuous(closed, step):
         reg = agents.detect_regime(closed)
         sig, note, snap = agents.strategist(symbol, closed, reg.regime)
         analysis = dict(regime=agents.REGIMES_RU[reg.regime], note=note, why=reg.why,
@@ -88,6 +89,7 @@ class DemoOrder:
     target: float
     risk: float
     fees: float
+    gap: float
     expires: float
 
 
@@ -103,8 +105,10 @@ def _check(engine, agent, symbol, side, amount, stop, target, *, fixed_qty=None)
     ex = engine.ex
     inst = ex.instrument(symbol)
     bars, age = engine.closed_candles(symbol)
-    if len(bars) < 15:
-        raise InputError("Мало данных для проверки риска")
+    step = INTERVAL_MIN[engine.s.interval] * 60_000
+    if (not rules.continuous(bars, step)
+            or not rules.fresh(bars[-1].ts, step, engine.s.risk.max_data_age_min)):
+        raise InputError("Нужна свежая непрерывная история для проверки риска")
     px = ex.last_price(symbol)
     stop, target = inst.round_price(stop), inst.round_price(target)
     direction = 1 if side == "Buy" else -1
@@ -114,18 +118,32 @@ def _check(engine, agent, symbol, side, amount, stop, target, *, fixed_qty=None)
     sig = agents.Signal(symbol, side, "manual_demo", px, stop, target, target, volatility)
     equity = ex.equity()
     engine.risk.update_equity(equity)
-    plan, rejects = engine.risk.plan(sig, equity, inst, ex.positions(), 1, px, age)
+    positions = ex.positions()
+    plan, rejects = engine.risk.plan(sig, equity, inst, positions, 1, px, age)
     if not plan:
         raise InputError(" · ".join(rejects))
     qty = fixed_qty if fixed_qty is not None else inst.round_qty(amount / px)
     if qty < inst.min_qty or qty * px < inst.min_notional:
         raise InputError(f"Минимальный объём около {max(inst.min_qty * px, inst.min_notional):.2f} USDT, шаг {inst.qty_step:g}")
+    cap = rules.limit(bars, qty, px, stop, volatility, equity, engine.s.fee_bps,
+                      engine.s.risk.risk_per_trade_pct, inst)
+    if not cap or cap.qty < qty:
+        raise InputError("Уменьшите объём. Не пройдена проверка ликвидности или риска с комиссиями и разрывом цены")
     fees = (px + stop) * qty * ex.fee
     risk = qty * abs(px - stop) + fees
     budget = equity * engine.s.risk.risk_per_trade_pct / 100
-    if qty > plan.qty or risk > budget or px * qty * (1 + ex.fee) > ex.available_balance():
+    available = ex.available_balance()
+    if qty > plan.qty or risk > budget or px * qty * (1 + ex.fee) > available:
         raise InputError(f"Уменьшите объём. Лимит риска {budget:.2f} USDT, доступный объём до {plan.notional:.2f} USDT")
-    return DemoOrder(symbol, side, qty, px, stop, target, risk, fees, time.monotonic() + 30)
+    def validate_fill(price):
+        # Runs under the paper broker lock. Use the snapshots read above.
+        permitted, _ = engine.risk.plan(sig, equity, inst, positions, 1, price, age)
+        if (not permitted or qty > permitted.qty or price * qty * (1 + ex.fee) > available
+                or not rules.fresh(bars[-1].ts, step, engine.s.risk.max_data_age_min)):
+            raise InputError("Изменились лимит или время свечи. Обновите расчёт")
+
+    order = DemoOrder(symbol, side, qty, px, stop, target, risk, fees, cap.gap, time.monotonic() + 30)
+    return order, validate_fill
 
 
 def preview(engine, agent, body):
@@ -138,10 +156,16 @@ def preview(engine, agent, body):
         raise InputError("Введите объём, стоп и цель") from None
     if side not in ("Buy", "Sell") or not all(0 < n <= 1e12 and math.isfinite(n) for n in (amount, stop, target)):
         raise InputError("Проверьте направление, объём и цены")
-    return _check(engine, agent, symbol, side, amount, stop, target)
+    order, _ = _check(engine, agent, symbol, side, amount, stop, target)
+    return order
 
 
 def fill_demo(engine, agent, order: DemoOrder):
+    with engine.entry_lock:
+        return _fill_demo(engine, agent, order)
+
+
+def _fill_demo(engine, agent, order):
     if not agent.lock.acquire(blocking=False):
         raise InputError("Агент занят, обновите расчёт позже")
     try:
@@ -149,16 +173,18 @@ def fill_demo(engine, agent, order: DemoOrder):
         ex = engine.ex
         if time.monotonic() >= order.expires:
             raise InputError("Расчёт устарел. Повторите проверку")
-        current = _check(engine, agent, order.symbol, order.side, order.qty * order.entry,
-                         order.stop, order.target, fixed_qty=order.qty)
+        current, validate_fill = _check(engine, agent, order.symbol, order.side, order.qty * order.entry,
+                                        order.stop, order.target, fixed_qty=order.qty)
 
         def validate(price):
             loss = order.qty * (abs(price - order.stop) + (price + order.stop) * ex.fee)
-            if (time.monotonic() >= order.expires or abs(price / order.entry - 1) > .001
+            if (not math.isfinite(price) or price <= 0 or time.monotonic() >= order.expires
+                    or abs(price / order.entry - 1) > .001
                     or loss > min(current.risk, order.risk) + 1e-8
                     or (price - order.stop) * (order.target - price) <= 0
-                    or engine.risk.halted or engine.risk.paused_reason()):
+                    or engine.risk.halted or engine.risk.paused_reason() or agent.m.active()):
                 raise InputError("Цена, риск или статус счёта изменились. Обновите расчёт")
+            validate_fill(price)
 
         result = ex.market_order(order.symbol, order.side, order.qty, order.stop, order.target,
                                  uuid.uuid4().hex, validate=validate)

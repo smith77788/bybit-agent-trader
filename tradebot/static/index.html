@@ -15,6 +15,7 @@
     <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
     <script src="/static/vendor/charts-4.2.3.js" defer></script>
     <script src="/static/chart.js?v=__BUILD__" defer></script>
+    <script src="/static/desk.js?v=__BUILD__" defer></script>
     <script src="/static/terminal.js?v=__BUILD__" defer></script>
     <link rel="stylesheet" href="/static/ui-home/ui-home.css?v=__BUILD__" />
     <script src="/static/ui-home/ui-home.js?v=__BUILD__" defer></script>
@@ -171,11 +172,24 @@
         <div id="instruments"></div>
         <button class="secondary block" id="more">Показать ещё</button>
       </section>
-      <section id="agent" class="page" hidden>
+      <section id="agent" class="page" hidden></section>
+      <section id="desk" class="page" hidden>
         <div class="row">
-          <h1>Агент</h1>
+          <h1>Агенты</h1>
           <button id="clearChat" class="muted">Очистить чат</button>
         </div>
+        <div id="deskTabs" class="tabs">
+          <button data-desk="review" class="selected">Анализ пары</button>
+          <button data-desk="chat">Чат и миссии</button>
+        </div>
+        <div id="deskView" class="stack">
+          <div class="row">
+            <button id="deskSymbol" class="title" data-go="markets"></button>
+            <button id="deskRefresh" class="blue">Обновить</button>
+          </div>
+          <div id="deskResult" class="stack" aria-live="polite"></div>
+        </div>
+        <div id="deskChat" class="stack" hidden>
         <div id="agentInfo"></div>
         <div id="mission"></div>
         <div id="messages" aria-live="polite"></div>
@@ -192,9 +206,10 @@
             <svg><use href="#arrow" /></svg>
           </button>
         </form>
+        </div>
       </section>
       <section id="lab" class="page" hidden>
-        <h1>Автотрейдинг</h1>
+        <div class="row"><h1>Автотрейдинг</h1><button class="blue title" data-go="desk"><svg><use href="#spark"/></svg>Агенты</button></div>
         <div class="panel autopilot-summary">
           <div class="row">
             <h2>Демо · состояние</h2>
@@ -215,10 +230,10 @@
             <button id="labSymbol" data-go="markets"></button><span class="muted" id="labInterval"></span>
           </div>
           <p>
-            Сравним 7 фильтров стратегии на закрытых свечах. Для проверки оставим последнюю треть истории и
-            повторим расчёт с удвоенными расходами.
+            Сравним базовую стратегию, 7 фильтров и тренд по MA50. Проверим на трёх следующих периодах, затем удвоим комиссии и проскальзывание.
           </p>
           <button class="primary block" id="experiment">Запустить проверку</button>
+          <div id="labHistory" class="segments" hidden></div>
           <div id="result" aria-live="polite"></div>
         </details>
       </section>

@@ -39,10 +39,19 @@ def guard(fn):
     @wraps(fn)
     async def inner(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         uid = update.effective_user.id if update.effective_user else None
+        if uid in getattr(S, "demo_user_ids", set()):
+            # Никогда не передавать приглашённого обработчику общего счёта.
+            if getattr(update, "callback_query", None):
+                return await update.callback_query.answer("Откройте личный демо-счёт через /app")
+            if update.message:
+                if fn.__name__ in ("cmd_start", "cmd_app"):
+                    return await _send_terminal(update.message, personal=True)
+                return await update.message.reply_text("Для личного демо-счёта доступны /start и /app.")
+            return
         if uid not in S.allowed_user_ids:
             if update.message:
-                await update.message.reply_text(f"Доступ закрыт. Ваш Telegram id: {uid}. "
-                                                 "Добавьте его в TELEGRAM_ALLOWED_USER_IDS и перезапустите бота.")
+                await update.message.reply_text(f"Доступ закрыт. Ваш Telegram ID — {uid}. "
+                                                 "Передайте его организатору пилота для приглашения.")
             elif update.callback_query:
                 await update.callback_query.answer("Доступ закрыт")
             return
@@ -507,12 +516,18 @@ async def cmd_diag(u: Update, ctx):
         f"Свечи Bybit {symbol} · {market}\n{diagnostics}", disable_web_page_preview=True)
 
 
+async def _send_terminal(message, *, personal=False):
+    if not S.webapp_url:
+        return await message.reply_text("Mini App пока недоступна. Публичный домен не настроен.")
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📱 Открыть терминал", web_app=WebAppInfo(S.webapp_url))]])
+    text = ("Личный демо-счёт · Только виртуальные средства. Команды оператора отключены."
+            if personal else "Терминал с агентами · /diag для проверки подключения")
+    await message.reply_text(text, reply_markup=kb)
+
+
 @guard
 async def cmd_app(u: Update, ctx):
-    if not S.webapp_url:
-        return await u.message.reply_text("WEBAPP_URL не задан: Mini App недоступна. На Railway включите публичный домен.")
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📱 Открыть терминал", web_app=WebAppInfo(S.webapp_url))]])
-    await u.message.reply_text("Терминал с агентами · /diag для проверки подключения", reply_markup=kb)
+    await _send_terminal(u.message)
 
 
 @guard

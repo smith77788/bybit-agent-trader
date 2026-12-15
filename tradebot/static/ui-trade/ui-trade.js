@@ -284,6 +284,7 @@
       <div class="pairbar">
         <button class="pairbtn" data-act="pair">${coin(sym)}<span>${esc(base(sym))}<span class="muted" style="font-weight:500">/USDT</span></span><i class="caret"></i></button>
         <span class="tag">Бессрочный</span><div class="grow"></div>
+        <button class="iconbtn" data-act="desk" aria-label="Анализ агентов">${ICON.robot}</button>
         <button class="iconbtn" data-act="trade" aria-label="К сделке">${ICON.trade}</button>
       </div>
       <div class="quote" data-part="quote"><div><div class="last">—</div></div></div>
@@ -525,7 +526,8 @@
           setSymbol(ctx, sym);
           remount();
         });
-      } else if (b.dataset.act === "trade") go(ctx, "trade");
+      } else if (b.dataset.act === "desk") go(ctx, "desk");
+      else if (b.dataset.act === "trade") go(ctx, "trade");
       else if (b.dataset.act === "long" || b.dataset.act === "short") {
         shared.side = b.dataset.act === "long" ? "Buy" : "Sell";
         shared.preset = null;
@@ -699,7 +701,7 @@
       if (chg) chg.innerHTML = t ? `<span class="${tone(t.change)}">${pct(t.change * 100)}</span>` : "";
       const m = $("mode");
       if (m && state) {
-        m.textContent = state.mode === "paper" ? "Демо" : state.mode === "live" ? "Реальный" : "Testnet";
+        m.textContent = state.personal_demo ? "Личный демо" : state.mode === "paper" ? "Демо" : state.mode === "live" ? "Реальный" : "Testnet";
         m.className = "tag " + (state.mode === "live" ? "live" : "demo");
       }
       const av = $("avail");
@@ -715,7 +717,7 @@
         w.innerHTML = notes.length ? `<div style="display:grid;gap:6px;margin-bottom:10px">${notes.join("")}</div>` : "";
       }
       const s = el.querySelector('[data-act="submit"]');
-      if (s) s.disabled = busy || !isDemo() || !!(state && state.mission_full && state.mission_full.status === "active");
+      if (s) s.disabled = busy || !isDemo() || !!(state.account_error || state.halted || state.paused || state.mission_full?.status === "active");
     }
 
     function renderBook() {
@@ -747,6 +749,12 @@
     function renderTab() {
       const box = $("tab");
       if (!box) return;
+      const missionTab = el.querySelector('[data-tab="mission"]');
+      if (missionTab) missionTab.hidden = !!state?.personal_demo;
+      if (shared.tradeTab === "mission" && state?.personal_demo) {
+        shared.tradeTab="positions";
+        paintTabs();
+      }
       const tab = shared.tradeTab;
       const pos = (state && state.positions) || [];
       const ords = (state && state.open_orders) || [];
@@ -814,7 +822,7 @@
       const done = m && m.status !== "active" ? `<div class="note" style="margin-bottom:10px">Последняя миссия #${esc(m.id)}: ${esc(m.status)} · результат ${moneySigned(m.realized)} USDT</div>` : "";
       box.innerHTML = `${autoRow}${done}<div class="card">
         <h3>Миссия «возьми X → сделай Y»</h3>
-        <div class="quiet" style="margin-top:4px">Бюджет — максимальный убыток миссии. Команда агентов ведёт её к цели, не выходя за бюджет.${state.mode === "paper" ? " Сейчас демо-счёт." : ""}</div>
+        <div class="quiet" style="margin-top:4px">Бюджет ограничивает расчётный риск. При резком движении цены убыток может быть выше.${state.mode === "paper" ? " Сейчас демо-счёт." : ""}</div>
         <div class="presets">${
           ps.length
             ? ps.map((p) => `<button class="preset" data-preset="${p.budget}:${p.target}"><b>${fmt(p.budget, 0)}$ → ${fmt(p.target, 0)}$</b><small>риск ${fmt(p.budget, 0)} USDT · 7 дней</small></button>`).join("")
@@ -872,7 +880,8 @@
             <div><small style="color:#5e6d73;display:block">Риск с комиссией</small>${fmt(q.risk, 2)} USDT</div>
             <div><small style="color:#5e6d73;display:block">Комиссии</small>${fmt(q.fees, 4)} USDT</div>
           </div>
-          <div style="color:#8b9aa0;font-size:12px;margin-top:10px">Расчёт действует 30 секунд. Заявка рыночная, плечо 1×, исполняется на демо-счёте.</div>
+          ${bad(q.gap) ? "" : `<div style="margin-top:10px;font-size:13px">Убыток при разрыве на 2 ATR за стопом · ${fmt(q.gap, 4)} USDT</div>`}
+          <div style="color:#a6b7ba;font-size:12px;margin-top:10px">Расчёт действует 30 секунд. Заявка рыночная, плечо 1×, исполняется на демо-счёте.</div>
           <div class="btns"><button data-close style="flex:1;background:#1b2428;color:#e9eef0;border:0;border-radius:10px;padding:11px;font:inherit">Отмена</button>
           <button data-ok style="flex:1;border:0;border-radius:10px;padding:11px;font:inherit;font-weight:700;color:#fff;background:${long ? "#22c38e" : "#f0566a"}">Подтвердить</button></div>`,
           (body, close) => {
@@ -906,7 +915,7 @@
       try {
         state = await api("state");
       } catch (e) {
-        state = state || { mode: "?", positions: [], open_orders: [], account_error: e.message };
+        state = { mode: "?", positions: [], open_orders: [], account_error: e.message };
       }
       if (!alive) return;
       renderHeader();
@@ -1113,7 +1122,7 @@
         ${err ? `<div class="note warn" style="margin-bottom:10px">${esc(err)}</div>` : ""}
         <div class="row" style="align-items:flex-start">
           <div class="total grow">
-            <small>Общие активы <button class="eye" data-act="hide" aria-label="${hide ? "Показать суммы" : "Скрыть суммы"}" aria-pressed="${hide}">${hide ? ICON.eyeOff : ICON.eye}</button>
+            <small>${s.personal_demo ? "Мой демо-счёт" : "Общие активы"} <button class="eye" data-act="hide" aria-label="${hide ? "Показать суммы" : "Скрыть суммы"}" aria-pressed="${hide}">${hide ? ICON.eyeOff : ICON.eye}</button>
               <span class="tag ${s.mode === "live" ? "live" : "demo"}">${s.mode === "paper" ? "Демо" : s.mode === "live" ? "Реальный" : esc(s.mode)}</span></small>
             <div class="big">${money(eq)}<span>USDT</span></div>
             <div class="btc">≈ ${hide ? "••••" : btc && eq > 0 ? fmt(eq / +btc.price, 6) : "—"} BTC</div>
@@ -1130,7 +1139,7 @@
         <div class="actions">
           <button data-go="trade"><span class="ic main">${ICON.trade}</span>Торговать</button>
           <button data-go="chart"><span class="ic">${ICON.chart}</span>График</button>
-          <button data-go="mission"><span class="ic">${ICON.target}</span>Миссия</button>
+          ${s.personal_demo ? `<button data-go="desk"><span class="ic">${ICON.robot}</span>Анализ</button>` : `<button data-go="mission"><span class="ic">${ICON.target}</span>Миссия</button>`}
           <button data-act="kill"><span class="ic" style="color:var(--u-down)">${ICON.stop}</span>Стоп всё</button>
         </div>
         ${s.mission_full && s.mission_full.status === "active" ? missionCard(s.mission_full) : ""}

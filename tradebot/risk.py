@@ -2,6 +2,7 @@
 Любая неудача проверки = ордера нет."""
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,6 +63,8 @@ class RiskManager:
 
     def update_equity(self, eq: float) -> list[str]:
         """Вызывается регулярно. Возвращает список сработавших тормозов (для уведомления)."""
+        if not math.isfinite(eq):
+            raise ValueError("Недоступна оценка капитала")
         events = []
         if self.j.get("day") != _day():
             self.j.set("day", _day())
@@ -109,23 +112,32 @@ class RiskManager:
         def check(cond: bool, good: str, bad: str):
             (ok if cond else fails).append(good if cond else bad)
 
+        if (sig.side not in ("Buy", "Sell") or not 0 < sig.size_mult <= 1
+                or not all(math.isfinite(v) and v > 0 for v in
+                           (price_now, equity, sig.atr, sig.entry, sig.stop, sig.t1, sig.t2))):
+            return None, ["Неверные параметры сигнала, цены или капитала"]
         check(not self.halted, "бот не остановлен", f"бот остановлен: {self.halted}")
         pr = self.paused_reason()
         check(pr is None, "нет паузы", pr or "")
         if self.s.is_live:
             check(self.s.live_confirm, "реальная торговля подтверждена в .env",
                   "реальная торговля не подтверждена (LIVE_TRADING_CONFIRM)")
-        check(committee_mult > 0, "комитет не наложил вето", "комитет: NO-GO")
+        check(0 < committee_mult <= 1, "комитет не наложил вето", "комитет: NO-GO")
         long = sig.side == "Buy"
         check(sig.stop > 0 and ((sig.stop < price_now) if long else (sig.stop > price_now)),
               "стоп стоит с правильной стороны", "стоп отсутствует или с неправильной стороны")
-        check(data_age_min <= L.max_data_age_min, f"данные свежие ({data_age_min:.0f} мин)",
+        check(0 <= data_age_min <= L.max_data_age_min, f"данные свежие ({data_age_min:.0f} мин)",
               f"данные устарели ({data_age_min:.0f} мин)")
         check(abs(price_now - sig.entry) <= 0.5 * sig.atr, "цена не убежала от точки входа",
               "цена ушла от точки входа больше чем на 0.5 ATR")
-        rr = abs(sig.t2 - price_now) / abs(price_now - sig.stop) if price_now != sig.stop else 0
+        sign = 1 if long else -1
+        stop, t1, t2 = (inst.round_price(v) for v in (sig.stop, sig.t1, sig.t2))
+        check(min(stop, t1, t2) > 0 and sign * (t2 - t1) >= 0 and
+              sign * (t1 - price_now) > 0 and sign * (price_now - stop) > 0,
+              "уровни округлены", "неверная сторона цели или стопа с учётом шага цены")
+        rr = abs(t2 - price_now) / abs(price_now - stop) if price_now != stop else 0
         check(rr >= L.min_reward_risk, f"прибыль/риск {rr:.2f}", f"прибыль/риск {rr:.2f} < {L.min_reward_risk}")
-        check(abs(price_now - sig.stop) >= L.min_stop_atr * sig.atr, "стоп не слишком близко",
+        check(abs(price_now - stop) >= L.min_stop_atr * sig.atr, "стоп не слишком близко",
               f"стоп ближе {L.min_stop_atr} ATR")
         check(len(positions) < L.max_open_positions, "есть место для позиции",
               f"уже открыто {len(positions)} позиций (лимит {L.max_open_positions})")
@@ -137,7 +149,9 @@ class RiskManager:
             return None, fails
 
         risk_usdt = equity * L.risk_per_trade_pct / 100 * sig.size_mult * committee_mult
-        per_unit = abs(price_now - sig.stop)
+        per_unit = abs(price_now - stop) + (price_now + stop) * self.s.fee_bps / 10000
+        if not math.isfinite(per_unit) or self.s.fee_bps < 0:
+            return None, ["Не удалось рассчитать торговые расходы"]
         qty = risk_usdt / per_unit
         caps = [equity * L.max_position_pct / 100 / price_now,
                 max(0.0, equity * L.max_leverage - sum(p.qty * p.entry for p in positions)) / price_now]
@@ -147,7 +161,5 @@ class RiskManager:
         if qty < inst.min_qty or qty * price_now < inst.min_notional:
             return None, [f"размер {qty} меньше минимального на бирже (мин. {inst.min_qty}, {inst.min_notional} USDT): "
                           "капитала мало для такого риска"]
-        stop = inst.round_price(sig.stop)
-        plan = OrderPlan(sig.symbol, sig.side, qty, price_now, stop, inst.round_price(sig.t1),
-                         inst.round_price(sig.t2), qty * price_now, qty * abs(price_now - stop), ok)
+        plan = OrderPlan(sig.symbol, sig.side, qty, price_now, stop, t1, t2, qty * price_now, qty * per_unit, ok)
         return plan, []

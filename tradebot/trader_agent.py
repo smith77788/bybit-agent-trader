@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
 import uuid
 
 from . import agents
-from .engine import Engine
-from .exchange import ExchangeError
+from .engine import Engine, INTERVAL_MIN
+from .desk import rules
+from .indicators import atr
+from .exchange import ExchangeError, PaperExchange
 from .missions import Mission, Missions
 
 log = logging.getLogger(__name__)
@@ -131,12 +134,15 @@ class TraderAgent:
         if lev and dist >= 0.8 / lev:
             return f"стоп ({dist:.1%} от цены) дальше примерной ликвидации при плече {lev:g}x; уменьшите плечо или стоп"
         positions = self.e.ex.positions()
-        max_loss = qty * abs(price - stop) + 2 * qty * price * self.fee
+        max_loss = qty * (abs(price - stop) + (price + stop) * self.fee)
         notional = qty * price
         if mission:
+            if time.time() >= mission.deadline:
+                return "срок миссии истёк"
             if symbol not in mission.symbols and any(p.symbol == symbol for p in positions):
                 return "по этому символу уже есть позиция вне миссии"
             room = self.m.risk_room(mission, positions, self.fee)
+            room -= sum(p.qty * (p.entry + p.stop) * self.fee for p in positions if p.symbol in mission.symbols)
             if max_loss > room + 1e-9:
                 return (f"убыток по стопу {max_loss:.2f} USDT больше, чем осталось в бюджете миссии ({room:.2f} USDT)")
             cap = (mission.budget + mission.realized) * self.s.mission_max_leverage
@@ -153,7 +159,11 @@ class TraderAgent:
             book = sum(p.qty * p.entry for p in positions) + notional
             if book > eq * self.s.chat_max_leverage:
                 return f"общий номинал {book:.2f} больше капитала × {self.s.chat_max_leverage:g}"
-        if len(positions) >= self.s.risk.max_open_positions + 1:
+        if any(p.symbol == symbol for p in positions):
+            return "по этой паре уже есть позиция"
+        if self.e.j.count_today("order") >= self.s.risk.max_orders_per_day:
+            return "исчерпан дневной лимит ордеров"
+        if len(positions) >= self.s.risk.max_open_positions:
             return "слишком много открытых позиций"
         return None
 
@@ -192,15 +202,19 @@ class TraderAgent:
             rows.append({"symbol": sym, "last": float(t.get("lastPrice") or 0), "chg24h_pct": round(float(t.get("price24hPcnt") or 0) * 100, 2),
                          "range24h_pct": round((hi - lo) / lo * 100, 2) if lo else None, "turnover_musd": round(to, 1),
                          "funding": t.get("fundingRate"),
-                         "spread_bps": round((ask - bid) / ask * 1e4, 2) if ask else None})
+                         "spread_bps": round((ask - bid) / ask * 1e4, 2) if ask > bid > 0 else None})
         rows.sort(key=lambda r: r["turnover_musd"], reverse=True)
         return rows[:limit]
 
     def _analyze(self, symbol: str, interval: str | None = None) -> dict:
         iv = interval or self.s.interval
-        c = self.e.ex.candles(symbol, iv, 401)[:-1]
-        if len(c) < 250:
-            return {"error": f"мало истории ({len(c)} свечей)"}
+        if iv not in INTERVAL_MIN:
+            return {"error": "неизвестный интервал"}
+        c, _ = self.e.closed_candles(symbol, interval=iv)
+        step = INTERVAL_MIN[iv] * 60_000
+        if (len(c) < 250 or not rules.continuous(c, step)
+                or not rules.fresh(c[-1].ts, step, self.s.risk.max_data_age_min)):
+            return {"error": "нет свежей непрерывной истории"}
         reg = agents.detect_regime(c)
         sig, note, snap = agents.strategist(symbol, c, reg.regime)
         out = {"symbol": symbol, "interval": iv, "regime": reg.regime, "regime_why": reg.why, "note": note,
@@ -209,12 +223,17 @@ class TraderAgent:
                "bollinger": [round(x, 6) for x in snap.bb], "ret_24bars_pct": round(snap.ret_24 * 100, 2),
                "ret_120bars_pct": round(snap.ret_120 * 100, 2)}
         if sig:
-            out["rule_signal"] = {"side": sig.side, "entry": sig.entry, "stop": round(sig.stop, 6), "t1": round(sig.t1, 6),
-                                  "t2": round(sig.t2, 6), "size_mult": sig.size_mult, "reasons": sig.reasons}
+            out["rule_signal"] = {"side": sig.side, "entry": sig.entry, "stop": sig.stop, "t1": sig.t1,
+                                  "t2": sig.t2, "size_mult": sig.size_mult, "reasons": sig.reasons,
+                                  "bar_ts": c[-1].ts}
         return out
 
     def _committee(self, symbol: str, side: str, stop: float, take_profit: float) -> dict:
-        c = self.e.ex.candles(symbol, self.s.interval, 401)[:-1]
+        c, _ = self.e.closed_candles(symbol)
+        step = INTERVAL_MIN[self.s.interval] * 60000
+        if (len(c) < 250 or not rules.continuous(c, step)
+                or not rules.fresh(c[-1].ts, step, self.s.risk.max_data_age_min)):
+            return {"error": "нет свежей непрерывной истории"}
         reg = agents.detect_regime(c)
         snap = agents.Snapshot.build(symbol, c)
         px = self.e.ex.last_price(symbol)
@@ -225,25 +244,106 @@ class TraderAgent:
         self.e.record_committee(r)
         return {"verdict": r.verdict, "summary": r.summary, "bull": r.bull, "bear": r.bear}
 
-    def _place(self, a: dict) -> dict:
+    def _place(self, a: dict, *, mission_id=None, signal=None) -> dict:
+        with self.e.entry_lock:
+            if mission_id is not None:
+                m = self.m.active()
+                if not m or m.id != mission_id or m.deadline <= time.time():
+                    return {"rejected_by_RISK": "исходная миссия больше не активна"}
+                if signal and any(p.symbol in m.symbols for p in self.e.ex.positions()):
+                    return {"rejected_by_RISK": "позиция миссии уже открыта"}
+            return self._place_locked(a, signal)
+
+    def _place_locked(self, a: dict, signal) -> dict:
         ex, sym, side = self.e.ex, a["symbol"].upper(), a["side"]
         inst = ex.instrument(sym)
         otype = a.get("order_type", "Market")
-        px = float(a["price"]) if otype == "Limit" and a.get("price") else ex.last_price(sym)
+        if side not in ("Buy", "Sell") or otype not in ("Market", "Limit") or not sym.endswith("USDT"):
+            return {"rejected_by_RISK": "нужны направление и пара USDT"}
+        if otype == "Limit" and not a.get("price"):
+            return {"rejected_by_RISK": "нет цены лимитной заявки"}
+        px = inst.round_price(float(a["price"])) if otype == "Limit" else ex.last_price(sym)
+        if not math.isfinite(px) or px <= 0:
+            return {"rejected_by_RISK": "неверная цена"}
         qty = float(a["qty"]) if a.get("qty") else float(a.get("usdt_notional") or 0) / px
+        if not math.isfinite(qty) or qty <= 0:
+            return {"rejected_by_RISK": "неверный размер"}
         qty = inst.round_qty(qty)
         if qty < inst.min_qty or qty * px < inst.min_notional:
             return {"error": f"объём {qty} меньше минимального ({inst.min_qty} или {inst.min_notional} USDT номинала)"}
         lev = float(a.get("leverage") or 1)
         stop = inst.round_price(float(a["stop"]))
         tp = inst.round_price(float(a["take_profit"])) if a.get("take_profit") else None
+        if not math.isfinite(lev) or lev < 1 or (tp is not None and (tp <= 0 or
+                (tp - px) * (1 if side == "Buy" else -1) < self.s.risk.min_reward_risk * abs(px - stop))):
+            return {"rejected_by_RISK": "проверьте плечо, стоп и отношение прибыли к риску"}
+        if not tp and self.s.mode != "paper":
+            return {"rejected_by_RISK": "для отправки на биржу нужна цель"}
         mis = self.m.active()
+        if mis and lev > self.s.mission_max_leverage:
+            return {"rejected_by_RISK": "плечо выше лимита миссии"}
+        equity = ex.equity()
+        self.e.risk.update_equity(equity)
+        bars, age = self.e.closed_candles(sym)
+        minutes = INTERVAL_MIN[self.s.interval]
+        limits = self.s.risk
+        if (not rules.continuous(bars, minutes * 60000) or not 0 <= age < minutes
+                or age > limits.max_data_age_min
+                or signal and signal.get("bar_ts", bars[-1].ts) != bars[-1].ts):
+            return {"rejected_by_RISK": "нет непрерывной свежей истории"}
+        volatility = atr(bars)[-1]
+        budget = limits.risk_per_trade_pct
+        exposure = sum(p.qty * p.entry for p in ex.positions())
+        max_value = min(equity * limits.max_position_pct / 100, equity * limits.max_leverage - exposure)
+        if limits.max_notional_usdt > 0:
+            max_value = min(max_value, limits.max_notional_usdt)
+        if signal:
+            # A rules-driven mission proposes a ceiling, not a user-confirmed quantity.
+            budget *= min(1.0, signal.get("size_mult", 1.0))
+            cap = rules.limit(bars, min(qty, max_value / px), px, stop, volatility,
+                              equity, self.s.fee_bps, budget, inst)
+            if not cap:
+                return {"rejected_by_RISK": "лимиты не позволяют открыть минимальную позицию"}
+            qty = cap.qty
         if (err := self._guard_open(sym, side, qty, px, stop, lev, mis)):
             self.e.j.log("agent_reject", sym, reason=err, req=a)
             return {"rejected_by_RISK": err}
-        ex.set_leverage_exact(sym, lev)
-        link = f"{'m' + str(mis.id) if mis else 'c'}-{uuid.uuid4().hex[:12]}"
-        res = ex.place(sym, side, qty, otype, px if otype == "Limit" else None, stop, tp, False, link)
+        if any(not order.get("reduceOnly") for order in ex.open_orders()):
+            return {"rejected_by_RISK": "есть незавершённая заявка"}
+        max_loss = qty * (abs(px - stop) + (px + stop) * self.fee)
+        direction = 1 if side == "Buy" else -1
+
+        def validate(price, *, dispatch=True):
+            # No calls to ex inside this callback: paper fills hold the exchange lock.
+            if (self._blocked() or self.e.ex is not ex or (self.s.is_live and not self.s.live_confirm)
+                    or (mis and time.time() >= mis.deadline)
+                    or not rules.fresh(bars[-1].ts, minutes * 60000, limits.max_data_age_min)):
+                raise rules.EntryError("состояние счёта или время сигнала изменилось")
+            cap = rules.limit(bars, qty, price, stop, volatility, equity, self.s.fee_bps, budget, inst)
+            if (not cap or cap.qty < qty or cap.loss > max_loss + 1e-8 or qty * price > max_value + 1e-8
+                    or direction * (price - stop) < limits.min_stop_atr * volatility
+                    or direction * (price - stop) <= 0
+                    or (tp and direction * (tp - price) < limits.min_reward_risk * abs(price - stop))
+                    or abs(price - bars[-1].close) > volatility * (.5 if signal else 1)):
+                raise rules.EntryError("цена, риск, ликвидность или размер вне лимитов")
+            if dispatch and signal:
+                self.e.claim_signal(sym, bars[-1].ts)
+
+        try:
+            validate(px, dispatch=False)
+            ex.set_leverage_exact(sym, lev)
+            link = f"{'m' + str(mis.id) if mis else 'c'}-{uuid.uuid4().hex[:12]}"
+            if isinstance(ex, PaperExchange) and otype == "Market":
+                res = ex.market_order(sym, side, qty, stop, tp or 0, link, validate=validate)
+                px = res["avgPrice"]
+            else:
+                if otype == "Market":
+                    px = ex.last_price(sym)
+                validate(px)
+                res = ex.place(sym, side, qty, otype, px if otype == "Limit" else None, stop, tp, False, link)
+        except rules.EntryError as exc:
+            return {"rejected_by_RISK": str(exc)}
+        self.e.j.set(f"t1:{sym}", None)
         self.e.j.log("order", sym, source="agent", mission=mis.id if mis else None, qty=qty, side=side, price=px,
                      stop=stop, tp=tp, lev=lev, reason=a.get("reason"), result=res)
         if mis:
@@ -254,7 +354,7 @@ class TraderAgent:
                                 f"тейк {tp or '—'}, плечо {lev:g}x. {a.get('reason', '')}")
             self.m.save(mis)
         return {"ok": True, "symbol": sym, "qty": qty, "approx_price": px, "stop": stop, "take_profit": tp,
-                "max_loss_usdt": round(qty * abs(px - stop) + 2 * qty * px * self.fee, 4), "exchange": res}
+                "max_loss_usdt": round(qty * (abs(px - stop) + (px + stop) * self.fee), 4), "exchange": res}
 
     def _set_tpsl(self, symbol: str, stop: float | None = None, take_profit: float | None = None) -> dict:
         symbol = symbol.upper()
@@ -262,8 +362,10 @@ class TraderAgent:
         if not pos:
             return {"error": "позиции нет"}
         inst = self.e.ex.instrument(symbol)
-        if stop:
+        if stop is not None:
             stop = inst.round_price(stop)
+            if stop <= 0 or (pos.stop and (stop - pos.stop) * (1 if pos.side == "Buy" else -1) < 0):
+                return {"rejected_by_RISK": "агенту запрещено отодвигать или снимать стоп"}
             px = self.e.ex.last_price(symbol)
             if (stop >= px) if pos.side == "Buy" else (stop <= px):
                 return {"rejected_by_RISK": "стоп по другую сторону от текущей цены"}
@@ -338,6 +440,10 @@ class TraderAgent:
 
     # ================================================================ миссия: учёт и завершение
     def finish_mission(self, status: str, reason: str) -> list[str]:
+        with self.e.entry_lock:
+            return self._finish_mission(status, reason)
+
+    def _finish_mission(self, status, reason):
         mis = self.m.active()
         if not mis:
             return []
@@ -345,8 +451,8 @@ class TraderAgent:
         for p in self.e.ex.positions():
             if p.symbol in mis.symbols:
                 try:
-                    self.e.ex.close_position(p.symbol)
-                    closed.append(p.symbol)
+                    if self.e.ex.close_position(p.symbol):
+                        closed.append(p.symbol)
                 except Exception as ex:
                     log.exception("close failed")
                     mis.add_log("system", f"Не удалось закрыть {p.symbol}: {ex}")
@@ -358,6 +464,10 @@ class TraderAgent:
 
     def mission_tick(self) -> list[str]:
         """Каждую минуту: учёт закрытых сделок миссии и условия завершения. Без вызовов Claude."""
+        with self.e.entry_lock:
+            return self._mission_tick()
+
+    def _mission_tick(self):
         mis = self.m.active()
         if not mis:
             return []
@@ -398,7 +508,9 @@ class TraderAgent:
         Лимиты риска в силе: бюджет не больше MISSION_MAX_BUDGET."""
         budget = round(float(budget), 2)
         target = round(float(target), 2)
-        if budget <= 0 or target <= budget:
+        if self.s.mode != "paper":
+            return {"error": "шаблонные миссии доступны только в деморежиме"}
+        if not all(math.isfinite(x) and x > 0 for x in (budget, target, days)) or target <= budget:
             return {"error": "нужно: бюджет > 0 и цель больше бюджета"}
         if budget > self.s.mission_max_budget:
             return {"error": f"бюджет больше лимита MISSION_MAX_BUDGET={self.s.mission_max_budget:g} USDT"}
@@ -406,15 +518,20 @@ class TraderAgent:
             return {"error": "уже есть активная миссия — сначала завершите её"}
         goal = f"Взять {budget:g} USDT и попробовать сделать {target:g} USDT"
         plan = ("Правило-движок: SCOUT ищет ликвидную пару с сигналом стратега, открывает сделку с обязательным "
-                "стопом, размер — от риска миссии. Риск одной сделки и суммарный убыток не превышают бюджет.")
-        m = self.m.create(goal, budget, target, days, plan=plan)
+                "стопом, размер — от риска миссии. При разрыве цены убыток может превысить бюджет.")
+        with self.e.entry_lock:
+            if self.m.active():
+                return {"error": "уже есть активная миссия — сначала завершите её"}
+            if self._blocked() or budget > self.e.ex.available_balance():
+                return {"error": "проверьте свободный баланс и паузы торговли"}
+            m = self.m.create(goal, budget, target, days, plan=plan)
         return {"ok": True, "mission_id": m.id, "goal": goal, "budget": budget, "target": target, "days": days}
 
     def _rank_for_mission(self, top: int = 8, min_turnover: float = 50.0, max_spread: float = 8.0) -> list[dict]:
         scored = []
         for r in self._scan(min_turnover, max(top * 3, 15)):
             spread = r.get("spread_bps")
-            if spread is not None and spread > max_spread:
+            if spread is None or not 0 <= spread <= max_spread:
                 continue
             chg = abs(r.get("chg24h_pct") or 0)
             rng = r.get("range24h_pct") or 0
@@ -428,7 +545,7 @@ class TraderAgent:
         открывает по правилам одну новую сделку миссии за такт в рамках риска миссии.
         Учёт закрытий и условия завершения ведёт mission_tick."""
         mis = self.m.active()
-        if not mis or self._blocked():
+        if self.s.mode != "paper" or not mis or time.time() >= mis.deadline or self._blocked():
             return []
         pos = self.e.ex.positions()
         if any(p.symbol in mis.symbols for p in pos):
@@ -444,6 +561,7 @@ class TraderAgent:
             sym = cand["symbol"]
             if sym in held:
                 continue
+            submitting = False
             try:
                 info = self._analyze(sym)
                 sig = info.get("rule_signal")
@@ -454,16 +572,20 @@ class TraderAgent:
                 dist = abs(entry - stop)
                 if dist <= 0:
                     continue
-                qty_risk = (room * 0.95) / (dist + 2 * entry * self.fee)
+                qty_risk = (room * 0.95) / (dist + (entry + stop) * self.fee)
                 qty_cap = max(0.0, cap - used) / entry
                 qty = min(qty_risk, qty_cap)
                 if qty <= 0:
                     continue
+                submitting = True
                 res = self._place({"symbol": sym, "side": sig["side"], "qty": qty, "stop": stop,
                                    "take_profit": sig.get("t2"), "leverage": lev,
-                                   "reason": "правило: сигнал стратега (миссия, без Claude)"})
+                                   "reason": "правило: сигнал стратега (миссия, без Claude)"},
+                                  mission_id=mis.id, signal=sig)
             except Exception as exc:
                 log.warning("mission_drive %s: %s", sym, exc)
+                if submitting:
+                    break  # неизвестный исход заявки, нельзя пробовать вторую пару
                 continue
             if res.get("ok"):
                 return [f"🎯 Миссия: открыл {res['symbol']} по правилам "
@@ -476,7 +598,8 @@ class TraderAgent:
         pin, pout = PRICES.get(self.s.claude_model, (4.0, 20.0))
         return (usage.input_tokens * pin + usage.output_tokens * pout) / 1e6
 
-    def chat(self, user_text: str, history: list[dict], max_steps: int = 14, effort: str | None = None) -> tuple[str, list[str]]:
+    def chat(self, user_text: str, history: list[dict], max_steps: int = 14, effort: str | None = None,
+             *, mission_id=None) -> tuple[str, list[str]]:
         """Один ход: свежий разговор (контекст: краткая история текстом + состояние счёта), цикл инструментов."""
         if not self.s.anthropic_enabled:
             return ("Агенту нужен ANTHROPIC_API_KEY в настройках. Без него работают только кнопки и команды бота.", [])
@@ -511,7 +634,16 @@ class TraderAgent:
                 results = []
                 for b in uses:
                     try:
-                        out = self.run_tool(b.name, dict(b.input or {}))
+                        if mission_id is not None and b.name in (
+                                "place_order", "set_tpsl", "close_position", "cancel_order",
+                                "start_mission", "stop_mission", "mission_note"):
+                            with self.e.entry_lock:
+                                active = self.m.active()
+                                if not active or active.id != mission_id or time.time() >= active.deadline:
+                                    return "Миссия завершилась во время анализа.", actions
+                                out = self.run_tool(b.name, dict(b.input or {}))
+                        else:
+                            out = self.run_tool(b.name, dict(b.input or {}))
                         is_err = isinstance(out, dict) and ("error" in out or "rejected_by_RISK" in out)
                     except (ExchangeError, Exception) as ex:
                         out, is_err = {"error": f"{type(ex).__name__}: {ex}"[:500]}, True
@@ -540,6 +672,4 @@ class TraderAgent:
         prompt = ("Плановая проверка миссии. Оцени открытые позиции и рынок, при необходимости найди пару и действуй "
                   "в рамках бюджета. Если хорошей сделки нет, ничего не открывай. В конце запиши вывод через mission_note "
                   "и ответь одной-двумя фразами.")
-        reply, actions = self.chat(prompt, [], max_steps=10, effort="low")
-        mis = self.m.active() or mis
-        return reply, actions
+        return self.chat(prompt, [], max_steps=10, effort="low", mission_id=mis.id)

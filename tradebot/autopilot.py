@@ -72,7 +72,7 @@ class Autopilot:
         scored = []
         for r in rows:
             spread = r.get("spread_bps")
-            if spread is not None and spread > max_spread:
+            if spread is None or not 0 <= spread <= max_spread:
                 continue
             chg = abs(r.get("chg24h_pct") or 0)
             rng = r.get("range24h_pct") or 0

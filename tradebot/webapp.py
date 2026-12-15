@@ -16,6 +16,8 @@ from urllib.parse import parse_qsl, urlsplit
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 from . import book_stream, terminal, research
+from .desk import committee, funding
+from .engine import INTERVAL_MIN
 from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
 
 log = logging.getLogger(__name__)
@@ -67,8 +69,14 @@ def verify_init_data(init_data: str, bot_token: str, max_age: int = MAX_AGE) -> 
         return None
 
 
-def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.upstream) -> web.Application:
+def build_app(S, ENG, AGENT, notify, bot_name="", *, personal=False, book_connect=book_stream.upstream) -> web.Application:
     app = web.Application(client_max_size=256 * 1024)
+
+    pilots = None
+    if not personal and getattr(S, "demo_user_ids", set()):
+        from .pilots import Pilots
+        pilots = Pilots(S, ENG, bot_name)
+        app.cleanup_ctx.append(pilots.lifecycle)
 
     actions = {
         "/api/demo/confirm": "Подтверждение демо-сделки",
@@ -78,6 +86,7 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
         "/api/mission/stop": "Остановка миссии",
         "/api/keys": "Подключение Bybit",
         "/api/chat": "Команда агенту",
+        "/api/desk/review": "Второе мнение OpenAI",
     }
 
     @web.middleware
@@ -106,11 +115,12 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
         if not request.path.startswith("/api/"):
             return await handler(request)
         user = verify_init_data(request.headers.get("X-Init-Data", ""), S.telegram_token)
-        if not user or int(user.get("id", 0)) not in S.allowed_user_ids:
+        guest = bool(user and pilots and user["id"] in S.demo_user_ids)
+        if not user or (not guest and user["id"] not in S.allowed_user_ids):
             return web.json_response({"error": "нет доступа"}, status=403)
         request[UID] = int(user["id"])
         try:
-            response = await handler(request)
+            response = await pilots.dispatch(request) if guest else await handler(request)
             response.headers["Cache-Control"] = "private, no-store"
             return response
         except terminal.InputError as e:
@@ -119,7 +129,7 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
             if denied(e):
                 msg = str(e) if isinstance(e, CandlesUnavailable) else BYBIT_DENIED
                 return web.json_response({"error": msg}, status=503)
-            log.exception("api error")
+            log.error("api %s: %s", request.path, type(e).__name__)
             return web.json_response({"error": "Запрос не выполнен. Проверьте соединение и состояние счёта."}, status=500)
 
     app.middlewares.extend([auth, audit])
@@ -137,7 +147,7 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
 
     # Только публичные данные биржи. Состояние счёта, сделки и чаты сюда не попадают.
     cache = {}
-    locks = {key: asyncio.Lock() for key in ("market", "chart", "book")}
+    locks = {key: asyncio.Lock() for key in ("market", "chart", "book", "desk", "funding")}
 
     async def cached(kind, key, ttl, fn, *args):
         async with locks[kind]:
@@ -188,7 +198,7 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
             if not isinstance(hello, dict) or not isinstance(hello.get("init"), str):
                 return ws
             user = verify_init_data(hello["init"], S.telegram_token)
-            if not user or user["id"] not in S.allowed_user_ids:
+            if not user or user["id"] not in (S.allowed_user_ids | getattr(S, "demo_user_ids", set())):
                 await ws.close(code=1008)
                 return ws
             wanted = terminal.symbol_of(hello.get("symbol"))
@@ -228,13 +238,72 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
                 await ws.close()
         return ws
 
+    reviews = {}
+    next_review = {}
+    reviewer = asyncio.Lock()
+
+    async def funding_history(request):
+        symbol = terminal.symbol_of(request.query.get("symbol"))
+        if S.mode == "testnet":
+            return web.json_response({"error": "История фандинга недоступна в testnet"}, status=409)
+        try:
+            data = await cached("funding", symbol, 120, funding.history, symbol)
+        except funding.Unavailable:
+            return web.json_response({"error": "Нет ответа Bybit по истории фандинга"}, status=503)
+        return web.json_response(data)
+
+    async def desk(request):
+        symbol = terminal.symbol_of(request.query.get("symbol"))
+        interval = S.interval
+        try:
+            data = await cached("desk", (symbol, interval), 8, committee.snapshot, ENG.ex, symbol, interval,
+                                INTERVAL_MIN[interval], S.fee_bps)
+        except ValueError as exc:
+            raise terminal.InputError(str(exc)) from exc
+        result = dict(**data, review_enabled=not personal and committee.configured())
+        if result["review_enabled"]:
+            ref = secrets.token_urlsafe(20)
+            reviews[request[UID]] = (ref, data)
+            result["ref"] = ref
+        return web.json_response(result)
+
+    async def review(request):
+        uid = request[UID]
+        body = await request.json()
+        saved = reviews.get(uid)
+        if (not committee.configured() or not saved or saved[0] != body.get("ref")
+                or not 0 <= time.time() - saved[1]["time"] < 90):
+            raise terminal.InputError("Запрос недоступен. Обновите разбор")
+        if reviewer.locked() or time.monotonic() < next_review.get(uid, 0):
+            return web.json_response({"error": "Повторите через минуту"}, status=429)
+        async with reviewer:
+            _, snapshot = reviews.pop(uid)
+            next_review[uid] = time.monotonic() + 60
+            try:
+                result = await committee.review(snapshot)
+            except ValueError as exc:
+                ENG.record_agent("openai", "нет ответа")
+                raise terminal.InputError(str(exc)) from exc
+            ENG.record_agent("openai", "получен ответ")
+            return web.json_response(result)
+
     async def lab(request):
         if request.method == "GET":
-            rows = ENG.j.recent(("research",), 1)
-            if not rows:
+            raw = request.query.get("symbol") or request.headers.get("X-Lab-Symbol")
+            pair = terminal.symbol_of(raw) if raw else None
+            reports = []
+            for ts, _, symbol, data in ENG.j.recent(("research",), 50 if pair else 1):
+                if pair and pair != symbol:
+                    continue
+                r = json.loads(data)
+                if pair and r["interval"] != S.interval:
+                    continue
+                reports.append(dict(symbol=symbol, ts=ts, report=r))
+                if len(reports) == 5:
+                    break
+            if not reports:
                 return web.json_response({})
-            ts, _, symbol, data = rows[0]
-            return web.json_response(dict(symbol=symbol, ts=ts, report=json.loads(data)))
+            return web.json_response(dict(**reports[0], previous=reports[1:]))
         symbol = terminal.symbol_of((await request.json()).get("symbol"))
         if ENG.history_lock.locked():
             return web.json_response({"error": "Уже идёт расчёт на истории"}, status=409)
@@ -296,6 +365,7 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
         acc["autotrade"] = ENG.j.get("autotrade", S.autotrade)
         acc["model"] = S.claude_model
         acc["agent_enabled"] = S.anthropic_enabled
+        acc["personal_demo"] = personal
         acc["agent_events"] = ENG.agent_events.copy()
         acc["symbols"] = S.symbols
         acc["interval"] = S.interval
@@ -429,6 +499,10 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
                                   "key_hint": (S.bybit_key[:4] + "…" + S.bybit_key[-3:]) if S.bybit_key else ""})
 
     app.router.add_static("/static/", STATIC, show_index=False)
+    app.router.add_get("/api/desk", desk)
+    app.router.add_get("/api/funding", funding_history)
+    if not personal:
+        app.router.add_post("/api/desk/review", review)
     app.router.add_get("/api/markets", market)
     app.router.add_get("/api/book", book)
     app.router.add_get("/market-stream", book_socket)
@@ -440,12 +514,14 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, book_connect=book_stream.up
     app.router.add_post("/api/demo/confirm", demo)
     app.router.add_get("/api/chart", chart)
     app.router.add_get("/api/symbols", symbols)
-    app.router.add_post("/api/keys", keys)
+    if not personal:
+        app.router.add_post("/api/keys", keys)
     app.router.add_get("/api/settings", settings_info)
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/api/state", state)
-    app.router.add_post("/api/chat", chat)
+    if not personal:
+        app.router.add_post("/api/chat", chat)
     app.router.add_post("/api/close", close)
     app.router.add_post("/api/mission/stop", stop_mission)
     app.router.add_post("/api/kill", kill)

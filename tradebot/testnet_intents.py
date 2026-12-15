@@ -93,7 +93,7 @@ class IntentStore:
         with closing(self._connect()) as db:
             return self._find(db, owner, account, request_id)
 
-    def reserve(self, *, owner, account, request_id, symbol, side, qty, reduce_only):
+    def reserve(self, *, owner, account, request_id, symbol, side, qty, reduce_only, one_shot=False):
         """Persist a request before any future dispatch. False means do not dispatch."""
         self._scope(owner, account, request_id)
         quantity = _decimal(qty)
@@ -109,6 +109,8 @@ class IntentStore:
                         symbol, side, quantity, int(reduce_only)):
                     raise IntentConflict("request id reused with different order terms")
                 return found, False
+            if one_shot and db.execute("SELECT 1 FROM order_intents WHERE account=? LIMIT 1", (account,)).fetchone():
+                raise IntentConflict("this isolated testnet account has already used its smoke submission")
             # The unique partial index serializes the venue account even across processes
             # or operators. No TTL turns ambiguous orders into permission to trade.
             key = "bt-" + secrets.token_hex(16)

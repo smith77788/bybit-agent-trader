@@ -124,11 +124,18 @@ INSTRUMENT_TTL = 6 * 3600   # шаг цены/лота у Bybit иногда м�
 
 
 class BybitExchange:
-    def __init__(self, key: str = "", secret: str = "", testnet: bool = False):
+    def __init__(self, key: str = "", secret: str = "", testnet: bool = False, *,
+                 isolated_testnet: bool = False):
         from pybit.unified_trading import HTTP  # официальный SDK Bybit
+        if isolated_testnet and (testnet is not True or not key or not secret):
+            raise ValueError("isolated testnet requires dedicated testnet credentials")
         self.testnet = testnet
+        self._isolated_testnet = isolated_testnet is True
         self.http = HTTP(testnet=testnet, api_key=key or None, api_secret=secret or None,
-                         recv_window=10000, max_retries=3, retry_delay=2)
+                         recv_window=10000, max_retries=1 if self._isolated_testnet else 3,
+                         force_retry=False, retry_delay=2)
+        if self._isolated_testnet:
+            self.http.client.max_redirects = 0
         self._instruments: dict[str, tuple[float, Instrument]] = {}
         self._kline_lock = threading.Lock()
         self._kline_retry_at = 0.0
@@ -384,6 +391,35 @@ class BybitExchange:
                                   slTriggerBy="MarkPrice", tpTriggerBy="LastPrice", orderLinkId=link_id,
                                   positionIdx=0)
         return self._ok(r)
+
+    def _require_isolated_testnet(self):
+        if (self.testnet is not True or not getattr(self, "_isolated_testnet", False)
+                or self.http.endpoint != "https://api-testnet.bybit.com"
+                or self.http.max_retries != 1 or self.http.force_retry is not False
+                or self.http.client.max_redirects != 0):
+            raise ExchangeError("isolated testnet transport is not configured")
+
+    def isolated_testnet_account(self) -> str:
+        self._require_isolated_testnet()
+        data = self.key_permissions()
+        uid, perms = data.get("userID"), data.get("permissions")
+        if (type(uid) is not int or uid <= 0 or data.get("isMaster") is not False
+                or type(data.get("readOnly")) is not int or data["readOnly"] != 0
+                or not isinstance(perms, dict) or perms.get("Wallet") != []
+                or not isinstance(perms.get("ContractTrade"), list) or "Order" not in perms["ContractTrade"]):
+            raise ExchangeError("dedicated Testnet subaccount with order permission and no wallet permissions required")
+        return f"testnet:{uid}"
+
+    def submit_testnet_ioc(self, *, symbol, side, qty, price, stop, target, order_link_id):
+        """One signed IOC testnet submission. No retry or fallback to mainnet."""
+        self._require_isolated_testnet()
+        result = self.http.place_order(
+            category=CATEGORY, symbol=symbol, side=side, orderType="Limit", timeInForce="IOC",
+            qty=qty, price=price, stopLoss=stop, takeProfit=target, slTriggerBy="MarkPrice",
+            tpTriggerBy="LastPrice", tpslMode="Full", positionIdx=0, reduceOnly=False,
+            orderLinkId=order_link_id,
+        )
+        return self._ok(result)
 
     def move_stop(self, symbol: str, stop: float) -> None:
         self._ok(self.http.set_trading_stop(category=CATEGORY, symbol=symbol, stopLoss=_fmt(stop),

@@ -77,8 +77,32 @@ async def test_funding_exit_when_rate_flips(tmp_path):
     c = await strat.execute((await strat.scan(D(5_000), {}))[0])
     ctx.tickers[(Category.LINEAR, "ETHUSDT")] = t(Category.LINEAR, -1e-4)
     s.fx.behaviour[("spot", "X")] = "fill"
+    # a single mildly negative print while the cycle is still under water (fees not yet earned): hold
+    await strat.manage([c], [])
+    assert c.state is CycleState.HEDGED
+    # once received funding covers the exit, the same signal exits passively in profit
+    await s.store.funding_payment(c.cycle_id, "ETHUSDT", D("0.0015"), D(1), D(100), NOW)
     await strat.manage([c], [])
     assert c.state is CycleState.CLOSED and s.fx.net_position("linear") == 0
+
+
+async def test_funding_sustained_negative_exits_even_at_a_loss(tmp_path):
+    s = await make_stack(tmp_path)
+    ctx = ctx_for(s)
+    hist = FundingHistory()
+    for i in range(30):
+        hist.add("ETHUSDT", NOW - (30 - i) * 8 * 3_600_000, 0.0015)
+    strat = DeltaNeutralFundingStrategy(ctx, FundingSignals(hist, 3))
+    t = lambda cat, rate: TickerSnapshot(cat, "ETHUSDT", D("3001.50"), D("3001.51"), D("3001.5"), D(10**9),
+                                         D(str(rate)), NOW + 3_600_000)
+    ctx.tickers = {(Category.SPOT, "ETHUSDT"): t(Category.SPOT, 0), (Category.LINEAR, "ETHUSDT"): t(Category.LINEAR, 1.5e-3)}
+    c = await strat.execute((await strat.scan(D(5_000), {}))[0])
+    hist.add("ETHUSDT", NOW + 1, -2e-4)
+    hist.add("ETHUSDT", NOW + 2, -2e-4)
+    ctx.tickers[(Category.LINEAR, "ETHUSDT")] = t(Category.LINEAR, -1e-4)
+    s.fx.behaviour[("spot", "X")] = "fill"
+    await strat.manage([c], [])                 # bleeding every settlement: cut it
+    assert c.state is CycleState.CLOSED
 
 
 # ------------------------------------------------------------------ pairs

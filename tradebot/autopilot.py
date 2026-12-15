@@ -219,7 +219,7 @@ class Autopilot:
 
         def run():
             nonlocal candidates, checked
-            if not cfg["enabled"]:
+            if not cfg["enabled"] or not self.e.s.legacy_directional:
                 return finish("disabled")
             if self._cycle_invalid or (self._managed_cycles and cycle_spec is None):
                 return finish("disabled")

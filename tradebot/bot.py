@@ -649,6 +649,8 @@ async def job_report(ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def job_mission(ctx: ContextTypes.DEFAULT_TYPE):
+    if not S.legacy_directional:   # открытые позиции миссии ведёт job_manage → mission_tick
+        return
     try:
         if S.anthropic_enabled:
             r = await run(AGENT.mission_think)
@@ -708,6 +710,8 @@ async def job_manage(ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def job_scan(ctx: ContextTypes.DEFAULT_TYPE):
+    if not S.legacy_directional:   # направленные сигналы выключены, торгует только Omni-Quant
+        return
     if ENG.risk.halted or ENG.risk.paused_reason():
         return
     auto = ENG.j.get("autotrade", S.autotrade)

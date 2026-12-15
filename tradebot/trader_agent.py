@@ -511,6 +511,8 @@ class TraderAgent:
         target = round(float(target), 2)
         if self.s.mode != "paper":
             return {"error": "шаблонные миссии доступны только в деморежиме"}
+        if not self.s.legacy_directional:
+            return {"error": "направленные миссии отключены: сделки открывает только Omni-Quant"}
         if not all(math.isfinite(x) and x > 0 for x in (budget, target, days)) or target <= budget:
             return {"error": "нужно: бюджет > 0 и цель больше бюджета"}
         if budget > self.s.mission_max_budget:
@@ -546,7 +548,7 @@ class TraderAgent:
         открывает по правилам одну новую сделку миссии за такт в рамках риска миссии.
         Учёт закрытий и условия завершения ведёт mission_tick."""
         mis = self.m.active()
-        if self.s.mode != "paper" or not mis or time.time() >= mis.deadline or self._blocked():
+        if not self.s.legacy_directional or self.s.mode != "paper" or not mis or time.time() >= mis.deadline or self._blocked():
             return []
         pos = self.e.ex.positions()
         if any(p.symbol in mis.symbols for p in pos):

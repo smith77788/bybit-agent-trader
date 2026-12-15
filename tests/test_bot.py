@@ -77,6 +77,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     s = config.load(tmp_path / "none.env")
     s.telegram_token = "t"
+    s.legacy_directional = True   # тесты старого направленного бота; в проде по умолчанию выключено
     return s
 
 

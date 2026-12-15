@@ -1111,6 +1111,36 @@ function showAutopilotSaving() {
   if (target.textContent !== text) target.textContent = text;
   $("autopilotRefresh").disabled = true;
 }
+function autopilotCycleSummary(session) {
+  if (!session || typeof session !== "object") return "";
+  const labels = new Map([
+    ["ready", "Готов к следующему циклу"], ["position_open", "Позиция открыта"],
+    ["goal_reached", "Цель достигнута"], ["loss_limit", "Достигнут лимит убытка"],
+    ["risk_exhausted", "Бюджет риска исчерпан"], ["expired", "Время сессии истекло"],
+    ["cycle_limit", "Достигнут лимит циклов"], ["session_mismatch", "Конфигурация сессии изменилась"],
+    ["invalid_config", "Сессия не настроена"],
+  ]);
+  const label = labels.get(session.status) || "Состояние не подтверждено";
+  if (!Array.isArray(session.cycles) || !Number.isInteger(session.spec?.max_cycles))
+    return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
+  const good = session.cycles.filter(c => c && Number.isInteger(c.cycle) && c.cycle > 0);
+  const closed = good.filter(c => c.state === "closed" && Number.isFinite(c.pnl));
+  const total = closed.reduce((sum, c) => sum + c.pnl, 0);
+  const amount = v => (v > 0 ? "+" : "") + v.toFixed(2) + " USDT";
+  const exit = new Map([["stop", "Стоп"], ["take_profit", "Цель сделки"], ["manual", "Закрыт вручную"]]);
+  const rows = good.slice(-12).reverse().map(c => {
+    const pnl = c.state === "closed" && Number.isFinite(c.pnl) ? amount(c.pnl) : "Итог не записан";
+    const state = c.state === "open" ? "Позиция открыта" : exit.get(c.reason) || "Закрытие";
+    const fmt = v => Number.isFinite(v) ? String(v) : "—";
+    return `<details><summary>Цикл ${c.cycle} · ${esc(c.symbol || "—")} · ${esc(pnl)}</summary>
+      <p class="muted">${esc(state)} · Вход ${esc(fmt(c.entry))} → Выход ${esc(fmt(c.exit))}</p></details>`;
+  }).join("");
+  const hidden = good.length > 12 ? "<p class=\"muted\">Показаны 12 последних циклов.</p>" : "";
+  return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
+    <p class="muted">Закрыто: ${closed.length} / ${session.spec.max_cycles} · P&amp;L: ${esc(amount(total))}</p>
+    ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
+}
+
 async function loadAutopilotStatus(manual = false) {
   if (account?.personal_demo) return;
   let view = autopilotView;
@@ -1170,6 +1200,7 @@ async function loadAutopilotStatus(manual = false) {
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
       ${status.paper_control === true ? autopilotTickLine(status) : ""}
+      ${status.paper_control === true && autopilotAccountReady() ? autopilotCycleSummary(status.cycle_session) : ""}
       ${status.paper_control === true && autopilotAccountReady() ? pairLinks : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {

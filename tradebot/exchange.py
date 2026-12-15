@@ -7,6 +7,7 @@ PaperExchange: настоящие рыночные данные Bybit, но сд
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from pybit.exceptions import FailedRequestError
 
+from . import paper_cycles
 from .indicators import Candle
 
 CATEGORY = "linear"
@@ -506,11 +508,13 @@ class PaperExchange:
         self.file = state_file
         self.fee = fee_bps / 1e4
         self.lock = threading.Lock()
+        self.autopilot_session = None
         if state_file.is_file():
             s = json.loads(state_file.read_text())
             self.cash = s["cash"]
             self.pos = {k: Position(**v) for k, v in s["pos"].items()}
             self.closed = s.get("closed", [])
+            self.autopilot_session = s.get("autopilot_session")
             self.last_check = s.get("last_check", int(time.time() * 1000))
         else:
             self.cash, self.pos, self.closed = start_equity, {}, []
@@ -526,8 +530,11 @@ class PaperExchange:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.file.parent,
                                              prefix="." + self.file.name + ".", delete=False) as stream:
                 temp = Path(stream.name)
-                json.dump({"cash": self.cash, "pos": {k: asdict(v) for k, v in self.pos.items()},
-                           "closed": self.closed[-200:], "last_check": self.last_check}, stream)
+                snapshot = {"cash": self.cash, "pos": {k: asdict(v) for k, v in self.pos.items()},
+                            "closed": self.closed[-200:], "last_check": self.last_check}
+                if self.autopilot_session is not None:
+                    snapshot["autopilot_session"] = self.autopilot_session
+                json.dump(snapshot, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temp, self.file)
@@ -543,11 +550,13 @@ class PaperExchange:
     def _persist_change(self):
         """Use under self.lock. Roll back if the replacement cannot commit."""
         previous = self.cash, {k: replace(p) for k, p in self.pos.items()}, self.closed.copy(), self.last_check
+        session_before = copy.deepcopy(self.autopilot_session)
         try:
             yield
             self._save()
         except Exception:
             self.cash, self.pos, self.closed, self.last_check = previous
+            self.autopilot_session = session_before
             raise
 
     # данные делегируются настоящей бирже
@@ -643,25 +652,52 @@ class PaperExchange:
             q.unrealized = self._upnl(q, px[q.symbol])
         return out
 
-    def market_order(self, symbol, side, qty, stop, take_profit, link_id, *, validate=None):
+    def cycle_budget(self, spec):
+        with self.lock:
+            return paper_cycles.budget(self.autopilot_session, spec)
+
+    def cycle_status(self, spec):
+        with self.lock:
+            state = copy.deepcopy(self.autopilot_session)
+            reason = paper_cycles.terms(state, spec)
+            return {"status": reason, "cycles": state["cycles"] if state else [],
+                    "spec": state["spec"] if state else asdict(spec)}
+
+    def market_order(self, symbol, side, qty, stop, take_profit, link_id, *, validate=None, cycle=None):
         if stop <= 0:
             raise ExchangeError("ордер без стопа запрещён")
         with self.lock:
             if symbol in self.pos:
                 raise ExchangeError("позиция по символу уже открыта")
             px = self.m.last_price(symbol)
+            stop_risk = paper_cycles.check_entry(self.autopilot_session, cycle, px, stop, qty, self.fee) if cycle else 0
             if validate is not None:
                 validate(px)
+            # The callback may take time; check expiry again just before writing.
+            if cycle:
+                stop_risk = paper_cycles.check_entry(self.autopilot_session, cycle, px, stop, qty, self.fee)
             entry_fee = px * qty * self.fee
             with self._persist_change():
                 self.cash -= entry_fee
-                self.pos[symbol] = Position(symbol, side, qty, px, stop, take_profit,
-                                            opened=int(time.time() * 1000), entry_fee=entry_fee)
+                opened = int(time.time() * 1000)
+                self.pos[symbol] = Position(symbol, side, qty, px, stop, take_profit, opened=opened, entry_fee=entry_fee)
+                if cycle:
+                    self.autopilot_session = paper_cycles.entry(
+                        self.autopilot_session, cycle, "paper-" + link_id, symbol, px, qty, stop_risk, opened)
             return {"orderId": "paper-" + link_id, "avgPrice": px}
+
+    def _check_cycle_stop(self, symbol, stop):
+        rows = self.autopilot_session["cycles"] if self.autopilot_session else []
+        if rows and rows[-1]["state"] == "open" and rows[-1]["symbol"] == symbol:
+            active = self.pos[symbol]
+            if (not math.isfinite(stop) or stop <= 0 or
+                    (stop < active.stop if active.side == "Buy" else stop > active.stop)):
+                raise ExchangeError("нельзя расширить стоп открытого демо-цикла")
 
     def move_stop(self, symbol, stop):
         with self.lock:
             if symbol in self.pos:
+                self._check_cycle_stop(symbol, stop)
                 with self._persist_change():
                     self.pos[symbol].stop = stop
 
@@ -674,9 +710,13 @@ class PaperExchange:
         settlement = self._upnl(p, px) - px * p.qty * self.fee
         self.cash += settlement
         pnl = settlement - entry_fee
+        closed_at = int(time.time() * 1000)
+        cycle_order = paper_cycles.settle(self.autopilot_session, p.symbol, px, pnl, why, closed_at)
         self.closed.append({"symbol": p.symbol, "side": p.side, "qty": p.qty, "entry": p.entry, "exit": px,
-                            "closedPnl": pnl, "reason": why, "updatedTime": int(time.time() * 1000),
+                            "closedPnl": pnl, "reason": why, "updatedTime": closed_at,
                             "createdTime": p.opened, "avgEntryPrice": p.entry, "avgExitPrice": px})
+        if cycle_order:
+            self.closed[-1]["orderId"] = cycle_order
         del self.pos[p.symbol]
 
     def close_all(self):
@@ -774,6 +814,8 @@ class PaperExchange:
     def set_tpsl(self, symbol, stop, take_profit):
         with self.lock:
             if symbol in self.pos:
+                if stop:
+                    self._check_cycle_stop(symbol, stop)
                 with self._persist_change():
                     if stop:
                         self.pos[symbol].stop = stop

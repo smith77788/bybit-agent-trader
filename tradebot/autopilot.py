@@ -18,6 +18,8 @@ import sqlite3
 import time
 from threading import Lock
 
+from .paper_cycles import Session
+
 log = logging.getLogger(__name__)
 
 DEFAULT = {
@@ -60,6 +62,16 @@ class Autopilot:
         self._admission = Lock()
         self._revision = 0
         self._rank_net = os.getenv("PAPER_AUTOPILOT_RANK_NET") == "1"
+        self._cycle_spec = None
+        self._cycle_invalid = False
+        raw = os.getenv("PAPER_AUTOPILOT_SESSION")
+        if raw is not None:
+            try:
+                self._cycle_spec = Session(**json.loads(raw))
+                self._rank_net = True
+            except (TypeError, ValueError):
+                self._cycle_invalid = True
+                log.warning("autopilot: invalid Paper session; entries disabled")
 
     def _receipt_path(self):
         # The Engine owns the KV schema. This receipt uses a separate SQLite
@@ -159,6 +171,10 @@ class Autopilot:
             nonlocal candidates, checked
             if not cfg["enabled"]:
                 return finish("disabled")
+            if self._cycle_invalid:
+                return finish("disabled")
+            if self._cycle_spec and self.e.ex.cycle_status(self._cycle_spec)["status"] != "ready":
+                return finish("no_entry")
             if self.e.risk.halted or self.e.risk.paused_reason():
                 return finish("risk_paused")
             if cfg["scan_top"] == 0:
@@ -234,7 +250,8 @@ class Autopilot:
                         if any(p.symbol == sym for p in current):
                             continue
                         admitted = True
-                        plan, _ = (self.e.execute(sym, entry_rule=guard) if guard is not None
+                        opts = {"cycle": self._cycle_spec} if self._cycle_spec is not None else {}
+                        plan, _ = (self.e.execute(sym, entry_rule=guard, **opts) if guard is not None
                                    else self.e.execute(sym))
                         if plan:
                             self.j.set(POS_PREFIX + sym, int(time.time()))
@@ -280,8 +297,13 @@ class Autopilot:
             auto = [p.symbol for p in self._auto_positions(positions)]
         except Exception:
             auto = []
-        return {**cfg, "positions": auto, "orders_today": self.j.count_today("autopilot_order"),
-                "paper_control": True, "last_tick": self._read_tick_receipt()}
+        out = {**cfg, "positions": auto, "orders_today": self.j.count_today("autopilot_order"),
+               "paper_control": True, "last_tick": self._read_tick_receipt()}
+        if self._cycle_invalid:
+            out["cycle_session"] = {"status": "invalid_config"}
+        elif self._cycle_spec is not None:
+            out["cycle_session"] = self.e.ex.cycle_status(self._cycle_spec)
+        return out
 
 
 def register_routes(app, auto: "Autopilot", notify) -> None:

@@ -18,7 +18,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from . import book_stream, terminal, research
 from .desk import committee, funding
 from .engine import INTERVAL_MIN
-from .exchange import BYBIT_DENIED, EXCHANGE_BUSY, CandlesUnavailable, denied, exchange_unreachable
+from .exchange import BYBIT_DENIED, EXCHANGE_BUSY, CandlesUnavailable, PaperExchange, denied, exchange_unreachable
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -436,11 +436,30 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, personal=False, book_connec
         return web.json_response({"reply": reply, "actions": actions})
 
     async def close(request):
-        sym = (await request.json())["symbol"].upper()
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise terminal.InputError("Ожидаются параметры позиции")
+        sym = terminal.symbol_of(body.get("symbol"))
+        opened = body.get("opened")
+        if "opened" in body and (type(opened) is not int or opened < 0):
+            raise terminal.InputError("Обновите данные позиции")
+        if isinstance(ENG.ex, PaperExchange) and S.mode == "paper":
+            receipt = await asyncio.to_thread(ENG.ex.close_position_receipt, sym, opened=opened)
+            if receipt is not None:
+                try:
+                    ENG.j.log("manual_close", sym, ok=True)
+                except Exception:
+                    log.exception("Paper close persisted; manual audit event was not saved")
+                return web.json_response({"ok": True, "status": "filled", "receipt": receipt})
+            return web.json_response({"ok": False, "error": "Позиция изменилась или уже закрыта. Обновите список."},
+                                     status=409)
+        if "opened" in body:
+            raise terminal.InputError("Режим торговли изменился. Обновите список позиций.")
         ok = await asyncio.to_thread(ENG.ex.close_position, sym)
         ENG.j.log("manual_close", sym, ok=ok)
-        return web.json_response({"ok": ok} if ok else {"ok": False, "error": "Позиция не найдена"},
-                                 status=200 if ok else 409)
+        # Venue order acceptance does not prove execution or realized P&L.
+        return web.json_response({"ok": True, "status": "submitted"} if ok else
+                                 {"ok": False, "error": "Позиция не найдена"}, status=200 if ok else 409)
 
     async def stop_mission(request):
         closed = await asyncio.to_thread(AGENT.finish_mission, "stopped", "остановлено пользователем")

@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
 from test_terminal import header, terminal_app
-from tradebot.autopilot import Autopilot, register_routes
+from tradebot.autopilot import KEY, Autopilot, register_routes
 
 
 async def check(width):
@@ -21,6 +21,7 @@ async def check(width):
         engine.s.allowed_user_ids = {42}
         auto = Autopilot(engine, agent)
         register_routes(app, auto, lambda *_: None)
+        engine.j.set(KEY, {"enabled": True})
         async with TestServer(app) as server, async_playwright() as pw:
             base = str(server.make_url("/"))
             proof = header()["X-Init-Data"]
@@ -45,13 +46,19 @@ async def check(width):
             await page.route("**/*", route)
             await page.goto(base)
             await page.locator('body > nav [data-go="lab"]').click()
+            await expect(page.get_by_text("Прибыль к риску после расчётных комиссий")).to_be_visible()
+            await expect(page.get_by_text("Остановите демо-автотрейд, чтобы появилась форма.", exact=False)).to_be_visible()
+            await expect(page.get_by_text("Новая демо-сессия", exact=True)).to_have_count(0)
+            await page.locator("#autopilotToggle").click()
+            await page.locator("#autopilotConfirm").click()
+            await expect(page.locator("#autopilotToggle")).to_be_disabled()
             await page.get_by_text("Новая демо-сессия", exact=True).click()
             form = page.locator("[data-autopilot-cycle-form]")
             await form.locator('[name="goal_profit"]').fill("10")
             await form.locator('[name="loss_limit"]').fill("2")
             await form.get_by_role("button", name="Сохранить демо-сессию").click()
             await expect(page.get_by_text("Готов к следующему циклу", exact=False)).to_be_visible()
-            assert len(posted) == 1 and set(posted[0]) == {"create_cycle"}
+            assert len(posted) == 2 and posted[0] == {"enabled": False} and set(posted[1]) == {"create_cycle"}
             assert not auto.config()["enabled"] and not engine.ex.positions()
             toggle = page.locator("#autopilotToggle")
             await toggle.click()

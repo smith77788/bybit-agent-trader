@@ -981,7 +981,8 @@ function autopilotAccountStale() {
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
 }
 function autopilotStartBlocked() {
-  return !autopilotAccountReady() || autopilotAccountStale() || !!(account.halted || account.paused);
+  return !autopilotAccountReady() || autopilotAccountStale() || !!(account.halted || account.paused)
+    || autopilotCycleStartBlocked(autopilotStatus);
 }
 function autopilotPairs(status) {
   const positions = status?.positions;
@@ -989,11 +990,31 @@ function autopilotPairs(status) {
     positions.every(symbol => typeof symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(symbol))
     ? [...new Set(positions)] : [];
 }
+function autopilotCycleStartBlocked(status) {
+  return ["single_owner_required", "owner_only", "broker_unavailable", "invalid_config"].includes(status?.cycle_setup)
+    || (status?.cycle_control === true && status.cycle_session?.status !== "ready");
+}
+function autopilotCycleSetupNote(status) {
+  const blocker = {
+    single_owner_required: "Демо-циклы включены, но нужен один Telegram-оператор. При нескольких операторах создание сессии недоступно.",
+    owner_only: "Демо-циклы доступны только оператору этого демосчёта.",
+    broker_unavailable: "Демо-циклы недоступны: демо-брокер не подтверждён.",
+    invalid_config: "Демо-циклы недоступны: настройки сессии на сервере некорректны.",
+    off: "Настройка демо-циклов на сервере выключена.",
+    fixed_session: "Демо-сессия задана на сервере: форма создания новой сессии недоступна.",
+  }[status?.cycle_setup];
+  if (typeof blocker === "string") return line("Демо-циклы", blocker);
+  if (status?.cycle_control === true && status.cycle_session?.status === "not_configured" && status.enabled === true)
+    return line("Демо-циклы", "Новые сделки не открываются без сессии. Остановите демо-автотрейд, чтобы появилась форма.");
+  return "";
+}
 function autopilotReadinessText() {
   if (!autopilotAccountReady()) return "Состояние счёта недоступно. Запуск заблокирован до его обновления.";
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
   if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
   const status = autopilotStatus;
+  if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
+    return "Сначала сохраните новую демо-сессию. Запустить её можно отдельно.";
   if (status?.paper_control === true && status.enabled === true) {
     if (status.max_orders_per_day === 0)
       return "Лимит демо-заявок установлен в 0. Новые позиции не открываются.";
@@ -1267,7 +1288,8 @@ async function loadAutopilotStatus(manual = false) {
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
       ${status.paper_control === true ? autopilotTickLine(status) : ""}
-      ${status.paper_control === true && autopilotAccountReady() ? autopilotCycleSummary(status.cycle_session) + autopilotCycleForm(status) : ""}
+      ${status.fee_adjusted_rank === true ? line("Отбор входов", "Прибыль к риску после расчётных комиссий") : ""}
+      ${status.paper_control === true && autopilotAccountReady() ? autopilotCycleSetupNote(status) + autopilotCycleSummary(status.cycle_session) + autopilotCycleForm(status) : ""}
       ${status.paper_control === true && autopilotAccountReady() ? pairLinks : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
     bindAutopilotCycleForm(target, status);

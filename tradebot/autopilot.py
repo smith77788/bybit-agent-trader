@@ -76,6 +76,22 @@ class Autopilot:
             except (TypeError, ValueError):
                 self._cycle_invalid = True
                 log.warning("autopilot: invalid Paper session; entries disabled")
+        if self.is_paper():
+            log.info("Paper autopilot configuration: cycle_setup=%s fee_adjusted_rank=%s",
+                     self._cycle_setup_config(), self._rank_net)
+
+    def _cycle_setup_config(self):
+        if self._cycle_invalid:
+            return "invalid_config"
+        if self._cycle_spec is not None:
+            return "fixed_session"
+        if not self._managed_cycles:
+            return "off"
+        if not isinstance(self.e.ex, PaperExchange):
+            return "broker_unavailable"
+        if len(self.e.s.allowed_user_ids) != 1:
+            return "single_owner_required"
+        return "available"
 
     def _receipt_path(self):
         # The Engine owns the KV schema. This receipt uses a separate SQLite
@@ -333,9 +349,12 @@ class Autopilot:
             auto = []
         out = {**cfg, "positions": auto, "orders_today": self.j.count_today("autopilot_order"),
                "paper_control": True, "last_tick": self._read_tick_receipt()}
+        setup = self._cycle_setup_config()
+        out["fee_adjusted_rank"] = self._rank_net
+        out["cycle_setup"] = "owner_only" if setup == "available" and self.e.s.allowed_user_ids != {owner} else setup
         if self._cycle_invalid:
             out["cycle_session"] = {"status": "invalid_config"}
-        elif self._managed_cycles and self.e.s.allowed_user_ids == {owner}:
+        elif out["cycle_setup"] == "available":
             spec = self._managed_spec()
             out["cycle_control"] = True
             out["cycle_session"] = (self.e.ex.cycle_status(spec) if spec else {"status": "not_configured"})

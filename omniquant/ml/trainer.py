@@ -23,6 +23,7 @@ from .registry import ADVERSE_MODEL, FEATURES, FILL_MODEL, FUNDING_MODEL, ModelR
 log = oqlog.get("oq.ml.trainer")
 
 LAST_TRAIN_KEY = "ml_last_train_ms"
+DATA_RETRY_MS = 3_600_000          # when every model lacked data, try again in an hour rather than a day
 MIN_ROWS = {FUNDING_MODEL: 2000, FILL_MODEL: 5000, ADVERSE_MODEL: 1000}
 MIN_UNSEEN_ROWS = 300
 
@@ -112,7 +113,10 @@ class Trainer:
         fill_ds, adverse_ds = await asyncio.to_thread(build_fill_datasets, frames, 500)
         out.append(await self._train(FILL_MODEL, fill_ds))
         out.append(await self._train(ADVERSE_MODEL, adverse_ds))
-        await self.store.set_state(LAST_TRAIN_KEY, self.clock_ms())
+        stamp = self.clock_ms()
+        if all(r.status == "skipped" for r in out):
+            stamp -= max(int(self.s.retrain_interval_h * 3_600_000) - DATA_RETRY_MS, 0)
+        await self.store.set_state(LAST_TRAIN_KEY, stamp)
         return out
 
     async def due(self) -> bool:

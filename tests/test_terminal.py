@@ -232,3 +232,57 @@ async def test_market_context_uses_same_ticker_snapshot_and_preserves_missing_va
         "open_interest_value": None, "funding": None, "next_funding_ms": None,
     }
     assert not engine.ex.positions()
+
+
+@pytest.mark.parametrize(("side", "fill"), [("Buy", 3350.0), ("Sell", 3350.0)])
+async def test_paper_close_response_matches_committed_fill(desk, side, fill):
+    client, engine, _ = desk
+    ex = engine.ex
+    entry, qty = 3241.55, .1
+    ex.market_order("ETHUSDT", side, qty, 3200 if side == "Buy" else 3400, 3500, "first")
+    p, = ex.positions()
+    body = {"symbol": p.symbol, "opened": p.opened}
+    assert (await client.post("/api/close", json=body)).status == 403
+    assert (await client.post("/api/close", json={**body, "opened": p.opened + 1},
+                              headers=header())).status == 409
+    ex.m.prices = {**ex.m.prices, p.symbol: fill}
+    closed = await client.post("/api/close", json=body, headers=header())
+    data = await closed.json()
+    assert closed.status == 200 and data["status"] == "filled" and data["ok"]
+    receipt = data["receipt"]
+    fee = (entry + fill) * qty * ex.fee
+    expected = (fill - entry) * qty * (1 if side == "Buy" else -1) - fee
+    assert receipt == {"symbol": p.symbol, "qty": qty, "entry": entry, "exit": fill,
+                       "fee_usdt": pytest.approx(fee), "fee_estimated": False, "pnl": pytest.approx(expected)}
+    assert not ex.positions()
+    reopened = PaperExchange(ex.m, engine.s.data_dir / "paper.json", 1000, engine.s.fee_bps)
+    assert reopened.closed_pnl(1)[0]["closedPnl"] == pytest.approx(expected)
+    assert (await client.post("/api/close", json=body, headers=header())).status == 409
+
+
+async def test_paper_close_rolls_back_when_snapshot_cannot_save(desk, monkeypatch):
+    _, engine, _ = desk
+    ex = engine.ex
+    ex.market_order("ETHUSDT", "Buy", .1, 3200, 3500, "first")
+
+    def fail():
+        raise OSError("fake snapshot failure")
+
+    monkeypatch.setattr(ex, "_save", fail)
+    with pytest.raises(OSError, match="fake snapshot failure"):
+        ex.close_position_receipt("ETHUSDT")
+    assert [p.symbol for p in ex.positions()] == ["ETHUSDT"]
+    assert ex.closed_pnl() == []
+
+
+async def test_paper_close_with_snapshot_cannot_fall_through_to_live(desk, monkeypatch):
+    client, engine, _ = desk
+    engine.s.mode = "live"
+    called = []
+    monkeypatch.setattr(engine.ex, "close_position", lambda sym: called.append(sym) or True)
+    assert (await client.post("/api/close", json={"symbol": "ETHUSDT", "opened": 123},
+                              headers=header())).status == 400
+    assert called == []
+    r = await client.post("/api/close", json={"symbol": "ETHUSDT"}, headers=header())
+    assert await r.json() == {"ok": True, "status": "submitted"}
+    assert called == ["ETHUSDT"]

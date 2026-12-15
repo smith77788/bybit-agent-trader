@@ -176,6 +176,7 @@ class TraderAgent:
              "available_usdt": round(ex.available_balance(), 4),
              "positions": [{"symbol": p.symbol, "side": p.side, "qty": p.qty, "entry": p.entry, "stop": p.stop,
                             "take_profit": p.take_profit, "unrealized": round(p.unrealized, 4),
+                            "opened": p.opened,
                             "in_mission": bool(mis and p.symbol in mis.symbols)} for p in pos],
              "open_orders": [{k: o.get(k) for k in ("symbol", "orderId", "side", "orderType", "price", "qty")}
                              for o in ex.open_orders()][:20],

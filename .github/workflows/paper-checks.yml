@@ -46,6 +46,7 @@ jobs:
             tests/terminal_autopilot_paper_proof_ui.py
             tests/terminal_autopilot_stop_status_error_ui.py
             tests/terminal_paper_cycle_setup_ui.py
+            tests/terminal_position_close_ui.py
             tests/terminal_autopilot_consent_config_ui.py
             tests/terminal_research_write_deadline_ui.py
             tests/terminal_autopilot_write_proof_ui.py

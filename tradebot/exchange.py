@@ -740,7 +740,8 @@ class PaperExchange:
     def _close(self, p: Position, px: float, why: str):
         # Комиссия входа уже списана с cash. Для старых файлов доступна только текущая ставка.
         entry_fee = p.entry_fee if p.entry_fee is not None else p.entry * p.qty * self.fee
-        settlement = self._upnl(p, px) - px * p.qty * self.fee
+        exit_fee = px * p.qty * self.fee
+        settlement = self._upnl(p, px) - exit_fee
         self.cash += settlement
         pnl = settlement - entry_fee
         closed_at = int(time.time() * 1000)
@@ -751,6 +752,8 @@ class PaperExchange:
         if cycle_order:
             self.closed[-1]["orderId"] = cycle_order
         del self.pos[p.symbol]
+        return dict(symbol=p.symbol, qty=p.qty, entry=p.entry, exit=px, pnl=pnl,
+                    fee_usdt=entry_fee + exit_fee, fee_estimated=p.entry_fee is None)
 
     def close_all(self):
         with self.lock, self._persist_change():
@@ -855,9 +858,21 @@ class PaperExchange:
                     if take_profit:
                         self.pos[symbol].take_profit = take_profit
 
+    def close_position_receipt(self, symbol, *, opened=None):
+        """Return only the row written by this close, after the Paper snapshot commits."""
+        with self.lock:
+            p = self.pos.get(symbol)
+            if p is None or (opened is not None and p.opened != opened):
+                return None
+            px = self.m.last_price(symbol)
+            if not math.isfinite(px) or px <= 0:
+                raise ExchangeError("цена закрытия недоступна")
+            with self._persist_change():
+                receipt = self._close(p, px, "manual")
+            return receipt
+
     def close_position(self, symbol):
-        return bool(self.place(symbol, "Sell" if self.pos.get(symbol) and self.pos[symbol].side == "Buy" else "Buy",
-                               0, reduce_only=True)) if symbol in self.pos else False
+        return self.close_position_receipt(symbol) is not None
 
     def query(self, method, params):
         return self.m.query(method, params)

@@ -144,9 +144,9 @@
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 3200);
   }
-  function confirmSheet(title, text, okLabel, danger) {
+  function confirmSheet(title, text, okLabel, danger, onCancelReady) {
     return new Promise((resolve) => {
-      sheet(
+      const dismiss = sheet(
         `<h3>${esc(title)}</h3><div style="color:#8b9aa0">${text}</div>
          <div class="btns"><button class="secondary grow" data-close style="background:#1b2428;color:#e9eef0;border:0;border-radius:10px;padding:11px;font:inherit">Отмена</button>
          <button data-ok style="flex:1;border:0;border-radius:10px;padding:11px;font:inherit;font-weight:700;${danger ? "background:#f0566a;color:#fff" : "background:#5fd4c2;color:#062420"}">${esc(okLabel)}</button></div>`,
@@ -160,7 +160,16 @@
           });
         },
       );
+      onCancelReady?.(() => { dismiss(); resolve(false); });
     });
+  }
+  const closeRows = (rows) => `<dl style="margin:12px 0">${rows.map(([label, value]) =>
+    `<div style="display:flex;justify-content:space-between;gap:12px;margin:8px 0"><dt>${esc(label)}</dt><dd style="margin:0;text-align:right;color:#e9eef0">${esc(value)}</dd></div>`).join("")}</dl>`;
+  const closeQty = (q) => bad(q) ? "—" : Number(q).toLocaleString("en-US", {maximumFractionDigits: 10});
+  const closeMoney = (v) => bad(v) ? "—" : moneySigned(v, Math.abs(v) > 0 && Math.abs(v) < 0.01 ? 6 : 2) + " USDT";
+  function closeSummary(title, content) {
+    return sheet(`<h3>${esc(title)}</h3><div style="color:#a9b6bc">${content}</div>
+      <div class="btns"><button data-close style="flex:1;border:0;border-radius:10px;padding:11px;font:inherit;font-weight:700;background:#5fd4c2;color:#062420">Готово</button></div>`);
   }
   async function pickPair(api, current) {
     let list = [];
@@ -585,6 +594,7 @@
   // ============================================================
   function TradeScreen() {
     let el, ctx, api, alive = false, timers = [], state = null, book = null, analysis = null, presets = null, auto = null;
+    let closeInFlight = false, closeVisit = 0, dismissCloseSummary = null, dismissClosePrompt = null;
     let pctAmount = 25, busy = false;
     const $ = (p) => el.querySelector(`[data-part="${p}"]`);
     const isDemo = () => state && state.mode === "paper";
@@ -983,15 +993,59 @@
         shared.tradeTab = b.dataset.tab;
         paintTabs();
       } else if (b.dataset.closePos) {
-        const sym = b.dataset.closePos;
-        if (!(await confirmSheet("Закрыть позицию?", `Позиция по ${esc(sym)} будет закрыта по рынку.`, "Закрыть", true))) return;
+        if (closeInFlight) return;
+        const sym = b.dataset.closePos, visit = closeVisit;
+        const p = state?.positions?.find(row => row.symbol === sym);
+        if (!p) return;
+        const paper = state.mode === "paper";
+        const last = tickerOf(sym)?.price;
+        const notional = p.qty * p.entry;
+        const ratio = Number.isFinite(notional) && notional > 0 && Number.isFinite(p.unrealized)
+          ? p.unrealized / notional * 100 : NaN;
+        const pnl = closeMoney(p.unrealized) + (!hidden() && Number.isFinite(ratio) ? ` (${pct(ratio)})` : "");
+        const rows = closeRows([
+          ["Пара", sym], ["Сторона", p.side === "Buy" ? "Лонг" : p.side === "Sell" ? "Шорт" : "—"],
+          ["Объём", closeQty(p.qty)], ["Цена входа", price(p.entry)], ["Последняя цена", price(last)],
+          ["Нереализ. P&L", pnl],
+        ]);
+        closeInFlight = true;
         try {
-          await api("close", { symbol: sym });
-          toast("Позиция закрыта");
+          if (!(await confirmSheet("Закрыть позицию?", rows +
+              "<div>Полное закрытие по рынку. Это оценка: цена исполнения, комиссии и итог могут отличаться.</div>", "Закрыть", true,
+              cancel => { dismissClosePrompt = cancel; }))) return;
+          dismissClosePrompt = null;
+          if (!alive || visit !== closeVisit) return;
+          const current = state?.positions?.find(row => row.symbol === sym);
+          if (!current || current.opened !== p.opened || current.side !== p.side ||
+              current.qty !== p.qty || current.entry !== p.entry || (state.mode === "paper") !== paper) {
+            toast("Позиция изменилась. Проверьте данные и откройте подтверждение заново.", true);
+            return;
+          }
+          const out = await api("close", paper && Number.isSafeInteger(p.opened) ? { symbol: sym, opened: p.opened } : { symbol: sym });
+          if (!alive || visit !== closeVisit) return;
+          const r = out?.receipt;
+          if (out?.ok === true && out.status === "filled" && r?.symbol === sym && Number.isFinite(r.pnl)
+              && Number.isFinite(r.exit) && r.exit > 0 && Number.isFinite(r.qty) && r.qty > 0) {
+            const filled = [["Пара", sym], ["Исполненный объём", closeQty(r.qty)], ["Цена входа", price(r.entry)],
+                            ["Цена исполнения", price(r.exit)], ["Реализованный P&L", closeMoney(r.pnl)]];
+            if (Number.isFinite(r.fee_usdt)) filled.push([r.fee_estimated ? "Комиссии (оценка)" : "Комиссии (вход и выход)", money(r.fee_usdt, 6) + " USDT"]);
+            dismissCloseSummary = closeSummary("Демо-позиция закрыта", closeRows(filled));
+          } else if (out?.ok === true && out.status === "submitted") {
+            dismissCloseSummary = closeSummary("Заявка отправлена", "Исполнение и P&L пока не подтверждены. Проверьте позиции и историю.");
+          } else {
+            toast("Нет подтверждения результата. Проверьте позиции и историю.", true);
+          }
+          loadState();
         } catch (err) {
-          toast(err.message, true);
+          if (!alive || visit !== closeVisit) return;
+          toast(`${err.message}. Проверьте позиции и историю перед повтором.`, true);
+          loadState();
+        } finally {
+          if (visit === closeVisit) {
+            dismissClosePrompt = null;
+            closeInFlight = false;
+          }
         }
-        loadState();
       } else if (b.dataset.preset) {
         const [bu, ta] = b.dataset.preset.split(":").map(Number);
         startMission(bu, ta);
@@ -1070,6 +1124,12 @@
         timers.push(setInterval(() => !document.hidden && shared.tradeTab === "mission" && loadMissionMeta(), 15000));
       },
       unmount() {
+        ++closeVisit;
+        closeInFlight = false;
+        dismissClosePrompt?.();
+        dismissClosePrompt = null;
+        dismissCloseSummary?.();
+        dismissCloseSummary = null;
         alive = false;
         timers.forEach(clearInterval);
         timers = [];

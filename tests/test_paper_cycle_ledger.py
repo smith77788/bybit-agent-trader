@@ -210,3 +210,23 @@ async def test_signed_owner_can_prepare_but_not_start_without_separate_post(tmp_
         res = await client.post(path, headers=header(), json={"enabled": True})
         assert res.status == 200 and (await res.json())["enabled"] is True
         assert not engine.ex.positions()
+
+
+async def test_signed_cycle_blocker_explains_multiple_operators(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+    from test_terminal import header, terminal_app
+    from tradebot.autopilot import Autopilot, register_routes
+
+    monkeypatch.setenv("PAPER_CYCLE_CONTROL", "1")
+    monkeypatch.delenv("PAPER_AUTOPILOT_SESSION", raising=False)
+    app, engine, agent = terminal_app(tmp_path)
+    assert len(engine.s.allowed_user_ids) == 2
+    register_routes(app, Autopilot(engine, agent), lambda *_: None)
+    async with TestClient(TestServer(app)) as client:
+        path = "/api/autopilot"
+        assert (await client.get(path)).status == 403
+        state = await (await client.get(path, headers=header())).json()
+        assert state["cycle_setup"] == "single_owner_required" and state["fee_adjusted_rank"] is True
+        assert not state.get("cycle_control") and "cycle_session" not in state
+        assert (await client.post(path, headers=header(), json={"enabled": True})).status == 409
+        assert not engine.ex.positions()

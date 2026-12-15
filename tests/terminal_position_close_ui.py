@@ -41,7 +41,9 @@ async def check(width):
 
             await page.route("**/*", route)
             await page.goto(base)
-            await page.locator('body > nav [data-go="trade"]').click()
+            trade = page.locator('body > nav [data-go="agent"]')
+            await expect(trade).to_have_text("Торговать")
+            await trade.click()
             position = page.locator('[data-close-pos="BTCUSDT"]')
             await position.click()
             dlg = page.get_by_role("dialog")

@@ -2,7 +2,8 @@
 
 Движок работает в том же event loop, что и бот, и стартует из ``post_init``. Режим выводится из TRADING_MODE:
 
-* ``paper``   → observe: движок смотрит рынок и пишет, что сделал бы, но не отправляет ни одного ордера;
+* ``paper``   → observe: движок смотрит ОСНОВНОЙ рынок (настоящий funding) и пишет, что сделал бы, но не
+  отправляет ни одного ордера;
 * ``testnet`` → торговля на testnet, если заданы ключи суб-аккаунта Omni-Quant, иначе observe;
 * ``live``    → реальная торговля только при LIVE_TRADING_CONFIRM *и* OQ_LIVE_CONFIRM, иначе observe.
 
@@ -27,16 +28,22 @@ LIVE_PHRASE = "I_ACCEPT_REAL_MONEY_RISK"
 
 def plan_mode(trading_mode: str, bot_live_confirm: bool, oq_live_confirm: str, has_keys: bool,
               forced: str = "") -> tuple[str, bool, str]:
-    """(mode "observe"|"trade", testnet, пояснение). Чистая функция — покрыта тестами."""
+    """(mode "observe"|"trade", testnet, пояснение). Чистая функция — покрыта тестами.
+
+    Наблюдение всегда идёт по основному рынку: ордеров нет, а funding и стаканы testnet не настоящие,
+    и модели учились бы на них неверно.
+    """
     testnet = trading_mode != "live"
     if forced == "observe":
-        return "observe", testnet, "OQ_MODE=observe"
+        return "observe", False, "OQ_MODE=observe: только наблюдение за основным рынком"
     if trading_mode == "paper":
-        return "observe", True, "TRADING_MODE=paper: только наблюдение"
+        return "observe", False, "TRADING_MODE=paper: только наблюдение за основным рынком"
     if not has_keys:
-        return "observe", testnet, "нет ключей суб-аккаунта Omni-Quant (OQ_BYBIT_API_KEY/SECRET): только наблюдение"
+        return "observe", False, ("нет ключей суб-аккаунта Omni-Quant (OQ_BYBIT_API_KEY/SECRET): "
+                                  "только наблюдение за основным рынком")
     if trading_mode == "live" and not (bot_live_confirm and oq_live_confirm == LIVE_PHRASE):
-        return "observe", False, "live требует LIVE_TRADING_CONFIRM и OQ_LIVE_CONFIRM: пока только наблюдение"
+        return "observe", False, ("live требует LIVE_TRADING_CONFIRM и OQ_LIVE_CONFIRM: "
+                                  "пока только наблюдение за основным рынком")
     return "trade", testnet, "торговля на testnet" if testnet else "РЕАЛЬНАЯ торговля"
 
 

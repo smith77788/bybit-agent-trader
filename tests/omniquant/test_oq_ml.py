@@ -453,3 +453,22 @@ def test_probation_capital_by_proof():
     c.fit([("funding", "low_vol_range", -20.0 + (i % 3), now) for i in range(30)], now)
     assert StrategyName.FUNDING in c.capped(Regime.LOW_VOL_RANGE)
     assert StrategyName.FUNDING not in c.capped(Regime.FUNDING_SPIKE)      # judged per regime
+
+
+async def test_trainer_without_data_retries_within_the_hour(tmp_path):
+    st = await _store(tmp_path)
+    s = _settings(tmp_path)
+    now = [T0]
+
+    async def alert(*a):
+        return None
+
+    reg = ModelRegistry(st, s.model_dir, HistoryStore(tmp_path / "market"), FundingSignals(FundingHistory(), 3),
+                        FillSignals(), 3, alert, clock_ms=lambda: now[0])
+    tr = Trainer(s, st, reg, clock_ms=lambda: now[0])
+    res = await tr.run_once()
+    assert all(r.status == "skipped" for r in res)
+    now[0] += 30 * 60_000
+    assert not await tr.due()
+    now[0] += 31 * 60_000
+    assert await tr.due()                       # an hour later, not a day later

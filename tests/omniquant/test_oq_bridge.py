@@ -9,10 +9,10 @@ from tradebot.omniquant_bridge import LIVE_PHRASE, OmniQuantBridge, plan_mode, r
 
 
 @pytest.mark.parametrize("tm,bot_ok,oq,keys,forced,expect", [
-    ("paper", True, LIVE_PHRASE, True, "", ("observe", True)),
-    ("testnet", False, "", False, "", ("observe", True)),
+    ("paper", True, LIVE_PHRASE, True, "", ("observe", False)),        # observation uses the real market
+    ("testnet", False, "", False, "", ("observe", False)),
     ("testnet", False, "", True, "", ("trade", True)),
-    ("testnet", False, "", True, "observe", ("observe", True)),
+    ("testnet", False, "", True, "observe", ("observe", False)),
     ("live", True, "", True, "", ("observe", False)),
     ("live", False, LIVE_PHRASE, True, "", ("observe", False)),
     ("live", True, LIVE_PHRASE, False, "", ("observe", False)),
@@ -46,7 +46,7 @@ def bridge(tmp_path, monkeypatch, mode="testnet", main_key="MAIN", vault=None, e
 
 def test_engine_never_gets_main_keys(tmp_path, monkeypatch):
     eng = bridge(tmp_path, monkeypatch).build()
-    assert eng.mode.value == "observe" and eng.s.api_key.get_secret_value() == ""
+    assert eng.mode.value == "observe" and eng.s.api_key.get_secret_value() == "" and not eng.s.testnet
     assert eng.s.db_path == tmp_path / "omniquant" / "omniquant.sqlite"
     # OQ keys equal to the main key are refused (shared account)
     eng = bridge(tmp_path, monkeypatch, env={"OQ_BYBIT_API_KEY": "MAIN", "OQ_BYBIT_API_SECRET": "x"}).build()

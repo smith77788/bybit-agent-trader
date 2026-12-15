@@ -226,3 +226,29 @@ async def test_risk_measures_and_defensive_mode(tmp_path):
         assert st["risk_level"] == "NORMAL" and st["probation"] == ["pairs"]
     finally:
         await eng.stop()
+
+
+async def test_trainer_waits_for_first_history_backfill(tmp_path):
+    import asyncio
+    eng = await built(tmp_path, Mode.OBSERVE)
+    try:
+        ran = []
+
+        async def run(on_result=None, poll_s=600.0):
+            ran.append(True)
+
+        eng.trainer.run = run
+        task = asyncio.ensure_future(eng._trainer_loop())
+        await asyncio.sleep(0.05)
+        assert ran == []                         # still waiting for history
+
+        async def refresh(src, symbols, days=120, max_pages=20):
+            raise RuntimeError("exchange down")
+
+        eng.history.refresh = refresh
+        with pytest.raises(RuntimeError):
+            await eng.refresh_history()          # even a failed backfill releases the trainer
+        await asyncio.wait_for(task, 1)
+        assert ran == [True]
+    finally:
+        await eng.stop()

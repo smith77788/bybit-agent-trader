@@ -118,6 +118,7 @@ class Engine:
         self._latency_blocked = False
         self._last_observe_log = 0.0
         self._open_cycles: list[Cycle] = []
+        self.history_ready = asyncio.Event()
         self._defensive_paused: set[str] = set()
 
     # ================================================================== wiring
@@ -393,7 +394,7 @@ class Engine:
             ("history", lambda: self._every(3600.0, self.refresh_history, initial=True)),
             ("outcomes", lambda: self._every(60.0, self.record_outcomes, initial=True)),
             ("collector", self.collector.run),
-            ("trainer", lambda: self.trainer.run(self._on_trained)),
+            ("trainer", self._trainer_loop),
             ("strategies", self._strategy_loop),
         ]
         if self.has_keys:
@@ -551,8 +552,16 @@ class Engine:
         return out
 
     async def refresh_history(self) -> None:
-        await self.history.refresh(self.gw, self._history_universe())
+        try:
+            await self.history.refresh(self.gw, self._history_universe())
+        finally:
+            self.history_ready.set()          # the trainer waits for the first backfill, successful or not
         await self.models.check_live()
+
+    async def _trainer_loop(self) -> None:
+        """Training only starts once market history has been backfilled (a cold start has nothing to learn)."""
+        await self.history_ready.wait()
+        await self.trainer.run(self._on_trained)
 
     async def record_outcomes(self) -> None:
         mark = int(await self.store.get_state(OUTCOME_WATERMARK, 0) or 0)
@@ -601,6 +610,9 @@ class Engine:
 
     async def _on_trained(self, results: list[TrainOutcome]) -> None:
         self.train_results = results
+        if all(r.status == "skipped" for r in results):
+            log.info("retrain_skipped", reasons={r.model: r.reason for r in results})
+            return                            # not enough data yet: nothing to report
         changed = [r for r in results if r.status in ("promoted", "rolled_back")]
         await self.alert("warning" if any(r.status == "rolled_back" for r in changed) else "info",
                          "Daily retrain finished",

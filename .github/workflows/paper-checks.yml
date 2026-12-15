@@ -1,0 +1,62 @@
+name: BITCHANGE paper checks
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: paper-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  paper-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build test dependencies without repository code or secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp requirements.txt requirements-dev.txt "$work/"
+          cat > "$work/Dockerfile" <<'DOCKERFILE'
+          FROM mcr.microsoft.com/playwright/python:v1.57.0-noble@sha256:3de745b23fc4b33fccbcb3f592ee52dd5c80ce79f19f839c825ce23364e403c1
+          WORKDIR /deps
+          RUN apt-get update \
+            && apt-get install -y --no-install-recommends python3-venv \
+            && rm -rf /var/lib/apt/lists/*
+          COPY requirements.txt requirements-dev.txt ./
+          RUN python3 -m venv /opt/ci && /opt/ci/bin/pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt playwright==1.57.0
+          ENV PATH="/opt/ci/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          RUN chrome="$(find /ms-playwright -path '*/chromium-*/chrome-linux*/chrome' -type f -print -quit)" \
+            && test -x "$chrome" && ln -s "$chrome" /usr/local/bin/chromium
+          DOCKERFILE
+          docker build --pull -t bitchange-paper-ci "$work"
+      - name: Offline Python and signed mobile Mini App tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          suite=(
+            tests/terminal_autopilot_consent_age_ui.py
+            tests/terminal_autopilot_paper_proof_ui.py
+            tests/terminal_autopilot_stop_status_error_ui.py
+          )
+          # The current main can bootstrap CI before the separate PR adds this test.
+          if [[ -f tests/terminal_autopilot_consent_config_ui.py ]]; then
+            suite+=(tests/terminal_autopilot_consent_config_ui.py)
+          fi
+          docker run --rm --init --network none --shm-size 1g \
+            --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+            --volume "$PWD:/app:ro" --workdir /app \
+            -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/app \
+            bitchange-paper-ci bash -euc '
+              python -m pytest -o cache_dir=/tmp/pytest-cache
+              for script in "$@"; do
+                python "$script"
+              done
+            ' bash "${suite[@]}"

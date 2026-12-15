@@ -430,10 +430,13 @@ class BybitExchange:
             kw["symbol"] = symbol
         return self._ok(self.http.get_order_history(**kw))["list"]
 
-    def reconcile_order(self, *, symbol: str, order_link_id: str, side: str) -> venue_receipt.VenueReceipt:
+    def reconcile_order(self, *, symbol: str, order_link_id: str, side: str,
+                        expected_qty: str | None = None, reduce_only: bool | None = None
+                        ) -> venue_receipt.VenueReceipt:
         """Read one exact order receipt; this method can never send a trade."""
         return venue_receipt.reconcile_order(
             symbol=symbol, order_link_id=order_link_id, side=side,
+            expected_qty=expected_qty, reduce_only=reduce_only,
             realtime=lambda **kw: self._ok(self.http.get_open_orders(**kw)),
             history=lambda **kw: self._ok(self.http.get_order_history(**kw)),
             execution=lambda **kw: self._ok(self.http.get_executions(**kw)),

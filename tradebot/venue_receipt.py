@@ -52,7 +52,7 @@ def _page(read, **kwargs):
     return reply["list"], cursor
 
 
-def _order(row, symbol, link_id, source, expected_side):
+def _order(row, symbol, link_id, source, expected_side, expected_qty, reduce_only):
     oid = row.get("orderId")
     if (not isinstance(oid, str) or not _ID.fullmatch(oid) or row.get("orderLinkId") != link_id
             or row.get("symbol") != symbol or row.get("side") != expected_side):
@@ -60,6 +60,10 @@ def _order(row, symbol, link_id, source, expected_side):
     state = _STATUS.get(row.get("orderStatus"))
     total = _number(row.get("qty"))
     filled = _number(row.get("cumExecQty"))
+    if expected_qty is not None and total != _number(expected_qty):
+        raise ValueError("order quantity differs from stored intent")
+    if reduce_only is not None and (type(reduce_only) is not bool or row.get("reduceOnly") is not reduce_only):
+        raise ValueError("reduce-only differs from stored intent")
     if (not state or total <= 0 or filled > total
             or (state == "filled" and filled != total)
             or (state == "partial" and not 0 < filled < total)
@@ -128,7 +132,8 @@ def _executions(receipt, read, symbol, link_id, expected_side):
 
 
 def reconcile_order(*, symbol: str, order_link_id: str, side: str,
-                    realtime: Callable, history: Callable, execution: Callable) -> VenueReceipt:
+                    realtime: Callable, history: Callable, execution: Callable,
+                    expected_qty: str | None = None, reduce_only: bool | None = None) -> VenueReceipt:
     """Check one persisted local intent. A missing record never means 'not sent'."""
     if (not isinstance(symbol, str) or not _SYMBOL.fullmatch(symbol)
             or not isinstance(order_link_id, str) or not _ID.fullmatch(order_link_id)
@@ -143,7 +148,7 @@ def reconcile_order(*, symbol: str, order_link_id: str, side: str,
             if rows:
                 if len(rows) != 1:
                     return VenueReceipt(reason="order_identity_ambiguous")
-                receipt = _order(rows[0], symbol, order_link_id, source, side)
+                receipt = _order(rows[0], symbol, order_link_id, source, side, expected_qty, reduce_only)
                 break
         else:
             return VenueReceipt()

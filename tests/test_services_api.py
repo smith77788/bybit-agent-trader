@@ -1,4 +1,6 @@
 """Эндпоинты экранов «Услуги / Центр пользователя / Настройки» (services_api), офлайн."""
+import hashlib
+
 import pytest
 
 from tradebot import services_api, webapp
@@ -107,7 +109,12 @@ async def test_pin_guards_withdraw(aiohttp_client, env):
         await cl.post("/api/funds/paper", headers=H, json=body | {"pin": "0000"})
     r = await cl.post("/api/funds/paper", headers=H, json=body | {"pin": "1234"})
     assert r.status == 403 and "заблокирован" in (await r.json())["error"]
-    assert "1234" not in str(svc.j.get("pin:42"))
+    saved = svc.j.get("pin:42")
+    # Decimal timestamps or random hex may contain the PIN's digits by chance.
+    assert set(saved) == {"salt", "hash", "fails", "locked_until"}
+    salt = bytes.fromhex(saved["salt"])
+    assert len(salt) >= 16
+    assert bytes.fromhex(saved["hash"]) == hashlib.pbkdf2_hmac("sha256", b"1234", salt, 120_000)
 
 
 async def test_price_alerts_fire_once(aiohttp_client, env):

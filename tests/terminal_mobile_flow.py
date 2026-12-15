@@ -26,6 +26,9 @@ async def check():
                 state = {"bad": False,"late": False,"stale": False}
                 release = asyncio.Event()
                 async def route(r):
+                    # Keep exercising the fallback terminal when the primary UITrade bridge is offline.
+                    if "/static/ui-trade/bridge.js" in r.request.url:
+                        return await r.fulfill(content_type="application/javascript", body="")
                     if r.request.url.startswith(url):
                         if r.request.method != "GET":
                             traffic["posts"].append(r.request.url)

@@ -98,6 +98,8 @@ class Settings:
     webapp_url: str = ""                  # публичный https-адрес Mini App (Railway выдаёт сам)
     port: int = 8080
     risk: RiskLimits = field(default_factory=RiskLimits)
+    demo_user_ids: set[int] = field(default_factory=set)
+    personal_demo: bool = False
 
     @property
     def is_live(self) -> bool:
@@ -110,6 +112,12 @@ def load(env_file: str | os.PathLike = ".env") -> Settings:
     if mode not in {"paper", "testnet", "live"}:
         raise SystemExit(f"TRADING_MODE={mode!r}: допустимо paper, testnet или live")
     ids = {int(x) for x in os.environ.get("TELEGRAM_ALLOWED_USER_IDS", "").replace(" ", "").split(",") if x}
+    try:
+        demos = {int(x.strip()) for x in os.environ.get("TELEGRAM_DEMO_USER_IDS", "").split(",") if x.strip()}
+    except ValueError:
+        raise SystemExit("TELEGRAM_DEMO_USER_IDS должен содержать числа через запятую") from None
+    if any(uid <= 0 for uid in demos) or ids & demos:
+        raise SystemExit("TELEGRAM_DEMO_USER_IDS принимает только положительные ID, отсутствующие в TELEGRAM_ALLOWED_USER_IDS")
     r = RiskLimits(
         risk_per_trade_pct=_f("RISK_PER_TRADE_PCT", 0.5),
         max_position_pct=_f("MAX_POSITION_PCT", 20.0),
@@ -135,6 +143,7 @@ def load(env_file: str | os.PathLike = ".env") -> Settings:
         live_confirm=os.environ.get("LIVE_TRADING_CONFIRM", "") == "I_ACCEPT_REAL_MONEY_RISK",
         telegram_token=os.environ.get("TELEGRAM_BOT_TOKEN", ""),
         allowed_user_ids=ids,
+        demo_user_ids=demos,
         bybit_key=os.environ.get("BYBIT_API_KEY", ""),
         bybit_secret=os.environ.get("BYBIT_API_SECRET", ""),
         anthropic_enabled=bool(os.environ.get("ANTHROPIC_API_KEY")) and os.environ.get("USE_CLAUDE", "1") != "0",

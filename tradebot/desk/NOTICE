@@ -1,0 +1,20 @@
+OpenAI TradingAgents (desk/) is MIT licensed, like the rest of this repository (see ../LICENSE).
+
+It installs and runs these projects as separate tools; no code from them is copied into this folder:
+- HKUDS/Vibe-Trading (vibe-trading-ai) - MIT License - https://github.com/HKUDS/Vibe-Trading
+- TauricResearch/TradingAgents (@tauric/tradingagents) - Apache License 2.0 - https://github.com/TauricResearch/TradingAgents
+- virattt/ai-hedge-fund (aihf), optional - MIT License - https://github.com/virattt/ai-hedge-fund
+- openai/openai-agents-python (openai-agents) - MIT License - https://github.com/openai/openai-agents-python
+- alpacahq/alpaca-mcp-server, optional, for Codex - MIT License - https://github.com/alpacahq/alpaca-mcp-server
+
+mandates/committee.yaml follows the mandate format of ai-hedge-fund's hedge_fund/fund/example.yaml (MIT).
+Ported from our own Gemini TradingAgents project (MIT).
+
+Trading laws (openai_tradingagents/laws.py, paper.py): ideas only, no code copied, from
+- voyager67/JaneStreet-Agentic-Skills (Apache-2.0): pre-trade checks, fail closed, frozen limits.
+- EnriqueKhai/JaneStreetETC22 (BSD-3-Clause): one order per symbol and side.
+- RasmusCodes/figgie-bot (MIT): never pay more than the expected value.
+- scaomath/kaggle-jane-street and evgeniavolkova/kagglejanestreet (no license given; ideas only): purged
+  walk-forward with an embargo.
+Quotes from Jane Street's public materials and from Agustin Lebron's The Laws of Trading (Wiley, 2019) are short
+citations for attribution. This project is not affiliated with or endorsed by Jane Street or OpenAI.

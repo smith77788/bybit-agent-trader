@@ -29,6 +29,9 @@ async def check():
             url = str(server.make_url("/"))
             auth = json.dumps(header()["X-Init-Data"])
             async def route(r):
+                # Keep exercising the fallback terminal when the primary UITrade bridge is offline.
+                if "/static/ui-trade/bridge.js" in r.request.url:
+                    return await r.fulfill(content_type="application/javascript", body="")
                 if r.request.url.startswith(url):
                     return await r.continue_()
                 if r.request.url.startswith("https://telegram.org/"):
@@ -108,13 +111,33 @@ async def check():
             assert "Закрытие позиции" in await page.inner_text("#ledger")
             await snap("activity")
             await page.click("nav [data-go=agent]")
+            await page.wait_for_selector(".depthTrack")
+            await page.wait_for_selector("#toast", state="hidden")
             await snap("agent")
+            await page.click("[data-desk=chat]")
+            await page.wait_for_selector("#agentInfo .signal")
+            await page.click("[data-desk=review]")
+            await page.click("#deskSymbol")
+            await page.fill("#uiMarkets .uh-search input", "btc")
+            await page.click("#uiMarkets [data-uh-sym=BTCUSDT]")
+            await page.wait_for_selector(".depthTrack")
+            assert "BTC" in await page.inner_text("#deskSymbol")
             await page.click("nav [data-go=lab]")
             await page.get_by_text("Выключен настройками").wait_for()
             await page.click("#labResearch > summary")
             await page.click("#experiment")
             await page.wait_for_selector("#result details")
+            await page.wait_for_selector(".folds")
+            assert await page.locator(".fold").count() == 3
+            await page.locator(".walk").scroll_into_view_if_needed()
             await snap("lab")
+            await page.locator(".walk summary").first.click()
+            await page.wait_for_selector(".walk details[open] h3")
+            await page.click("#labSymbol")
+            await page.fill("#uiMarkets .uh-search input", "eth")
+            await page.click("#uiMarkets [data-uh-sym=ETHUSDT]")
+            await page.wait_for_selector("#result .empty")
+            assert not await page.locator(".folds").count()
             await page.click("nav [data-go=trade]")
             await page.click("[data-tool=signal]")
             for w, h in [(320, 667), (430, 932), (1280, 840)]:
@@ -152,6 +175,7 @@ async def check():
             await page.evaluate("loadMarkets()")
             assert await page.locator("[data-order=Buy]").is_enabled()
             await page.unroute("**/*")
+            await page.evaluate("delete window.Telegram")
             await page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
             await page.reload()
             await page.wait_for_selector("#openBot")

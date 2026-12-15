@@ -183,13 +183,13 @@ async function api(path, body, options = {}) {
   if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
   const signal = options.signal ?? (
     typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(path === "lab" || path === "chat" ? 180000 : 20000)
+      ? AbortSignal.timeout(path === "lab" || path === "chat" || path === "desk/review" ? 180000 : 20000)
       : undefined
   );
   const r = await fetch("/api/" + path, {
     signal,
     method: body === undefined ? "GET" : "POST",
-    headers: { "X-Init-Data": tg.initData, "Content-Type": "application/json" },
+    headers: { "X-Init-Data": tg.initData, "Content-Type": "application/json", ...(options.labSymbol ? {"X-Lab-Symbol":options.labSymbol} : {}) },
     body: JSON.stringify(body),
     cache: "no-store",
   }).catch(() => {
@@ -269,6 +269,8 @@ function warnings() {
 }
 function navigation(next, preserveScroll = false) {
   if (terminalLocked || !account) return;
+  if (next === "agent" && !$("agent").classList.contains("ut-takeover")) next = "desk";
+  if (tab === "desk" && next !== tab) deskVersion++;
   if (next !== "trade") chartOpenedFromLab = false;
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
@@ -292,11 +294,12 @@ function navigation(next, preserveScroll = false) {
     loadMarkets();
   }
   if (tab === "account") renderAccount();
-  if (tab === "agent") renderAgent();
+  if (tab === "desk") showDesk(deskTab);
   if (tab === "lab") {
     $("labSymbol").innerHTML = pair(symbol);
     $("labInterval").textContent = period(account.interval) + " · до 5000 свечей";
     if ($("labResearch").open) refreshLabReport();
+    else if (account.personal_demo) $("labResearch").open=true;
     $("autopilotData").replaceChildren();
     loadAutopilotStatus();
   }
@@ -364,10 +367,17 @@ async function loadState() {
     account = snapshot;
     lastState = Date.now();
     stateError = "";
-    $("mode").textContent = modes[account.mode];
+    $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
+    if (account.personal_demo) {
+      document.querySelector("#lab h1").textContent="Стратегии";
+      document.querySelector(".autopilot-summary").hidden=true;
+      document.querySelector("#deskTabs").hidden=true;
+      const btn=document.querySelector('body > nav [data-go="lab"]');
+      if (btn?.lastChild.nodeType === Node.TEXT_NODE) btn.lastChild.textContent="Стратегии";
+    }
     $("mode").classList.toggle("live", account.mode === "live");
     if (tab === "account") renderAccount();
-    if (tab === "agent" && !sending) renderAgent();
+    if (tab === "desk" && deskTab === "chat" && !sending) renderAgent();
     if (tab === "lab") {
       if (!autopilotWasReady || !autopilotAccountReady()) loadAutopilotStatus();
       else updateAutopilotAvailability();
@@ -901,7 +911,7 @@ $("chatForm").onsubmit = async (event) => {
     sending = false;
     $("chatForm").querySelector("button").disabled = false;
     await loadState();
-    if (tab === "agent") {
+    if (tab === "desk" && deskTab === "chat") {
       renderAgent();
       window.scrollTo(0, document.body.scrollHeight);
     }
@@ -915,7 +925,7 @@ function report({ report: r, symbol: s, ts }) {
     return;
   }
   const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
-  $("result").innerHTML = `<div class="panel">
+  $("result").innerHTML = walkReport(r.walk)+`<div class="panel">
     <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${date(ts)}</small></div>
     <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
     <div>${row("Базовая стратегия", r.baseline)}
@@ -1102,6 +1112,7 @@ function showAutopilotSaving() {
   $("autopilotRefresh").disabled = true;
 }
 async function loadAutopilotStatus(manual = false) {
+  if (account?.personal_demo) return;
   let view = autopilotView;
   const proof = tg?.initData;
   const present = () => view === autopilotView && proof === tg?.initData && foregroundAutopilotView();
@@ -1266,6 +1277,7 @@ function abortLabRead() {
 function retireLabReport() {
   labRequest++;
   abortLabRead();
+  $("labHistory").hidden=true;
   $("result").replaceChildren();
 }
 function labReportVisible(pair) {
@@ -1320,7 +1332,7 @@ function showLabReport(reading, pair) {
     }
     return;
   }
-  report(reading);
+  showExperiments(reading);
 }
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
@@ -1371,7 +1383,7 @@ async function lastExperiment(restoreFocus) {
   const target = $("result");
   target.innerHTML = empty("Читаем сохранённый отчёт…");
   try {
-    const reading = await api("lab", undefined, {current, signal: controller.signal});
+    const reading = await api("lab", undefined, {current, signal: controller.signal, labSymbol:pair});
     if (!current()) return;
     if (!emptyLabReport(reading) && !validLabReport(reading)) throw Error("Некорректный отчёт");
     showLabReport(reading, pair);
@@ -1395,6 +1407,7 @@ async function lastExperiment(restoreFocus) {
 $("experiment").onclick = async () => {
   const b = $("experiment"), pair = symbol;
   if (labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
+  $("labHistory").hidden=true;
   labRunningPair = pair;
   b.disabled = true;
   const id = ++labRequest;
@@ -1467,7 +1480,7 @@ async function submit(btn, fn) {
 function confirmAction(title, text, path, body = {}) {
   modal(
     title,
-    `<p>${esc(text)}</p><b>${modes[account.mode]} · Общий счёт</b>
+    `<p>${esc(text)}</p><b>${modes[account.mode]} · ${account.personal_demo?"Личный счёт":"Общий счёт"}</b>
     <button class="danger" id="confirm">Подтвердить</button><button class="secondary" id="cancel">Отмена</button>`,
   );
   $("cancel").onclick = () => sheet.close();
@@ -1504,7 +1517,7 @@ $("settings").onclick = async () => {
     `<div>${line("Режим", modes[account.mode])}${line("Версия", release)}
     ${line("Агент", account.agent_enabled ? account.model : "Модель отключена")}
     ${line("Расход за день", "$" + num(account.llm_cost_today, 4))}</div>
-    <p>Закрытый терминал. Доступ к общему счёту и миссиям есть у всех разрешённых пользователей бота. Избранное и переписка с ботом привязаны к Telegram ID. Не передавайте ключи в чате.</p>
+    <p>Закрытый терминал. ${account.personal_demo?"Личный учебный счёт. Реальные средства не используются.":"Общий счёт и миссии доступны только операторам."} Избранное и переписка с ботом привязаны к Telegram ID. Не передавайте ключи в чате.</p>
     <div id="connection"></div><a href="https://www.tradingview.com/" rel="noopener" target="_blank" class="muted">Графики TradingView Lightweight Charts™ ↗</a>
     <small>© 2025 TradingView, Inc. · Apache 2.0</small>`,
   );
@@ -1546,7 +1559,7 @@ function ticket(side, previous) {
     ${field("Объём, USDT", "amount", previous?.amount || "")}
     <div class="row">${field("Стоп-лосс", "stop", previous?.stop || (price - step).toFixed(prec(price)))}
     ${field("Тейк-профит", "target", previous?.target || (price + step * 2).toFixed(prec(price)))}</div>
-    <p>Общий демо-счёт. Для проверки риска используется интервал стратегии ${period(account.interval)}. Проверьте параметры перед подтверждением.</p>
+    <p>${account.personal_demo?"Личный":"Общий"} демо-счёт. Для проверки риска используется интервал стратегии ${period(account.interval)}. Проверьте параметры перед подтверждением.</p>
     <button class="primary" id="preview">Рассчитать риск</button></form>`,
   );
   $("orderForm").onsubmit = (e) => {
@@ -1569,7 +1582,8 @@ function ticket(side, previous) {
         ${line("Ориентир входа", px(q.entry))}${line("Объём", num(q.entry * q.qty) + " USDT")}
         ${line("Стоп-лосс", px(q.stop), "red")}${line("Тейк-профит", px(q.target), "green")}
         ${line("Комиссии при стопе", num(q.fees, 4) + " USDT")}
-        ${line("Риск с комиссиями", num(q.risk, 4) + " USDT", "red")}</div>
+        ${line("Риск с комиссиями", num(q.risk, 4) + " USDT", "red")}
+        ${line("За стопом на 2 ATR", num(q.gap, 4) + " USDT", "red")}</div>
         <p><span id="expires"></span> При разрыве цены убыток может быть больше.</p>
         <button class="${long ? "buy" : "sell"}" id="execute">Открыть демо-позицию</button>
         <button id="edit" class="secondary">Изменить заявку</button>`,
@@ -1612,9 +1626,10 @@ document.addEventListener("click", (event) => {
   const b = event.target.closest("button");
   if (!b || !account || terminalLocked) return;
   const d = b.dataset;
-  if (d.go) navigation(d.go);
+  if (d.go && !b.closest(".ut-host")) navigation(d.go);
+  if (d.desk) showDesk(d.desk);
   if (d.research !== undefined && tab === "lab") $("labResearch").open = true;
-  if (d.symbol) choose(d.symbol, tab === "markets" && pageBeforeMarkets === "lab" ? "lab" : "trade",
+  if (d.symbol) choose(d.symbol, tab === "markets" && ["desk","lab"].includes(pageBeforeMarkets) ? pageBeforeMarkets : "trade",
     !!b.closest("#marketRail"));
   if (d.iv && d.iv !== interval && b.closest("#periods") && legacyChartActive()) {
     interval = d.iv;
@@ -1673,8 +1688,9 @@ document.addEventListener("click", (event) => {
         ["Закрытие", date(a.close_time)],
       ])}
       <p>Это сигнал правил по закрытой свече до проверки размера позиции и лимитов счёта.</p>
-      <button id="checkInLab" class="primary">Проверка на истории</button>`,
+      <button id="deskButton" class="primary">Анализ агентов</button><button id="checkInLab" class="secondary">В лабораторию</button>`,
     );
+    $("deskButton").onclick=()=>{sheet.close();deskTab="review";navigation("desk");};
     $("checkInLab").onclick = () => {
       sheet.close();
       navigation("lab");
@@ -1764,4 +1780,5 @@ async function start() {
     } else resume();
   });
 }
+$("deskRefresh").onclick=loadDesk;
 start();

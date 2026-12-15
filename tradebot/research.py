@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import math
+import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 
 from . import backtest
 from .agents import REGIMES_RU
 from .backtest import BTResult, Frame
+from .desk.evaluation import evaluate, greater
 from .indicators import Candle
 
 BASE = ("calm", "nervous", "ranging")
@@ -35,7 +38,7 @@ class Candidate:
     second: BTResult
 
     def eligible(self, max_dd: float) -> bool:
-        return all(r.trades >= MIN_TRADES and r.ret_pct > 0 and r.max_dd_pct < max_dd
+        return all(r.trades >= MIN_TRADES and greater(r.ret_pct, 0) and greater(max_dd, r.max_dd_pct)
                    for r in (self.first, self.second))
 
     def rank(self) -> tuple[float, float]:
@@ -59,10 +62,30 @@ def _row(label: str, r: BTResult) -> str:
             f"просадка {r.max_dd_pct:.2f}% · побед {r.winrate:.0%}")
 
 
+def _validate(candles, interval, assumptions, max_dd):
+    """backtest.prepare separately validates OHLC consistency and missing bars."""
+    from .engine import INTERVAL_MIN
+    minutes = INTERVAL_MIN.get(interval)
+    if not minutes:
+        raise ValueError("Неизвестный интервал свечей")
+    step = minutes * 60_000
+    if not math.isclose(assumptions.bars_per_year, 365 * 1440 / minutes):
+        raise ValueError("Параметры волатильности не соответствуют интервалу свечей")
+    if not 0 < max_dd <= 100:
+        raise ValueError("Проверьте лимит просадки")
+    if candles[1].ts - candles[0].ts != step or candles[0].ts % step:
+        raise ValueError("История не соответствует интервалу свечей")
+    if any(not isinstance(b.ts, int) or b.ts < 0 or not math.isfinite(b.volume) or b.volume <= 0 for b in candles):
+        raise ValueError("В истории есть некорректное время или отсутствует объём торгов")
+    if candles[-1].ts + step > time.time() * 1000:
+        raise ValueError("Последняя свеча ещё не закрыта")
+
+
 def run(candles: list[Candle], symbol: str, interval: str, assumptions: Assumptions, max_dd: float) -> dict:
     """Отдельный виртуальный счёт на каждое окно, без переноса позиций и капитала."""
     if len(candles) < backtest.WARMUP + 3 * MIN_BARS:
         raise ValueError(f"Для /lab нужно минимум {backtest.WARMUP + 3 * MIN_BARS} закрытых свечей")
+    _validate(candles, interval, assumptions, max_dd)
     frames = backtest.prepare(candles, symbol)
     split = 2 * len(frames) // 3
     trials, winner = select(frames[:split], assumptions, max_dd)
@@ -73,16 +96,23 @@ def run(candles: list[Candle], symbol: str, interval: str, assumptions: Assumpti
     digest = hashlib.sha256()
     for bar in candles:
         digest.update(f"{bar.ts},{bar.open},{bar.high},{bar.low},{bar.close},{bar.volume}\n".encode())
-    report = dict(version=1, interval=interval, bars=len(candles), history_sha256=digest.hexdigest(),
+    walk = evaluate(candles, frames, symbol, assumptions, max_dd)
+    report = dict(version=2, walk=walk, interval=interval, bars=len(candles), history_sha256=digest.hexdigest(),
                   first_ts=candles[0].ts, second_window_ts=frames[split // 2].bar.ts,
                   holdout_ts=holdout[0].bar.ts, last_ts=holdout[-1].bar.ts,
                   assumptions=asdict(assumptions), max_dd=max_dd, min_trades=MIN_TRADES,
                   trials=[asdict(t) for t in trials], baseline=asdict(baseline), selected=None)
     timeframe = f"{interval} мин" if interval.isdigit() else interval
     lines = [f"🔬 {symbol} · {timeframe} · {len(trials)} вариантов",
-             f"На сторону {assumptions.fee_bps:g} б.п. комиссии и {assumptions.slip_bps:g} б.п. проскальзывания. Без фандинга.",
-             f"Проверка на свечах {start:%d.%m.%y %H:%M} — {end:%d.%m.%y %H:%M} UTC",
-             _row("Все режимы", baseline)]
+             f"На сторону {assumptions.fee_bps:g} б.п. комиссии и {assumptions.slip_bps:g} б.п. проскальзывания. Без фандинга."]
+    if walk["windows"]:
+        lines.append("Три последовательные проверки с повторным отбором")
+        for code, label in (("base", "База"), ("filtered", "Отбор"), ("trend", "Тренд MA50")):
+            row = walk["totals"][code]
+            text = f"{row['ret_pct']:+.3f}% · сделок {row['trades']}" if row["trades"] else "нет сделок"
+            lines.append(f"{label} · {text}")
+    lines.extend((f"Проверка на свечах {start:%d.%m.%y %H:%M} — {end:%d.%m.%y %H:%M} UTC",
+                  _row("Все режимы", baseline)))
     if winner is None:
         lines.append(f"Нет кандидата с прибылью, просадкой ниже {max_dd:g}% и ≥{MIN_TRADES} сделками "
                      "в каждом из двух окон отбора.")
@@ -99,9 +129,10 @@ def run(candles: list[Candle], symbol: str, interval: str, assumptions: Assumpti
         lines.append(_row("Расходы ×2", stress))
         if normal.trades < MIN_TRADES:
             lines.append("Для вывода мало сделок.")
-        elif min(normal.ret_pct, stress.ret_pct) <= 0 or max(normal.max_dd_pct, stress.max_dd_pct) >= max_dd:
+        elif (not greater(min(normal.ret_pct, stress.ret_pct), 0)
+              or not greater(max_dd, max(normal.max_dd_pct, stress.max_dd_pct))):
             lines.append("Проверка доходности или просадки не пройдена.")
-        elif regimes == BASE or normal.ret_pct <= baseline.ret_pct:
+        elif regimes == BASE or not greater(normal.ret_pct, baseline.ret_pct):
             lines.append("Улучшение относительно базовой стратегии не подтверждено.")
         else:
             lines.append("На этом периоде доходность выше базовой. Нужна проверка на новых данных.")

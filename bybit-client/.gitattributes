@@ -1,0 +1,2 @@
+# Preserve upstream formatting as produced by go mod vendor.
+vendor/** linguist-vendored -whitespace

@@ -63,6 +63,7 @@
     wakeLock = null,
     toastTimer;
   const paper = () => me?.mode === "paper";
+  const personal = () => me?.personal_demo === true;
 
   async function api(path, body) {
     if (!tg?.initData) throw Error("Откройте приложение из Telegram.");
@@ -161,6 +162,7 @@
     { id: "calc", t: "Калькулятор позиции", i: "calc", c: "trade", k: "риск стоп объём размер" },
     { id: "alerts", t: "Оповещения о цене", i: "bell", c: "trade", k: "алерт уведомление цена" },
     { id: "pulse", t: "Пульс рынка", i: "pulse", c: "analytics", k: "лидеры роста падения объём фандинг" },
+    { id: "desk", t: "Анализ агентов", i: "robot", c: "analytics", k: "анализ пары сигналы агенты" , go: "desk" },
     { id: "assets", t: "Активы", i: "wallet", c: "analytics", k: "баланс позиции история", go: "account" },
     { id: "export", t: "Экспорт сделок", i: "export", c: "analytics", k: "csv выгрузка история" },
     { id: "report", t: "Отчёт в чат", i: "report", c: "analytics", k: "сводка капитал" },
@@ -174,7 +176,8 @@
     { id: "about", t: "О приложении", i: "info", c: "help", k: "версия сборка" },
   ];
   const byId = Object.fromEntries(SERVICES.map((s) => [s.id, s]));
-  const available = (s) => (!s.go || hasScreen(s.go)) && !(s.paper && me && !paper());
+  const operatorOnly = new Set(["autopilot", "missions", "alerts", "export", "report", "notifications", "keys", "transfer", "convert"]);
+  const available = (s) => (!personal() || !operatorOnly.has(s.id)) && (!s.go || hasScreen(s.go)) && !(s.paper && me && !paper());
 
   // ---------- оболочка слоя ----------
   function mount() {
@@ -251,6 +254,14 @@
   const ALIAS = { security: ["profile", { tab: "security" }], settings: ["profile", { tab: "general" }] };
   async function open(id, opts = {}) {
     mount();
+    if (operatorOnly.has(id)) {
+      try {
+        await loadMe();
+      } catch (e) {
+        return toast(e.message);
+      }
+      if (personal()) return toast("Раздел недоступен в личном демо-счёте");
+    }
     if (ALIAS[id]) [id, opts] = [ALIAS[id][0], { ...ALIAS[id][1], ...opts }];
     if (id !== "services" && byId[id]?.go) return goApp(byId[id].go);
     if (id === "kill") return goApp("account", () => $("kill")?.click());
@@ -298,16 +309,17 @@
     title: "Услуги",
     async draw() {
       let editing = false;
+      let quick = prefs.quick.filter((id) => !personal() || !operatorOnly.has(id));
       const tile = (s) => {
         const off = s.live && paper();
         return `<button class="svc-tile${off ? " svc-off" : ""}" data-svc="${s.id}">${icon(s.i)}<span>${esc(s.t)}</span>${
           off ? "<em>счёт биржи</em>" : ""
-        }${editing ? `<b class="svc-pick${prefs.quick.includes(s.id) ? " on" : ""}">${icon("star")}</b>` : ""}</button>`;
+        }${editing ? `<b class="svc-pick${quick.includes(s.id) ? " on" : ""}">${icon("star")}</b>` : ""}</button>`;
       };
       const draw = () => {
         const q = ($("svcQuery")?.value || "").toLowerCase().trim();
         const list = SERVICES.filter(available).filter((s) => !q || (s.t + " " + s.k).toLowerCase().includes(q));
-        const fav = prefs.quick.map((id) => byId[id]).filter((s) => s && available(s));
+        const fav = quick.map((id) => byId[id]).filter((s) => s && available(s));
         $("svcGrid").innerHTML =
           CATS.map(([c, name]) => {
             const items = list.filter((s) => s.c === c);
@@ -326,9 +338,9 @@
               (b.onclick = async () => {
                 const id = b.dataset.svc;
                 if (!editing || b.classList.contains("svc-mini")) return open(id);
-                const quick = prefs.quick.includes(id) ? prefs.quick.filter((x) => x !== id) : [...prefs.quick, id];
-                if (quick.length > 8) return toast("Не больше 8 ярлыков");
-                prefs.quick = quick;
+                const next = quick.includes(id) ? quick.filter((x) => x !== id) : [...quick, id];
+                if (next.length > 8) return toast("Не больше 8 ярлыков");
+                quick = next;
                 draw();
               }),
           );
@@ -343,7 +355,7 @@
       $("svcQuery").oninput = draw;
       $("svcEdit").onclick = busy($("svcEdit"), async () => {
         if (editing) {
-          await savePrefs({ quick: prefs.quick });
+          await savePrefs({ quick });
           toast("Избранное сохранено");
         }
         editing = !editing;
@@ -360,20 +372,21 @@
     title: "Центр пользователя",
     async draw(opts) {
       const u = me.user;
-      const name = prefs.nickname || [u.first_name, u.last_name].filter(Boolean).join(" ") || "Оператор";
+      const name = prefs.nickname || [u.first_name, u.last_name].filter(Boolean).join(" ") || (personal() ? "Участник" : "Оператор");
+      const mode = personal() ? "Личный демо-счёт" : { paper: "Демо-счёт", testnet: "Testnet", live: "Реальный счёт" }[me.mode] || me.mode;
       const initials = name.trim().slice(0, 2).toUpperCase();
       const tabs = [
         ["data", "Мои данные"],
         ["security", "Безопасность"],
-        ["params", "Параметры"],
+        ...(personal() ? [] : [["params", "Параметры"]]),
         ["general", "Общее"],
       ];
-      let tab = opts.tab || "data";
+      let tab = tabs.some(([k]) => k === opts.tab) ? opts.tab : "data";
       render(
         "Центр пользователя",
         `<div class="svc-profile"><div class="svc-ava">${
           u.photo_url ? `<img src="${esc(u.photo_url)}" alt="" referrerpolicy="no-referrer">` : esc(initials)
-        }</div><div><h2>${esc(name)}</h2><span class="svc-tag">${{ paper: "Демо-счёт", testnet: "Testnet", live: "Реальный счёт" }[me.mode] || me.mode}</span>${
+        }</div><div><h2>${esc(name)}</h2><span class="svc-tag">${esc(mode)}</span>${
           u.username ? ` <span class="svc-muted">@${esc(u.username)}</span>` : ""
         }</div></div>
         <div class="svc-tabs">${tabs.map(([k, n]) => `<button data-tab="${k}">${n}</button>`).join("")}</div>
@@ -400,15 +413,17 @@
       row("user", "Никнейм", esc(prefs.nickname || me.user.first_name || "—"), 'id="svcNick"') +
       row("id", "Telegram ID", esc(me.user.id), `id="svcCopyId"`, false) +
       (me.exchange?.uid ? row("id", "UID биржи", esc(me.exchange.uid), 'id="svcCopyUid"', false) : "") +
-      row("shield", "Статус счёта", verification(), 'data-open="keys"') +
-      row("export", "Экспорт данных", "CSV в чат", 'data-open="export"') +
+      (personal() ? row("wallet", "Демо-счёт", "Управление", 'data-open="demo"') :
+        row("shield", "Статус счёта", verification(), 'data-open="keys"') +
+        row("export", "Экспорт данных", "CSV в чат", 'data-open="export"')) +
       row("percent", "Мои комиссии", me.exchange?.vip ? esc(me.exchange.vip) : "", 'data-open="fees"') +
-      row("report", "Отчёт в чат", "", 'data-open="report"') +
+      (personal() ? "" : row("report", "Отчёт в чат", "", 'data-open="report"')) +
       `<button class="svc-btn svc-wide" id="svcLogout">${icon("logout")}Закрыть приложение</button>`,
     security: () =>
-      `<h3 class="svc-sub">Доступ</h3>` +
-      row("key", "Ключи биржи", esc(me.key_hint || (paper() ? "демо" : "нет")), 'data-open="keys"') +
-      row("user", "Операторы бота", esc(me.operators), "", false) +
+      (personal() ? "" :
+        `<h3 class="svc-sub">Доступ</h3>` +
+        row("key", "Ключи биржи", esc(me.key_hint || (paper() ? "демо" : "нет")), 'data-open="keys"') +
+        row("user", "Операторы бота", esc(me.operators), "", false)) +
       `<h3 class="svc-sub">Защита средств</h3>` +
       row("lock", "Финансовый PIN", me.pin_set ? "Включён" : "Не настроен", 'data-open="pin"') +
       row("clock", "Журнал действий", "", 'data-open="activity"') +
@@ -471,7 +486,7 @@
       if (paper()) {
         render(
           "Депозит",
-          `<p class="svc-note">Демо-режим: пополнение виртуального счёта USDT. Не прибыль — риск-менеджер учитывает это как ввод средств.</p>
+          `<p class="svc-note">Виртуальные USDT увеличат баланс демо-счёта. Пополнение не учитывается как прибыль.</p>
           <form class="svc-form" id="svcF">${field("Сумма, USDT", "svcAmt", 'inputmode="decimal" required')}
           <div class="svc-chips">${[100, 500, 1000, 5000].map((v) => `<button type="button" data-v="${v}">+${v}</button>`).join("")}</div>
           ${err}<button class="svc-btn svc-accent">Пополнить демо-счёт</button></form>
@@ -519,7 +534,7 @@
       if (paper()) {
         render(
           "Вывод",
-          `<p class="svc-note">Демо-режим: списание с виртуального счёта. Нельзя вывести средства, занятые в позициях.</p>
+          `<p class="svc-note">С демо-счёта можно списать только свободные виртуальные USDT. Реальные деньги не переводятся.</p>
           <form class="svc-form" id="svcF">${field("Сумма, USDT", "svcAmt", 'inputmode="decimal" required')}${pinField()}
           ${err}<button class="svc-btn svc-accent">Списать с демо-счёта</button></form>`,
         );
@@ -818,7 +833,7 @@
     async draw() {
       render(
         "Финансовый PIN",
-        `<p class="svc-note">PIN спрашивается перед выводом, переводом, конвертацией и сбросом демо-счёта. Хранится на сервере только хэшем; 5 ошибок — блокировка на 10 минут.</p>
+        `<p class="svc-note">PIN нужен для ${personal() ? "списания виртуальных USDT и сброса демо-счёта" : "вывода, перевода, конвертации и сброса демо-счёта"}. После 5 ошибок ввод блокируется на 10 минут.</p>
         <form class="svc-form" id="svcF">${me.pin_set ? field("Текущий PIN", "pOld", 'type="password" inputmode="numeric" maxlength="8"') : ""}
         ${field(me.pin_set ? "Новый PIN (пусто — отключить)" : "Новый PIN, 4–8 цифр", "pNew", 'type="password" inputmode="numeric" maxlength="8"')}
         ${err}<button class="svc-btn svc-accent">${me.pin_set ? "Изменить" : "Включить"}</button></form>`,
@@ -886,14 +901,20 @@
           <span class="${a.status === "ok" ? "svc-green" : a.status === "rejected" ? "svc-red" : "svc-muted"}">${esc(a.status)}</span></div>`,
         )
         .join("");
-      render("Журнал действий", `<p class="svc-note">Опасные действия всех операторов: сделки, закрытия, остановки, смена ключей.</p>${list || '<p class="svc-muted">Пока пусто</p>'}`);
+      const note = personal() ? "Действия в вашем личном демо-счёте." : "Здесь видны сделки, закрытия, остановки и смена ключей всех операторов.";
+      render("Журнал действий", `<p class="svc-note">${note}</p>${list || '<p class="svc-muted">Пока пусто</p>'}`);
     },
   };
 
   SCREENS.help = {
     title: "Справка",
     async draw() {
-      const qa = [
+      const qa = personal() ? [
+        ["Как устроен мой счёт?", "У вас отдельный баланс и история сделок. Цены поступают с Bybit, а заявки исполняются в симуляторе. Пополнение и списание меняют только виртуальный баланс."],
+        ["Как проверить идею?", "На главной нажмите «Агенты» для разбора пары. В разделе «Стратегии» проверьте результат на истории. Прошлая доходность не гарантирует будущую прибыль."],
+        ["Зачем финансовый PIN?", "PIN защищает списание виртуальных USDT и сброс счёта. Настройте его в разделе «Безопасность» профиля."],
+        ["Что делает «Аварийная остановка»?", "Она блокирует новые сделки и закрывает позиции в вашем симуляторе. Проверьте состояние счёта в разделе «Активы»."],
+      ] : [
         ["Это реальные деньги?", "Нет, пока сервер в демо-режиме (TRADING_MODE=paper): виртуальный счёт на реальных котировках. Реальная торговля включается только владельцем на сервере."],
         ["Как работает Автотрейдинг?", "Агенты ищут пары по обороту и спреду, а сделки проходят через риск-менеджер: стоп обязателен, размер от стопа, дневные лимиты и аварийная остановка."],
         ["Что такое миссия?", "«Возьми X → сделай Y»: бюджет — максимальный убыток миссии, цель — капитал, к которому ведут агенты. Запуск кнопкой, без ИИ-ключа."],
@@ -914,7 +935,7 @@
         "О приложении",
         `<div class="svc-card"><p>Сборка: <b>${esc(rel)}</b></p><p>Режим: <b>${esc(me.mode)}</b></p>
         <p>Telegram WebApp: ${esc(tg?.version || "—")} · ${esc(tg?.platform || "—")}</p></div>
-        <p class="svc-note">Закрытый торговый терминал для разрешённых Telegram-аккаунтов. Котировки и счёт — через API биржи.</p>`,
+        <p class="svc-note">${personal() ? "Личный демо-счёт с котировками Bybit. Все сделки моделируются без участия реальных средств." : "Закрытый торговый терминал для разрешённых Telegram-аккаунтов. Котировки поступают через API биржи."}</p>`,
       );
     },
   };
@@ -932,6 +953,6 @@
       /* терминал сам покажет экран доступа */
     }
   }
-  window.Services = { open, close, icon, list: () => SERVICES.map(({ id, t }) => ({ id, title: t })) };
+  window.Services = { open, close, icon, list: () => SERVICES.filter(available).map(({ id, t }) => ({ id, title: t })) };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", boot) : boot();
 })();

@@ -12,7 +12,7 @@ concurrency:
 jobs:
   paper-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -45,11 +45,12 @@ jobs:
             tests/terminal_autopilot_consent_age_ui.py
             tests/terminal_autopilot_paper_proof_ui.py
             tests/terminal_autopilot_stop_status_error_ui.py
+            tests/terminal_autopilot_consent_config_ui.py
+            tests/terminal_research_write_deadline_ui.py
+            tests/terminal_autopilot_write_proof_ui.py
+            tests/terminal_autopilot_read_scope_ui.py
+            tests/terminal_research_read_scope_ui.py
           )
-          # The current main can bootstrap CI before the separate PR adds this test.
-          if [[ -f tests/terminal_autopilot_consent_config_ui.py ]]; then
-            suite+=(tests/terminal_autopilot_consent_config_ui.py)
-          fi
           docker run --rm --init --network none --shm-size 1g \
             --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
             --volume "$PWD:/app:ro" --workdir /app \

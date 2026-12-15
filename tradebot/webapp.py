@@ -18,7 +18,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from . import book_stream, terminal, research
 from .desk import committee, funding
 from .engine import INTERVAL_MIN
-from .exchange import BYBIT_DENIED, CandlesUnavailable, denied
+from .exchange import BYBIT_DENIED, EXCHANGE_BUSY, CandlesUnavailable, denied, exchange_unreachable
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -125,10 +125,17 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, personal=False, book_connec
             return response
         except terminal.InputError as e:
             return web.json_response({"error": str(e)}, status=400)
+        except web.HTTPException:
+            raise
+        except json.JSONDecodeError:
+            return web.json_response({"error": "Неверный формат запроса"}, status=400)
         except Exception as e:
             if denied(e):
                 msg = str(e) if isinstance(e, CandlesUnavailable) else BYBIT_DENIED
                 return web.json_response({"error": msg}, status=503)
+            if exchange_unreachable(e):
+                log.warning("api %s: биржа не ответила: %s", request.path, e)
+                return web.json_response({"error": EXCHANGE_BUSY}, status=503)
             log.error("api %s: %s", request.path, type(e).__name__)
             return web.json_response({"error": "Запрос не выполнен. Проверьте соединение и состояние счёта."}, status=500)
 
@@ -147,16 +154,28 @@ def build_app(S, ENG, AGENT, notify, bot_name="", *, personal=False, book_connec
 
     # Только публичные данные биржи. Состояние счёта, сделки и чаты сюда не попадают.
     cache = {}
-    locks = {key: asyncio.Lock() for key in ("market", "chart", "book", "desk", "funding")}
+    locks = {}
+    STALE_OK = 60   # при сбое биржи отдаём последний ответ не старше минуты вместо ошибки
 
     async def cached(kind, key, ttl, fn, *args):
-        async with locks[kind]:
+        # Замок на каждую пару (вид, ключ): график BTC не ждёт загрузки графика ETH.
+        lock = locks.setdefault((kind, key), asyncio.Lock())
+        async with lock:
             item = cache.get((kind, key))
             if item and item[0] > time.monotonic():
                 return item[1]
-            value = await asyncio.to_thread(fn, *args)
+            try:
+                value = await asyncio.to_thread(fn, *args)
+            except Exception as exc:
+                if kind in {"market", "chart", "book"} and item and item[0] + STALE_OK - ttl > time.monotonic() and not denied(exc):
+                    log.warning("%s %s: биржа не ответила (%s), отдаю прошлый ответ", kind, key, exc)
+                    return item[1]
+                raise
             if len(cache) >= 64:
-                cache.pop(next(iter(cache)))
+                old = next(iter(cache))
+                cache.pop(old)
+                if (old_lock := locks.get(old)) is not None and not old_lock.locked():
+                    locks.pop(old, None)
             cache[kind, key] = time.monotonic() + ttl, value
             return value
 

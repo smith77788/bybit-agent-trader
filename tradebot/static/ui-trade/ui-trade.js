@@ -822,7 +822,7 @@
       const done = m && m.status !== "active" ? `<div class="note" style="margin-bottom:10px">Последняя миссия #${esc(m.id)}: ${esc(m.status)} · результат ${moneySigned(m.realized)} USDT</div>` : "";
       box.innerHTML = `${autoRow}${done}<div class="card">
         <h3>Миссия «возьми X → сделай Y»</h3>
-        <div class="quiet" style="margin-top:4px">Бюджет ограничивает расчётный риск. При резком движении цены убыток может быть выше.${state.mode === "paper" ? " Сейчас демо-счёт." : ""}</div>
+        <div class="quiet" style="margin-top:4px">Бюджет ограничивает расчётный риск, но фактический убыток может быть больше. Достижение цели не гарантировано.${state.mode === "paper" ? " Сейчас демо-счёт." : ""}</div>
         <div class="presets">${
           ps.length
             ? ps.map((p) => `<button class="preset" data-preset="${p.budget}:${p.target}"><b>${fmt(p.budget, 0)}$ → ${fmt(p.target, 0)}$</b><small>риск ${fmt(p.budget, 0)} USDT · 7 дней</small></button>`).join("")
@@ -842,7 +842,7 @@
       if (!(budget > 0 && target > budget)) return toast("Цель должна быть больше бюджета", true);
       const ok = await confirmSheet(
         "Запустить миссию?",
-        `Бюджет риска <b style="color:#e9eef0">${fmt(budget, 2)} USDT</b> (максимальный убыток), цель <b style="color:#e9eef0">${fmt(target, 2)} USDT</b>, срок ${fmt(days || 7, 0)} дн. Агенты будут открывать сделки сами.`,
+        `Бюджет риска <b style="color:#e9eef0">${fmt(budget, 2)} USDT</b> (расчётный), цель <b style="color:#e9eef0">${fmt(target, 2)} USDT</b>, срок ${fmt(days || 7, 0)} дн. Агенты будут открывать сделки сами. Фактический убыток может превысить бюджет, а достижение цели не гарантировано.`,
         "Запустить",
       );
       if (!ok) return;
@@ -1147,8 +1147,9 @@
           <button role="tab" data-tab="assets" aria-selected="${tab === "assets"}">Активы</button>
           <button role="tab" data-tab="history" aria-selected="${tab === "history"}">История (${closed.length})</button>
           <button role="tab" data-tab="limits" aria-selected="${tab === "limits"}">Лимиты</button>
+          ${window.TradeStats ? `<button role="tab" data-tab="stats" aria-selected="${tab === "stats"}">Статистика</button>` : ""}
         </div>
-        <div>${tab === "assets" ? assetList(s) : tab === "history" ? history(closed) : limits(s)}</div>`;
+        <div>${tab === "assets" ? assetList(s) : tab === "history" ? history(closed) : tab === "stats" && window.TradeStats ? window.TradeStats.html(api, render, hide) : limits(s)}</div>`;
     }
 
     function missionCard(m) {
@@ -1228,6 +1229,8 @@
       if (b.dataset.tab) {
         tab = b.dataset.tab;
         render();
+      } else if (window.TradeStats && window.TradeStats.click(b, api, render)) {
+        // период статистики (модуль trade-stats)
       } else if (b.dataset.act === "hide") {
         try {
           localStorage.setItem(HIDE_KEY, hidden() ? "0" : "1");

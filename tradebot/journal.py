@@ -17,6 +17,7 @@ class Journal:
             self.db.executescript("""
             create table if not exists kv(k text primary key, v text);
             create table if not exists events(id integer primary key, ts real, kind text, symbol text, data text);
+            create index if not exists events_kind on events(kind, id);
             """)
             self.db.commit()
 

@@ -72,6 +72,21 @@ def prepare(candles: list[Candle], symbol: str) -> list[Frame]:
     return frames
 
 
+@dataclass(frozen=True)
+class Trade:
+    """Закрытая сделка бэктеста: время в мс, цены, итог в USDT после комиссий и в R."""
+    side: str
+    strategy: str
+    regime: str
+    entry_ts: int
+    exit_ts: int
+    entry: float
+    exit: float
+    qty: float
+    pnl: float
+    r: float
+
+
 @dataclass
 class _Position:
     direction: int
@@ -81,6 +96,9 @@ class _Position:
     t1: float
     t2: float
     risk: float
+    ts: int = 0
+    strategy: str = ""
+    regime: str = ""
 
     def exit_price(self, bar: Candle) -> float | None:
         long = self.direction == 1
@@ -107,8 +125,10 @@ def _stats(curve: list[float], rs: list[float], px: list[float], bars_per_year: 
 
 def simulate(frames: list[Frame], risk_pct: float = 0.5, max_pos_pct: float = 20.0,
              fee_bps: float = 5.5, slip_bps: float = 3.0, bars_per_year: float = 8760,
-             *, regimes: tuple[str, ...] | None = None) -> tuple[BTResult, BTResult, BTResult]:
-    """Один независимый счёт. Две половины — срезы той же кривой, сделки по дате выхода."""
+             *, regimes: tuple[str, ...] | None = None,
+             journal: list[Trade] | None = None) -> tuple[BTResult, BTResult, BTResult]:
+    """Один независимый счёт. Две половины — срезы той же кривой, сделки по дате выхода.
+    Если передан journal, в него дописываются закрытые сделки (для отчёта)."""
     if not frames:
         raise ValueError("Нет свечей для моделирования")
     if (not all(math.isfinite(x) and x >= 0 for x in (risk_pct, max_pos_pct, fee_bps, slip_bps))
@@ -131,7 +151,8 @@ def simulate(frames: list[Frame], risk_pct: float = 0.5, max_pos_pct: float = 20
                     and direction * (sig.t1 - entry) > 0):
                 qty = min(cash * risk_pct / 100 * sig.size_mult / per_unit, cash * max_pos_pct / 100 / entry)
                 if qty > 0:
-                    pos = _Position(direction, entry, qty, sig.stop, sig.t1, sig.t2, qty * per_unit)
+                    pos = _Position(direction, entry, qty, sig.stop, sig.t1, sig.t2, qty * per_unit,
+                                    bar.ts, sig.strategy, sig.regime)
                     cash -= entry * qty * cost
 
         mark = cash
@@ -144,6 +165,9 @@ def simulate(frames: list[Frame], risk_pct: float = 0.5, max_pos_pct: float = 20
                 cash += settlement
                 net = settlement - pos.entry * pos.qty * cost
                 trades.append((i, net / pos.risk))
+                if journal is not None:
+                    journal.append(Trade("Buy" if pos.direction == 1 else "Sell", pos.strategy, pos.regime,
+                                         pos.ts, bar.ts, pos.entry, exit_px, pos.qty, net, net / pos.risk))
                 mark = cash
                 pos = None
             else:

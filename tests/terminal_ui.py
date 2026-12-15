@@ -175,6 +175,7 @@ async def check():
             await page.evaluate("loadMarkets()")
             assert await page.locator("[data-order=Buy]").is_enabled()
             await page.unroute("**/*")
+            await page.evaluate("delete window.Telegram")
             await page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
             await page.reload()
             await page.wait_for_selector("#openBot")

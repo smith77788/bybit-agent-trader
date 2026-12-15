@@ -46,8 +46,9 @@ class Engine:
         s.data_dir.mkdir(parents=True, exist_ok=True)
         self.j = Journal(s.data_dir / "journal.sqlite")
         self.risk = RiskManager(s, self.j)
-        self.vault = Vault(self.j)
+        self.vault = Vault(self.j, key="" if s.personal_demo else None)
         self.closed_events: list[dict] = []
+        self.on_exchange = None   # хук: биржа заменена (новые ключи) — market_api переподключает WebSocket
         if not (s.bybit_key and s.bybit_secret) and self.vault.enabled:
             s.bybit_key = self.vault.get("bybit_key") or ""
             s.bybit_secret = self.vault.get("bybit_secret") or ""
@@ -86,6 +87,8 @@ class Engine:
         self.s.bybit_key, self.s.bybit_secret = key, secret
         self.ex = ex
         self.j.log("keys_updated")
+        if self.on_exchange:
+            self.on_exchange(ex)
         return []
 
     # ---------- проверки при запуске

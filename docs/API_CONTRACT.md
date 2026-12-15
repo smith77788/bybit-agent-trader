@@ -85,6 +85,23 @@
 Прогресс и статус миссии приходят в `GET /api/state` (поле `mission` / `mission_full`). Остановка — существующий
 `POST /api/mission/stop`.
 
+### Журнал сделок и статистика — `GET /api/stats?days=N&limit=M` (зона `trade-stats`, `trade_log.register_routes`)
+Только закрытые сделки из журнала. `days` — 1…3650 или не задан (всё время), `limit` — сколько последних сделок (1…200, по умолчанию 50).
+```json
+{"days": 30, "mode": "paper", "note": "…",
+ "stats": {"trades": 5, "wins": 3, "losses": 2, "flat": 0, "winrate_pct": 60.0, "net_pnl": 23.09,
+           "gross_profit": 29.49, "gross_loss": -6.4, "profit_factor": 4.61, "avg_win": 9.83, "avg_loss": -3.2,
+           "expectancy": 4.62, "avg_r": 0.75, "r_trades": 5, "max_dd_usdt": 4.2, "max_dd_pct": 0.43,
+           "max_win_streak": 1, "max_loss_streak": 1, "best": {…}, "worst": {…}, "first_ts": 0, "last_ts": 0,
+           "by_day": [{"period": "2026-12-13", "trades": 1, "wins": 1, "losses": 0, "pnl": 4.9}],
+           "by_week": [{"period": "2026-W50", …}], "by_source": [{"source": "agent", …}]},
+ "recent": [{"id": 1, "symbol": "BTCUSDT", "side": "Buy", "qty": 1, "entry": 100, "exit": 110, "pnl": 9.79,
+             "opened": 0, "closed": 0, "exit_reason": "take_profit", "source": "agent", "reason": "…",
+             "stop": 95, "target": 110, "risk_usdt": 5, "r": 1.96, "mission": null}]}
+```
+`r = pnl / (qty × |entry − stop|)`; если стоп входа не найден, `r`/`risk_usdt` = null и сделка не входит в `avg_r`.
+`max_dd_*` — по кривой реализованного P&L. `source`: signal | autopilot | agent | manual_demo | unknown.
+
 ## Услуги, профиль, настройки (зона `ui-services`, регистрируются из `services_api.register_routes`)
 
 Подпись Telegram проверяет общий middleware. Ошибки — `{"error": "..."}`: `400` ввод, `403` неверный PIN/блокировка,
@@ -109,3 +126,28 @@
 Фронт: `window.Services.open(id, opts)` из `static/services.js` открывает рабочий экран любой услуги
 (`deposit`, `withdraw`, `transfer`, `convert`, `alerts` с `{symbol}`, `calc`, `pulse`, `export`, `report`, `profile`,
 `security`, `settings`, `notifications`, `fees`, `keys`, `pin`, `help`, `about`, `services`).
+
+## Обмен (своп), только non-custodial (зона `swap`, регистрируются из `swap.register_routes`)
+
+Средства пользователя не проходят через проект: котировки и передача — к внешним провайдерам. Ошибки — `{"error": "..."}`
+со статусом `400`. Провайдеры: LI.FI (`kind: dex`, транзакцию подписывает кошелёк пользователя), ChangeNOW и Exolix
+(`kind: instant`, адрес депозита — провайдера). `demo: true` — только когда все провайдеры демо (`SWAP_DEMO=1` или нет ни одного реального).
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/swap/assets` | `{demo, non_custodial, assets: [{code, name, network}], providers: [{id, name, kind, demo}]}` |
+| GET | `/api/swap/quotes?from=&to=&amount=` | `{from, to, amount, demo, quotes: [Quote], unavailable: [{provider, name, error}], ttl, ts}`; `quotes` по убыванию `amount_out`, у первой `best: true`. `Quote = {provider, name, kind: dex|instant, amount_in, amount_out, rate, fee_pct (null — в курсе), network_fee (null — в курсе), gas_usd (газ отправителя, DEX), eta_min, fixed_rate, min_amount, demo, best}` |
+| POST | `/api/swap/prepare` | `{provider, from, to, amount, payout_address, refund_address?}` → `{quote, handoff: {provider, kind, payout_address, refund_address, deposit_address (адрес провайдера, в демо null), deposit_extra_id, order_id, status_url, redirect_url, transaction (DEX: к подписи кошельком), steps, demo}, non_custodial: true}`. Адреса проверяются по формату сети монеты; для `dex` `refund_address` — обязательный кошелёк-отправитель. У `instant` вызов создаёт заявку у провайдера |
+
+Фронт: `window.Swap.open({from, to, amount})` из `static/swap/swap.js`.
+
+## Живые данные Bybit (зона `bybit-api`, регистрируются из `market_api.register_routes`)
+
+Только чтение. Источник — WebSocket Bybit V5 (`tradebot/bybit_ws.py`), при его недоступности — REST.
+Числа тикера — строки Bybit как есть (точность не теряется). Выключить потоки: `BYBIT_WS=0`.
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/market/info?symbol=BTCUSDT` | `{symbol, server_ts, live, ticker, instrument, funding_history, open_interest, long_short, errors?}`. `ticker = {last, mark, index, funding, next_funding_ms, oi, oi_value, bid, ask, spread_bps, change, high, low, turnover, volume, source: ws\|rest}`; `instrument = {tick, qty_step, min_qty, min_notional, max_qty, max_mkt_qty, max_leverage, status}` (`null` — лимит неизвестен); `funding_history = [{ts, rate}]` (24 последних), `open_interest = [{ts, oi}]` (1 ч, 24), `long_short = [{ts, buy, sell}]` (доли аккаунтов, 1 ч, 24). Часть без данных попадает в `errors: {часть: текст}`, остальные отдаются. `live: true` — тикер из WebSocket |
+| GET | `/api/stream/status` | `{enabled, public: {connected, topics, tickers, klines, connects, last_error, last_frame_age_s}, private: {connected, authed, seeded, positions, open_orders, executions} \| null}` — диагностика |
+| WS | `/live-stream` | Пуш тикеров без опроса. Тот же origin; первый кадр `{init: <Telegram initData>, symbols: ["BTCUSDT", ...] (1–20), interval?: "1"\|"5"\|"15"\|"60"\|"240"\|"D"...}`. Сервер шлёт `{type: "tickers", data: {SYM: ticker}, server_ts}` — только изменившиеся пары; при `interval` — `{type: "kline", symbol, interval, bar: {start, end, open, high, low, close, volume, turnover, confirm}}` для первой пары; `{type: "unavailable"}` — поток Bybit прервался (показывайте прочерк, не старую цену). Других команд после первого кадра нет (закрытие 1008). Сессия до 300 с, затем откройте новую с свежей подписью |

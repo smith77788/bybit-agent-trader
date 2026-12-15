@@ -536,6 +536,10 @@ def register_routes(app, S, ENG, AGENT=None, bot=None) -> Services:
         task = app_.get("services_watcher")
         if task:
             task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     app.on_startup.append(start_watcher)
     app.on_cleanup.append(stop_watcher)

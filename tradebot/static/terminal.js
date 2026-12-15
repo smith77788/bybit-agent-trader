@@ -1172,7 +1172,7 @@ function autopilotCycleForm(status) {
   if (status.cycle_control !== true || status.enabled !== false) return "";
   const allowed = ["not_configured", "expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"];
   if (!allowed.includes(status.cycle_session?.status)) return "";
-  return `<details><summary>Новая демо-сессия</summary>
+  return `<details data-autopilot-cycle-details><summary>Новая демо-сессия</summary>
     <form data-autopilot-cycle-form>
       <p class="muted">Сохранение не запускает автотрейд. Лимит считается по плановому стопу; при гэпе потери могут быть больше.</p>
       <label>Цель прибыли, USDT <input name="goal_profit" type="number" step="0.01" min="0.01" max="100000" required></label>
@@ -1284,7 +1284,11 @@ async function loadAutopilotStatus(manual = false) {
         pairs.map(pair => `<button type="button" class="secondary" data-autopilot-pair="${esc(pair)}"
           aria-label="Открыть график ${esc(pair)}">${esc(pair)} ↗</button>`).join("") + "</div>"
       : line("Пары демо-автотрейда", "Пары не получены");
-    target.innerHTML = `<p class="autopilot-state"><b>${title}</b></p>
+    // The 10-second status poll must not wipe a demo-session form the user is filling in:
+    // keep that node (open state, typed values, focus, mobile keyboard) and refresh everything around it.
+    const editing = target.querySelector(":scope > details[data-autopilot-cycle-details]");
+    const keepForm = editing && (editing.open || editing.contains(document.activeElement)) ? editing : null;
+    const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
       ${status.paper_control === true ? autopilotTickLine(status) : ""}
@@ -1292,6 +1296,22 @@ async function loadAutopilotStatus(manual = false) {
       ${status.paper_control === true && autopilotAccountReady() ? autopilotCycleSetupNote(status) + autopilotCycleSummary(status.cycle_session) + autopilotCycleForm(status) : ""}
       ${status.paper_control === true && autopilotAccountReady() ? pairLinks : ""}
       <p class="muted" data-autopilot-readiness>${autopilotReadinessText()}</p>`;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const fresh = [...tpl.content.children].find(node => node.matches("details[data-autopilot-cycle-details]"));
+    if (keepForm && fresh) {
+      const before = [], after = [];
+      let seen = false;
+      for (const node of [...tpl.content.childNodes]) {
+        if (node === fresh) seen = true;
+        else (seen ? after : before).push(node);
+      }
+      for (const node of [...target.childNodes]) if (node !== keepForm) node.remove();
+      keepForm.before(...before);
+      keepForm.after(...after);
+    } else {
+      target.replaceChildren(tpl.content);
+    }
     bindAutopilotCycleForm(target, status);
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
       const pair = button.dataset.autopilotPair;

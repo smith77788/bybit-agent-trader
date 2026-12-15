@@ -55,6 +55,13 @@ async def check(width):
             await page.get_by_text("Новая демо-сессия", exact=True).click()
             form = page.locator("[data-autopilot-cycle-form]")
             await form.locator('[name="goal_profit"]').fill("10")
+            # the periodic status poll must keep the form open with typed values and focus (mobile keyboard)
+            await form.locator('[name="loss_limit"]').focus()
+            await page.evaluate("document.querySelector('[data-autopilot-cycle-details]').dataset.probe = '1'")
+            await page.evaluate("loadAutopilotStatus()")
+            await expect(page.locator("[data-autopilot-cycle-details][data-probe]")).to_have_attribute("open", "")
+            await expect(form.locator('[name="goal_profit"]')).to_have_value("10")
+            assert await page.evaluate("document.activeElement?.name") == "loss_limit"
             await form.locator('[name="loss_limit"]').fill("2")
             await form.get_by_role("button", name="Сохранить демо-сессию").click()
             await expect(page.get_by_text("Готов к следующему циклу", exact=False)).to_be_visible()

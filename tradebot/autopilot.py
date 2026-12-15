@@ -12,6 +12,8 @@ from __future__ import annotations
 from contextlib import closing
 import json
 import logging
+import math
+import os
 import sqlite3
 import time
 from threading import Lock
@@ -31,6 +33,25 @@ POS_PREFIX = "autopilot_sym:"
 TICK_RECEIPT = "autopilot:last_tick"
 
 
+def net_reward_risk(plan, entry, fee_bps):
+    """Expected target/stop payoff net of configured taker fees (not win probability)."""
+    if plan.side not in ("Buy", "Sell"):
+        return None
+    if not all(math.isfinite(v) and v > 0 for v in (entry, plan.stop, plan.t2)):
+        return None
+    if not math.isfinite(fee_bps) or not 0 <= fee_bps < 10_000:
+        return None
+    direction = 1 if plan.side == "Buy" else -1
+    downside = direction * (entry - plan.stop)
+    upside = direction * (plan.t2 - entry)
+    if downside <= 0 or upside <= 0:
+        return None
+    cost = fee_bps / 10_000
+    loss = downside + (entry + plan.stop) * cost
+    reward = upside - (entry + plan.t2) * cost
+    return reward / loss if reward > 0 and math.isfinite(reward / loss) else None
+
+
 class Autopilot:
     def __init__(self, eng, agent):
         self.e = eng
@@ -38,6 +59,7 @@ class Autopilot:
         self.j = eng.j
         self._admission = Lock()
         self._revision = 0
+        self._rank_net = os.getenv("PAPER_AUTOPILOT_RANK_NET") == "1"
 
     def _receipt_path(self):
         # The Engine owns the KV schema. This receipt uses a separate SQLite
@@ -156,16 +178,50 @@ class Autopilot:
                 return finish("no_candidates")
             held = {p.symbol for p in positions}
             analysis_failed = False
+            guard = None
+            if self._rank_net:
+                viable = []
+                for cand in rows:
+                    sym = cand["symbol"]
+                    if sym in held:
+                        continue
+                    with self._admission:
+                        if not self.is_paper() or self._revision != revision:
+                            return finish("control_changed")
+                    try:
+                        checked += 1
+                        analysis = self.e.analyze(sym, with_committee=False)
+                        if analysis.plan is None or analysis.signal is None:
+                            continue
+                        score = net_reward_risk(analysis.plan, analysis.plan.entry, self.e.s.fee_bps)
+                        if score is not None and score >= self.e.s.risk.min_reward_risk:
+                            viable.append((-score, sym, analysis.signal))
+                    except Exception:
+                        analysis_failed = True
+                        log.warning("autopilot: candidate evaluation did not complete")
+                if not viable:
+                    return finish("partial" if analysis_failed else "no_entry")
+                _, selected, signal = min(viable, key=lambda row: row[:2])
+                expected = (signal.symbol, signal.side, signal.strategy, signal.bar_ts)
+
+                def guard(fresh, plan, price):
+                    actual = (fresh.symbol, fresh.side, fresh.strategy, fresh.bar_ts)
+                    score = net_reward_risk(plan, price, self.e.s.fee_bps)
+                    return (self.is_paper() and actual == expected and score is not None
+                            and score >= self.e.s.risk.min_reward_risk)
+
+                rows = [{"symbol": selected}]
             for cand in rows:
                 sym = cand["symbol"]
                 if sym in held:
                     continue
                 admitted = False
                 try:
-                    checked += 1
-                    a = self.e.analyze(sym, with_committee=False)
-                    if not a.plan:
-                        continue
+                    if guard is None:
+                        checked += 1
+                        a = self.e.analyze(sym, with_committee=False)
+                        if not a.plan:
+                            continue
                     # The existing revision fence still governs admission.
                     with self._admission:
                         if not self.is_paper() or self._revision != revision:
@@ -178,7 +234,8 @@ class Autopilot:
                         if any(p.symbol == sym for p in current):
                             continue
                         admitted = True
-                        plan, _ = self.e.execute(sym)
+                        plan, _ = (self.e.execute(sym, entry_rule=guard) if guard is not None
+                                   else self.e.execute(sym))
                         if plan:
                             self.j.set(POS_PREFIX + sym, int(time.time()))
                             self.j.log("autopilot_order", sym, plan=plan.__dict__)

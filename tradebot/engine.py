@@ -188,15 +188,17 @@ class Engine:
                    verdict=a.committee.verdict, rejects=a.rejects, plan=a.plan.__dict__ if a.plan else None)
         return a
 
-    def execute(self, symbol: str) -> tuple[OrderPlan | None, list[str]]:
+    def execute(self, symbol: str, *, entry_rule=None) -> tuple[OrderPlan | None, list[str]]:
         """Исполнить: заново прогоняет анализ и ВСЕ проверки риска на свежих данных, затем ставит ордер."""
+        if entry_rule is not None and (self.s.mode != "paper" or not isinstance(self.ex, PaperExchange)):
+            return None, ["Экспериментальный отбор доступен только на демосчёте"]
         a = self.analyze(symbol)
         if not a.plan:
             return None, a.rejects or [a.note]
         with self.entry_lock:
-            return self._execute(symbol, a)
+            return self._execute(symbol, a, entry_rule=entry_rule)
 
-    def _execute(self, symbol, a):
+    def _execute(self, symbol, a, *, entry_rule=None):
         p = a.plan
         ex = self.ex
         bars, _ = self.closed_candles(symbol)
@@ -222,6 +224,9 @@ class Engine:
             if (not current or current.qty < p.qty or not cap or cap.qty < p.qty or self.ex is not ex
                     or not rules.fresh(bars[-1].ts, step, self.s.risk.max_data_age_min)):
                 raise rules.EntryError(" · ".join(rejects) or "Изменились цена, лимит или данные сигнала")
+            if entry_rule is not None and (self.s.mode != "paper" or not isinstance(ex, PaperExchange)
+                                           or not entry_rule(signal, p, px)):
+                raise rules.EntryError("Выбранный демосигнал или чистое отношение прибыли к риску изменились")
             p.entry, p.notional, p.risk_usdt = px, px * p.qty, cap.loss
             if dispatch:
                 self.claim_signal(symbol, bars[-1].ts)

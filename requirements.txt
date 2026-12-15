@@ -6,3 +6,13 @@ aiohttp==3.14.5
 matplotlib==3.11.2
 cryptography==51.0.1
 faster-whisper==1.2.1
+# Omni-Quant engine (omniquant/)
+uvloop==0.24.0; sys_platform != "win32"
+orjson==3.13.0
+pydantic-settings==2.16.4
+structlog==26.1.0
+aiosqlite==0.22.1
+numpy==2.5.5
+scipy==1.18.1
+pyarrow==26.0.1
+lightgbm==4.7.0

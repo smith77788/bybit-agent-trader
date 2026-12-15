@@ -19,6 +19,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 from . import autopilot, backtest, bt_report, services_api, charts, config, mission_api, research, swap, voice
 from . import trade_log
 from . import market_api
+from . import omniquant_bridge
 from .agents import REGIMES_RU
 from .engine import Engine
 from .exchange import BYBIT_DENIED, EXCHANGE_BUSY, CandlesUnavailable, denied, exchange_unreachable
@@ -34,6 +35,7 @@ ENG: Engine
 AGENT: TraderAgent
 AUTO: autopilot.Autopilot
 APP: Application
+OQ: omniquant_bridge.OmniQuantBridge
 PENDING: dict[str, tuple[str, float]] = {}   # id -> (symbol, время создания)
 
 
@@ -501,7 +503,11 @@ async def _on_button(u: Update, ctx, q):
         await q.edit_message_text("▶️ Остановка снята.")
     elif kind == "kill":
         closed = await run(ENG.kill)
-        await q.edit_message_text(f"🛑 Бот остановлен. Закрыто: {', '.join(closed) or 'позиций не было'}. /resume — включить.")
+        oq_note = ""
+        if OQ.running:   # аварийная остановка касается и движка Omni-Quant (его суб-аккаунт)
+            oq_note = "\n" + await OQ.kill("telegram /kill")
+        await q.edit_message_text(f"🛑 Бот остановлен. Закрыто: {', '.join(closed) or 'позиций не было'}. /resume — включить."
+                                  + oq_note)
     elif kind == "mis":
         b, _, t = arg.partition(":")
         res = await run(AGENT.start_template_mission, float(b), float(t))
@@ -732,7 +738,7 @@ async def job_autopilot(ctx: ContextTypes.DEFAULT_TYPE):
 
 
 def main():
-    global S, ENG, AGENT, AUTO, APP
+    global S, ENG, AGENT, AUTO, APP, OQ
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("apscheduler").setLevel(logging.WARNING)   # без двух строк «Running job» каждую минуту
@@ -754,6 +760,16 @@ def main():
     app.add_handler(CommandHandler("lab", cmd_lab, block=False))
     app.add_handler(CommandHandler("diag", cmd_diag, block=False))
     trade_log.register_bot(app, lambda: ENG, guard)   # /stats, /trades (журнал сделок)
+
+    async def oq_notify(text: str) -> None:
+        for uid in S.allowed_user_ids:
+            try:
+                await APP.bot.send_message(uid, text[:3900], disable_web_page_preview=True)
+            except Exception:
+                log.exception("omniquant notify failed")
+
+    OQ = omniquant_bridge.OmniQuantBridge(S, ENG, oq_notify)
+    omniquant_bridge.register_bot(app, lambda: OQ, guard)   # /oq, /oq unlock, /oq kill
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
@@ -778,6 +794,7 @@ def main():
         trade_log.register_routes(web_app, ENG)  # GET /api/stats — журнал сделок и статистика
         swap.register_routes(web_app, ENG)  # встроенный non-custodial своп (зона swap)
         market_api.register_routes(web_app, S, ENG)  # WebSocket Bybit V5 + /api/market/info (зона bybit-api)
+        omniquant_bridge.register_routes(web_app, OQ)  # GET /api/oq/status — движок Omni-Quant
         app_.bot_data["web"] = await webapp.start_server(web_app, S.port)
         if S.webapp_url:
             try:
@@ -790,13 +807,16 @@ def main():
                                         ("app", "открыть терминал"), ("diag", "проверить подключение"),
                                         ("stats", "статистика сделок"), ("trades", "журнал сделок"),
                                         ("auto", "автоторговля on/off"), ("app", "открыть терминал"),
-                                        ("kill", "аварийная остановка")])
+                                        ("oq", "движок Omni-Quant"), ("kill", "аварийная остановка")])
         for uid in S.allowed_user_ids:
             try:
                 await app_.bot.send_message(uid, f"🤖 Бот {webapp.release()} запущен. {MODE_RU[S.mode]}. /app · /diag · /help")
             except Exception:
                 log.exception("hello failed")
+        await OQ.start()   # движок Omni-Quant в том же event loop; режим выводится из TRADING_MODE
+
     async def bye(app_):
+        await OQ.stop()
         # Корректно останавливаем Mini App сервер: фоновые задачи (оповещения и т.п.) завершаются,
         # а не «Task was destroyed but it is pending» при каждом перезапуске.
         runner = app_.bot_data.get("web")

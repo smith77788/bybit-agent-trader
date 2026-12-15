@@ -62,6 +62,9 @@ class FakeExchange:
         self.placed: list[str] = []
         self.exec_seq = 0
         self.cancel_all_calls: list[str] = []
+        self.linear_offset = D(0)                  # simulates ADL / liquidation outside our orders
+        self.wallet_override: WalletSnapshot | None = None
+        self.usdt = D(10_000)
         if state_file and state_file.exists():
             data = json.loads(state_file.read_text())
             self.orders = data["orders"]
@@ -195,14 +198,16 @@ class FakeExchange:
         return total
 
     async def positions(self) -> list[PositionSnapshot]:
-        size = self.net_position("linear")
+        size = self.net_position("linear") + self.linear_offset
         if size == 0:
             return []
         return [PositionSnapshot(Category.LINEAR, "ETHUSDT", size, D("3001.5"), D("3001.5"))]
 
     async def wallet(self) -> WalletSnapshot:
+        if self.wallet_override is not None:
+            return self.wallet_override
         return WalletSnapshot(D(10_000), D(8_000), D("0.01"), D("0.005"),
-                              {"USDT": D(10_000), "ETH": self.net_position("spot")})
+                              {"USDT": self.usdt, "ETH": self.net_position("spot")})
 
     async def instruments(self, category):
         return [SPOT] if category is Category.SPOT else [PERP]

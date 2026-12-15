@@ -282,19 +282,19 @@ class Executor:
                 return True
             try:
                 await self._aggressive(c, leg, leg.side.opposite, qty, purpose, 2000, 200.0)
-            except (ExchangeError, FatFingerError) as exc:
+            except (ExchangeError, FatFingerError, TradingLockedError) as exc:
                 log.error("unwind_leg_error", symbol=inst.symbol, error=str(exc))
                 await asyncio.sleep(0.1)
         self.refresh_leg(c, leg)
         held = leg.filled_qty - leg.exit_filled_qty
         return floor_to(held, inst.step) < inst.min_qty
 
-    async def _emergency_unwind(self, c: Cycle, reason: str) -> None:
+    async def _emergency_unwind(self, c: Cycle, reason: str, purpose: Purpose = Purpose.UNWIND) -> None:
         if c.state is not CycleState.EMERGENCY_UNWIND:
             await self.store.transition(c, CycleState.EMERGENCY_UNWIND, reason)
         await self.store.risk_event("UNWIND", "critical", {"cycle_id": c.cycle_id, "reason": reason})
         await self.alert("critical", f"Emergency Unwind {c.cycle_id}", {"reason": reason, "strategy": c.strategy})
-        results = await asyncio.gather(*(self._flatten_leg(c, leg, Purpose.UNWIND) for leg in c.legs))
+        results = await asyncio.gather(*(self._flatten_leg(c, leg, purpose) for leg in c.legs))
         await self._finalise_pnl(c)
         if all(results):
             await self.store.transition(c, CycleState.CLOSED, f"unwound: {reason}")
@@ -315,7 +315,7 @@ class Executor:
                 if all(results):
                     await self.store.transition(c, CycleState.CLOSED, reason)
                     return
-            await self._emergency_unwind(c, reason)
+            await self._emergency_unwind(c, reason, purpose)
 
     async def reduce(self, c: Cycle, fraction: Decimal, reason: str) -> None:
         """Proportionally shrink both legs of a hedged cycle (margin guard)."""

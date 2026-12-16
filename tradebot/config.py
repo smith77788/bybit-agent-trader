@@ -86,6 +86,9 @@ class Settings:
     symbols: list[str] = field(default_factory=lambda: ["BTCUSDT", "ETHUSDT"])
     interval: str = "60"                  # минуты свечи Bybit: 15, 60, 240, D
     scan_every_min: int = 60
+    # Направленные авто-входы старого бота (демо-автотрейд, миссии, автоскан). В проде выключены
+    # (LEGACY_DIRECTIONAL=0): новые сделки открывает только дельта-нейтральный Omni-Quant.
+    legacy_directional: bool = True
     autotrade: bool = False               # False = бот присылает сигнал и ждёт кнопку «Исполнить»
     paper_start_equity: float = 1000.0
     fee_bps: float = 5.5                  # taker-комиссия Bybit linear, б.п. на сторону
@@ -152,6 +155,7 @@ def load(env_file: str | os.PathLike = ".env") -> Settings:
         symbols=_list("SYMBOLS", "BTCUSDT,ETHUSDT"),
         interval=os.environ.get("INTERVAL", "60"),
         scan_every_min=_i("SCAN_EVERY_MIN", 60),
+        legacy_directional=os.environ.get("LEGACY_DIRECTIONAL", "0") == "1",
         autotrade=os.environ.get("AUTOTRADE", "0") == "1",
         paper_start_equity=_f("PAPER_START_EQUITY", 1000.0),
         fee_bps=_f("FEE_BPS", 5.5),

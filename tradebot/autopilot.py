@@ -219,7 +219,7 @@ class Autopilot:
 
         def run():
             nonlocal candidates, checked
-            if not cfg["enabled"]:
+            if not cfg["enabled"] or not self.e.s.legacy_directional:
                 return finish("disabled")
             if self._cycle_invalid or (self._managed_cycles and cycle_spec is None):
                 return finish("disabled")
@@ -306,8 +306,9 @@ class Autopilot:
                         if plan:
                             self.j.set(POS_PREFIX + sym, int(time.time()))
                             self.j.log("autopilot_order", sym, plan=plan.__dict__)
-                            msgs.append(f"🛰 Демо-автотрейд открыл {sym}: {'LONG' if plan.side == 'Buy' else 'SHORT'} "
-                                        f"{plan.qty:g}, стоп {plan.stop:g}, риск {plan.risk_usdt:.2f} USDT")
+                            msgs.append(f"🛰 Демо-автотрейд (направленный, бумага) открыл {sym}: "
+                                        f"{'LONG' if plan.side == 'Buy' else 'SHORT'} {plan.qty:g} шт. "
+                                        f"по ~{plan.entry:g}, стоп {plan.stop:g}, риск {plan.risk_usdt:.2f} USDT")
                             return finish("recorded_order")
                 except Exception:
                     log.warning("autopilot: candidate evaluation did not complete")

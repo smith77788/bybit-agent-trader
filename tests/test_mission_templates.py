@@ -82,3 +82,22 @@ def test_mission_api_presets_filtered(settings):
     # пресеты фильтруются по лимиту бюджета
     allowed = [p for p in mission_api.PRESETS if p["budget"] <= ag.s.mission_max_budget]
     assert {p["budget"] for p in allowed} == {5, 10}
+
+
+def test_legacy_directional_off_blocks_missions(settings, monkeypatch):
+    """В проде (LEGACY_DIRECTIONAL=0) старый бот не открывает направленных сделок."""
+    import dataclasses
+    s = dataclasses.replace(settings, legacy_directional=False)
+    ex = Ex2(synth(drift=0.0, vol=0.004))
+    ag = TraderAgent(Engine(s, ex))
+    assert "Omni-Quant" in ag.start_template_mission(10, 100)["error"]
+    assert ag.mission_drive() == []
+    assert ex.positions() == []
+
+
+def test_load_defaults_legacy_directional_off(monkeypatch, tmp_path):
+    from tradebot import config
+    monkeypatch.delenv("LEGACY_DIRECTIONAL", raising=False)
+    assert config.load(tmp_path / "none.env").legacy_directional is False
+    monkeypatch.setenv("LEGACY_DIRECTIONAL", "1")
+    assert config.load(tmp_path / "none.env").legacy_directional is True

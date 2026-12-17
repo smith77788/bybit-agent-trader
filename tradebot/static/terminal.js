@@ -1308,6 +1308,11 @@ async function loadAutopilotStatus(manual = false) {
     const sessionId = status.cycle_session?.spec?.id;
     const sameCycleSession = autopilotStatusProof === proof && typeof sessionId === "string" &&
       sessionId !== "" && autopilotStatus?.cycle_session?.spec?.id === sessionId;
+    const previousCycle = autopilotStatus?.cycle_session;
+    const sameCycleDraftScope = autopilotStatusProof === proof &&
+      previousCycle?.status === status.cycle_session?.status &&
+      (sameCycleSession || (status.cycle_session?.status === "not_configured" &&
+        sessionId == null && previousCycle?.spec?.id == null));
     const openCycles = new Set(sameCycleSession
       ? [...target.querySelectorAll("[data-paper-cycle-row][open]")].map(row => row.dataset.paperCycleRow)
       : autopilotCycleReading && autopilotCycleReading.proof === proof && autopilotCycleReading.sessionId === sessionId
@@ -1332,7 +1337,8 @@ async function loadAutopilotStatus(manual = false) {
     // The 10-second status poll must not wipe a demo-session form the user is filling in:
     // keep that node (open state, typed values, focus, mobile keyboard) and refresh everything around it.
     const editing = target.querySelector(":scope > details[data-autopilot-cycle-details]");
-    const keepForm = editing && (editing.open || editing.contains(document.activeElement)) ? editing : null;
+    const hasDraft = editing && (editing.open || editing.contains(document.activeElement));
+    const keepForm = hasDraft && sameCycleDraftScope ? editing : null;
     const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
@@ -1356,6 +1362,8 @@ async function loadAutopilotStatus(manual = false) {
       keepForm.after(...after);
     } else {
       target.replaceChildren(tpl.content);
+      if (hasDraft && fresh && !sameCycleDraftScope)
+        toast("Демо-сессия изменилась. Проверьте настройки новой сессии.");
     }
     for (const row of target.querySelectorAll("[data-paper-cycle-row]")) {
       if (openCycles.has(row.dataset.paperCycleRow)) row.open = true;

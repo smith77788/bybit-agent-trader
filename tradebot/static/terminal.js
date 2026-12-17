@@ -1160,9 +1160,16 @@ function autopilotCycleSummary(session) {
   if (!Array.isArray(session.cycles) || !Number.isInteger(session.spec?.max_cycles))
     return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
   const good = session.cycles.filter(c => c && Number.isInteger(c.cycle) && c.cycle > 0);
-  const closed = good.filter(c => c.state === "closed" && Number.isFinite(c.pnl));
-  const total = closed.reduce((sum, c) => sum + c.pnl, 0);
+  const closed = good.filter(c => c.state === "closed");
+  const recorded = closed.filter(c => Number.isFinite(c.pnl));
+  const total = recorded.reduce((sum, c) => sum + c.pnl, 0);
   const amount = v => (v > 0 ? "+" : "") + v.toFixed(2) + " USDT";
+  // A close can be visible before its receipt is complete. A subtotal is
+  // not the session result, and a session with no recorded result is not flat.
+  const pnlSummary = !closed.length ? "P&L: ещё нет закрытых циклов"
+    : !recorded.length || !Number.isFinite(total) ? "P&L: не подтверждён"
+    : recorded.length < closed.length ? `P&L неполный: ${amount(total)} по ${recorded.length} из ${closed.length}`
+    : "P&L: " + amount(total);
   const exit = new Map([["stop", "Стоп"], ["take_profit", "Цель сделки"], ["manual", "Закрыт вручную"]]);
   const rows = good.slice(-12).reverse().map(c => {
     const pnl = c.state === "closed" && Number.isFinite(c.pnl) ? amount(c.pnl) : "Итог не записан";
@@ -1173,7 +1180,7 @@ function autopilotCycleSummary(session) {
   }).join("");
   const hidden = good.length > 12 ? "<p class=\"muted\">Показаны 12 последних циклов.</p>" : "";
   return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
-    <p class="muted">Закрыто: ${closed.length} / ${session.spec.max_cycles} · P&amp;L: ${esc(amount(total))}</p>
+    <p class="muted">Закрыто: ${closed.length} / ${session.spec.max_cycles} · ${esc(pnlSummary)}</p>
     ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
 }
 

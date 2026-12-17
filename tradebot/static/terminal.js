@@ -1169,9 +1169,17 @@ function autopilotCycleSummary(session) {
     ["invalid_config", "Сессия не настроена"], ["not_configured", "Сессия ещё не создана"],
   ]);
   const label = labels.get(session.status) || "Состояние не подтверждено";
-  if (!Array.isArray(session.cycles) || !Number.isInteger(session.spec?.max_cycles))
-    return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
-  const good = session.cycles.filter(c => c && Number.isInteger(c.cycle) && c.cycle > 0);
+  if (!session.spec) return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
+  const maxCycles = session.spec.max_cycles;
+  const good = session.cycles;
+  // The Paper ledger returns one consecutive row per cycle; only its last
+  // row may still be open. A malformed snapshot cannot prove a count or P&L.
+  if (!Number.isInteger(maxCycles) || maxCycles < 1 || maxCycles > 100 ||
+      !Array.isArray(good) || good.length > maxCycles ||
+      !good.every((row, i) => row?.cycle === i + 1 &&
+        (row.state === "closed" || (row.state === "open" && i === good.length - 1))))
+    return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
+      <p class="muted">История циклов не подтверждена.</p></section>`;
   const closed = good.filter(c => c.state === "closed");
   const recorded = closed.filter(c => Number.isFinite(c.pnl));
   const total = recorded.reduce((sum, c) => sum + c.pnl, 0);
@@ -1192,7 +1200,7 @@ function autopilotCycleSummary(session) {
   }).join("");
   const hidden = good.length > 12 ? "<p class=\"muted\">Показаны 12 последних циклов.</p>" : "";
   return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
-    <p class="muted">Закрыто: ${closed.length} / ${session.spec.max_cycles} · ${esc(pnlSummary)}</p>
+    <p class="muted">Закрыто: ${closed.length} / ${maxCycles} · ${esc(pnlSummary)}</p>
     ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
 }
 

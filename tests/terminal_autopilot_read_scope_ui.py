@@ -238,6 +238,21 @@ async def check_cycle_totals(width):
                 rows.append({"cycle": 3, "state": "open", "symbol": "ETHUSDT", "entry": 50})
                 await page.evaluate("loadAutopilotStatus()")
                 await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
+                valid = [dict(row) for row in rows]
+                for invalid in (
+                    [valid[0], {**valid[0], "pnl": 9.0}, valid[1]],
+                    [valid[0], {**valid[1], "cycle": 7}],
+                    [valid[0], {**valid[1], "state": "pending"}],
+                    [valid[0], valid[2], {**valid[2], "cycle": 4}],
+                ):
+                    rows[:] = invalid
+                    await page.evaluate("loadAutopilotStatus()")
+                    await expect(region.get_by_text("История циклов не подтверждена.", exact=True)).to_be_visible()
+                    await expect(region.get_by_text("Закрыто:", exact=False)).to_have_count(0)
+                    await expect(region.locator("summary")).to_have_count(0)
+                rows[:] = valid
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 assert not writes and not errors and not engine.ex.positions()
                 print(f"OK {width}px Paper cycles distinguish incomplete P&L from a confirmed zero")

@@ -89,12 +89,110 @@ async def check(width, outcome):
                 await browser.close()
 
 
+async def check_settled(width, outcome):
+    """A rendered report and its history must retire when the proof changes."""
+    with TemporaryDirectory() as root:
+        app, engine, _ = terminal_app(Path(root))
+        async with TestServer(app) as server, async_playwright() as pw:
+            url = str(server.make_url("/"))
+            browser = await pw.chromium.launch(executable_path=os.environ["CHROME_BIN"])
+            page = await browser.new_page(viewport={"width": width, "height": 790}, is_mobile=True, has_touch=True)
+            page.set_default_timeout(4000)
+            old, new = header(42)["X-Init-Data"], header(43)["X-Init-Data"]
+            old_report, new_report = reading("BTCUSDT"), reading("BTCUSDT")
+            old_report["report"]["summary"] = "fixture\nOLD_SETTLED_REPORT\n"
+            new_report["report"]["summary"] = "fixture\nNEW_SETTLED_REPORT\n"
+            old_report["previous"] = [reading("BTCUSDT")]
+            reads, writes, errors = [], [], []
+            requested, release = asyncio.Event(), asyncio.Event()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            async def route(r):
+                request = r.request
+                if request.url.startswith("https://telegram.org/"):
+                    return await r.fulfill(content_type="application/javascript", body=
+                        "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(old) + "}}")
+                if not request.url.startswith(url):
+                    return await r.abort()
+                if request.method != "GET":
+                    writes.append(request.url)
+                    return await r.abort()
+                if request.url.endswith("/api/autopilot"):
+                    return await r.fulfill(json={"paper_control": True, "enabled": False,
+                                                "scan_top": 5, "orders_today": 0, "max_orders_per_day": 10})
+                if not request.url.endswith("/api/lab"):
+                    return await r.continue_()
+                proof = (await request.all_headers())["x-init-data"]
+                reads.append(proof)
+                if proof == old:
+                    return await r.fulfill(json=old_report)
+                assert proof == new
+                requested.set()
+                await release.wait()
+                if outcome == "denied":
+                    return await r.fulfill(status=403, json={"error": "synthetic denial"})
+                return await r.fulfill(json=new_report)
+
+            try:
+                await page.route("**/*", route)
+                await page.goto(url)
+                await page.click("body > nav [data-go=lab]")
+                await page.locator("#labResearch > summary").click()
+                result, history = page.locator("#result"), page.locator("#labHistory")
+                await expect(result).to_contain_text("OLD_SETTLED_REPORT")
+                await expect(history.locator("button")).to_have_count(2)
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(result).to_contain_text("OLD_SETTLED_REPORT")
+                assert reads == [old]
+                if outcome == "restore":
+                    await page.evaluate("async () => {Telegram.WebApp.initData = ''; await loadAutopilotStatus();}")
+                    await expect(result).to_be_empty()
+                    await expect(history.locator("button")).to_have_count(0)
+                    assert reads == [old]
+                if outcome == "history":
+                    # Tap an already-rendered history action before timer/focus detection.
+                    await page.evaluate("""proof => {
+                        Telegram.WebApp.initData = proof;
+                        document.querySelector('#labHistory button:nth-child(2)').click();
+                    }""", new)
+                elif outcome == "reselect":
+                    await page.evaluate("""proof => {
+                        Telegram.WebApp.initData = proof;
+                        navigation("lab");
+                    }""", new)
+                else:
+                    await page.evaluate("""async proof => {
+                        Telegram.WebApp.initData = proof;
+                        await loadAutopilotStatus();
+                    }""", new)
+                await expect(result).not_to_contain_text("OLD_SETTLED_REPORT")
+                await expect(history.locator("button")).to_have_count(0)
+                await asyncio.wait_for(requested.wait(), 2)
+                release.set()
+                if outcome == "denied":
+                    await expect(page.locator("#gate")).to_be_visible()
+                    await expect(result).not_to_contain_text("OLD_SETTLED_REPORT")
+                else:
+                    await expect(result).to_contain_text("NEW_SETTLED_REPORT")
+                    await expect(page.locator("#gate")).to_be_hidden()
+                assert reads == [old, new]
+                assert not writes and not errors and not engine.ex.positions()
+            finally:
+                release.set()
+                await browser.close()
+
+
 async def main():
     for width, outcome in ((320, "403"), (390, "success"), (430, "disconnect"), (1280, "same"), (390, "lost")):
         if os.getenv("RESEARCH_SCOPE_CASE") not in (None, outcome):
             continue
         await check(width, outcome)
         print(f"OK {width}px, {outcome}, no writes")
+    for width, outcome in ((320, "settled"), (390, "denied"), (430, "restore"), (320, "history"), (430, "reselect")):
+        if os.getenv("RESEARCH_SCOPE_CASE") not in (None, outcome):
+            continue
+        await check_settled(width, outcome)
+        print(f"OK {width}px, settled {outcome}, no writes")
 
 
 if __name__ == "__main__":

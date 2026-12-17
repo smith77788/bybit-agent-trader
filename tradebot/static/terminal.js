@@ -993,9 +993,20 @@ function autopilotAccountStale() {
   const age = Date.now() - lastState;
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
 }
+function autopilotMalformedLimits(status) {
+  if (!status) return false;
+  // Older responses may omit the detail fields; malformed values that
+  // are present cannot count as an observed Start configuration.
+  return ["max_positions", "min_turnover_musd", "max_spread_bps"].some(key => {
+    if (!Object.prototype.hasOwnProperty.call(status, key)) return false;
+    const value = status[key];
+    return !Number.isFinite(value) || value < 0 ||
+      (key === "max_positions" && !Number.isSafeInteger(value));
+  });
+}
 function autopilotStartBlocked() {
   return !autopilotAccountReady() || autopilotAccountStale() || !!(account.halted || account.paused)
-    || autopilotCycleStartBlocked(autopilotStatus);
+    || autopilotMalformedLimits(autopilotStatus) || autopilotCycleStartBlocked(autopilotStatus);
 }
 function autopilotPairs(status) {
   const positions = status?.positions;
@@ -1026,6 +1037,8 @@ function autopilotReadinessText() {
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
   if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
   const status = autopilotStatus;
+  if (status?.enabled === false && autopilotMalformedLimits(status))
+    return "Некорректные настройки демо-автотрейда. Обновите статус перед запуском.";
   if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
     return "Сначала сохраните новую демо-сессию. Запустить её можно отдельно.";
   if (status?.paper_control === true && status.enabled === true) {

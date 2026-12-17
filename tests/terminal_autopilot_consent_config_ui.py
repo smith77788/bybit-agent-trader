@@ -60,6 +60,26 @@ async def check(width):
                 await page.wait_for_function("!document.querySelector('#sheet').open")
                 assert posted == [], f"Start sent under changed {key}: {posted}"
                 await expect(page.locator("#toast")).to_contain_text("Настройки демо-автотрейда изменились")
+            # A malformed observed parameter is not a valid Start snapshot.
+            await toggle.click()
+            good_spread = limits["max_spread_bps"]
+            limits["max_spread_bps"] = None
+            await page.evaluate("loadAutopilotStatus()")
+            assert await toggle.is_disabled(), "malformed spread allowed Start"
+            assert not await page.locator("#sheet").is_visible()
+            assert posted == []
+            await expect(page.locator("[data-autopilot-readiness]")).to_contain_text(
+                "Некорректные настройки демо-автотрейда"
+            )
+            for key, value in [("max_positions", 1.5), ("min_turnover_musd", "50"), ("max_spread_bps", -1)]:
+                original = limits[key]
+                limits[key] = value
+                await page.evaluate("loadAutopilotStatus()")
+                assert await toggle.is_disabled(), key
+                limits[key] = original
+            limits["max_spread_bps"] = good_spread
+            await page.evaluate("loadAutopilotStatus()")
+            await expect(toggle).to_be_enabled()
             await toggle.click()
             orders_today += 1
             await page.evaluate("loadAutopilotStatus()")
@@ -67,8 +87,9 @@ async def check(width):
             await expect(toggle).to_have_text("Остановить демо-автотрейд")
             assert posted == [{"enabled": True}]
             await toggle.click()
-            limits["max_positions"] += 1
+            limits["max_positions"] = "invalid"
             await page.evaluate("loadAutopilotStatus()")
+            await expect(toggle).to_be_enabled()
             await page.locator("#autopilotConfirm").click()
             await expect(toggle).to_have_text("Запустить демо-автотрейд")
             assert posted == [{"enabled": True}, {"enabled": False}]

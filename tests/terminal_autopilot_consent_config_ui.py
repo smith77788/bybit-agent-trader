@@ -21,6 +21,7 @@ async def check(width):
             page = await browser.new_page(viewport={"width": width, "height": 820}, is_mobile=width < 600)
             page.set_default_timeout(3600)
             enabled, posted, errors = False, [], []
+            stop_post_recorded = asyncio.Event()
             limits = {"scan_top": 8, "max_positions": 3, "max_orders_per_day": 6,
                       "min_turnover_musd": 2, "max_spread_bps": 10}
             orders_today = 0
@@ -39,6 +40,8 @@ async def check(width):
                     if req.method == "POST":
                         posted.append(req.post_data_json)
                         enabled = req.post_data_json["enabled"]
+                        if enabled is False:
+                            stop_post_recorded.set()
                     return await r.fulfill(json={
                         "enabled": enabled, "paper_control": True, **limits,
                         "orders_today": orders_today, "positions": [],
@@ -92,6 +95,8 @@ async def check(width):
             await expect(toggle).to_be_enabled()
             await page.locator("#autopilotConfirm").click()
             await expect(toggle).to_have_text("Запустить демо-автотрейд")
+            # Button text can reset while the intercepted request is still pending.
+            await asyncio.wait_for(stop_post_recorded.wait(), timeout=2)
             assert posted == [{"enabled": True}, {"enabled": False}]
             assert not errors and not engine.ex.positions()
             await browser.close()

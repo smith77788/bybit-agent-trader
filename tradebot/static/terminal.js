@@ -1052,7 +1052,7 @@ function updateAutopilotToggle() {
   if (b.textContent !== label) b.textContent = label;
 }
 const AUTOPILOT_TICK_OUTCOMES = Object.freeze({
-  disabled: "Настройка выключена, рынок не проверялся",
+  disabled: "Проход пропущен: рынок не проверялся",
   risk_paused: "Пауза по риску, рынок не проверялся",
   position_limit: "Достигнут лимит позиций",
   daily_limit: "Достигнут дневной лимит",

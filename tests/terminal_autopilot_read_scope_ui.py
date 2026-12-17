@@ -40,7 +40,9 @@ async def check(width, outcome):
                 assert proof in {p1, p2}
                 requests.append(proof)
                 payload = {"enabled": proof == p1, "paper_control": True, "scan_top": 8,
-                           "orders_today": int(proof == p2), "max_orders_per_day": 6}
+                           "orders_today": int(proof == p2), "max_orders_per_day": 6,
+                           "last_tick": {"outcome": "disabled", "started_at": 10, "finished_at": 11,
+                                         "checked": 0, "candidates": 0}}
                 if armed and proof == p1 and not old.is_set():
                     old.set()
                     await release_old.wait()
@@ -70,6 +72,8 @@ async def check(width, outcome):
                 await page.goto(url)
                 await page.click("body > nav [data-go=lab]")
                 await page.get_by_text("Разрешён настройками").wait_for()
+                await page.get_by_text("Проход пропущен: рынок не проверялся", exact=False).wait_for()
+                assert await page.get_by_text("Настройка выключена, рынок не проверялся", exact=False).count() == 0
                 await page.wait_for_function("() => autopilotRequest === null")
                 initial = len(requests)
                 assert initial >= 1 and all(proof == p1 for proof in requests)
@@ -94,6 +98,7 @@ async def check(width, outcome):
                     assert await page.locator("#autopilotRefresh").is_disabled()
                     release_new.set()
                     await page.get_by_text("Выключен настройками").wait_for()
+                    await page.get_by_text("Проход пропущен: рынок не проверялся", exact=False).wait_for()
                     await page.get_by_text("1 / 6", exact=True).wait_for()
                     assert requests[initial:] == [p1, p2]
                     assert await page.locator("#gate").is_hidden()

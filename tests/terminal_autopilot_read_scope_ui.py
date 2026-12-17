@@ -245,9 +245,141 @@ async def check_cycle_totals(width):
                 await browser.close()
 
 
+async def check_account_scope(width, tail):
+    with TemporaryDirectory() as root:
+        app, engine, _ = terminal_app(Path(root))
+        async with TestServer(app) as server, async_playwright() as pw:
+            url = str(server.make_url("/"))
+            browser = await pw.chromium.launch(executable_path=os.environ["CHROME_BIN"], args=["--no-sandbox"])
+            page = await browser.new_page(viewport={"width": width, "height": 790}, is_mobile=True)
+            page.set_default_timeout(4500)
+            a, b = header(42)["X-Init-Data"], header(43)["X-Init-Data"]
+            armed = False
+            old_seen, new_seen, release_old, release_new, old_done = (asyncio.Event() for _ in range(5))
+            writes, errors = [], []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            await page.add_init_script("""() => {
+                const old = window.setInterval.bind(window);
+                window.setInterval = (f, ms, ...args) => ms === 2000 && f.name === "refresh" ? 0 : old(f, ms, ...args);
+            }""")
+
+            async def route(r):
+                q = r.request
+                if q.url.startswith("https://telegram.org/"):
+                    return await r.fulfill(content_type="application/javascript", body=
+                        "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(a) + "}}")
+                if not q.url.startswith(url):
+                    return await r.abort()
+                if q.method != "GET":
+                    writes.append(q.method)
+                    return await r.abort()
+                if q.url.endswith("/api/autopilot"):
+                    return await r.fulfill(json={"paper_control": True, "enabled": False, "scan_top": 8,
+                                                 "orders_today": 0, "max_orders_per_day": 6})
+                if not armed or not q.url.endswith("/api/state"):
+                    return await r.continue_()
+                proof = q.headers["x-init-data"]
+                if proof == a:
+                    old_seen.set()
+                    await release_old.wait()
+                    try:
+                        if tail == "denied":
+                            return await r.fulfill(status=403, json={"error":"stale denial"})
+                        return await r.fulfill(json={"mode":"testnet","symbols":["BTCUSDT"]})
+                    except Error:
+                        return None
+                    finally:
+                        old_done.set()
+                assert proof == b
+                new_seen.set()
+                await release_new.wait()
+                return await r.fulfill(json={"mode":"paper","symbols":["BTCUSDT"]})
+
+            try:
+                await page.route("**/*", route)
+                await page.goto(url)
+                await page.locator('body > nav [data-go="lab"]').click()
+                button = page.locator("#autopilotToggle")
+                await expect(button).to_be_enabled()
+                armed = True
+                await page.evaluate("() => { void loadState(); }")
+                await asyncio.wait_for(old_seen.wait(), 3)
+                await page.evaluate("proof => { Telegram.WebApp.initData = proof; void loadAutopilotStatus(); }", b)
+                await expect(button).to_be_disabled(timeout=1200)
+                await asyncio.wait_for(new_seen.wait(), 3)
+                release_old.set()
+                await asyncio.wait_for(old_done.wait(), 3)
+                await expect(page.locator("#gate")).to_be_hidden()
+                await expect(button).to_be_disabled()
+                release_new.set()
+                await expect(button).to_be_enabled()
+                await expect(page.locator("#gate")).to_be_hidden()
+                assert not writes and not errors and not engine.ex.positions()
+                print(f"OK {width}px old account {tail}, new proof needs fresh account")
+            finally:
+                release_old.set()
+                release_new.set()
+                await browser.close()
+
+
+async def check_boot_account_proof():
+    with TemporaryDirectory() as root:
+        app, engine, _ = terminal_app(Path(root))
+        async with TestServer(app) as server, async_playwright() as pw:
+            url = str(server.make_url("/"))
+            browser = await pw.chromium.launch(executable_path=os.environ["CHROME_BIN"], args=["--no-sandbox"])
+            page = await browser.new_page(viewport={"width": 390, "height": 790}, is_mobile=True)
+            a, b = header(42)["X-Init-Data"], header(43)["X-Init-Data"]
+            held, release = asyncio.Event(), asyncio.Event()
+            proofs, writes, errors = [], [], []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+
+            async def route(r):
+                q = r.request
+                if q.url.startswith("https://telegram.org/"):
+                    return await r.fulfill(content_type="application/javascript", body=
+                        "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(a) + "}}")
+                if not q.url.startswith(url):
+                    return await r.abort()
+                if q.method != "GET":
+                    writes.append(q.method)
+                    return await r.abort()
+                if q.url.endswith("/api/state"):
+                    proof = q.headers["x-init-data"]
+                    proofs.append(proof)
+                    if proof == a:
+                        held.set()
+                        await release.wait()
+                        return await r.fulfill(status=403, json={"error":"obsolete startup denial"})
+                    assert proof == b
+                return await r.continue_()
+
+            try:
+                await page.add_init_script("""() => {
+                    const old = window.setInterval.bind(window);
+                    window.setInterval = (f, ms, ...args) => ms === 2000 && f.name === "refresh" ? 0 : old(f, ms, ...args);
+                }""")
+                await page.route("**/*", route)
+                await page.goto(url)
+                await asyncio.wait_for(held.wait(), 3)
+                await page.evaluate("proof => { Telegram.WebApp.initData = proof; }", b)
+                release.set()
+                await expect(page.locator("body > nav")).to_be_visible()
+                await expect(page.locator("#gate")).to_be_hidden()
+                assert proofs in ([a, b], [a, b, b]), [proof == b for proof in proofs]
+                assert not writes and not errors and not engine.ex.positions(), (writes, errors)
+                print("OK 390px obsolete startup denial does not lock a new signed shell")
+            finally:
+                release.set()
+                await browser.close()
+
+
 if __name__ == "__main__":
     for case in ((320, "403"), (390, "success"), (430, "disconnect"), (1280, "same")):
         asyncio.run(check(*case))
     for width in (320, 390, 430, 1280):
         asyncio.run(check_cycle_rows(width))
         asyncio.run(check_cycle_totals(width))
+    for width, tail in ((320, "denied"), (390, "stale-mode")):
+        asyncio.run(check_account_scope(width, tail))
+    asyncio.run(check_boot_account_proof())

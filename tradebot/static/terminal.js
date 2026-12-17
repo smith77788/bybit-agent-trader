@@ -60,6 +60,8 @@ let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
   accountRequest = null,
+  accountRequestProof = null,
+  accountProof = null,
   marketBusy = false,
   chartRequest = 0,
   bookPending = null;
@@ -357,12 +359,16 @@ function retireAccountRead() {
   request?.abort();
 }
 async function loadState() {
-  if (accountRequest || autopilotPageSuspended || terminalLocked) return;
+  if (autopilotPageSuspended || terminalLocked) return;
+  const proof = tg?.initData || null;
+  if (accountRequest && accountRequestProof !== proof) retireAccountRead();
+  if (!proof || accountRequest) return;
   const autopilotWasReady = autopilotAccountReady();
   // Telegram WebViews without AbortSignal.timeout still need a bounded read.
   const controller = new AbortController();
   accountRequest = controller;
-  const current = () => accountRequest === controller && !autopilotPageSuspended;
+  accountRequestProof = proof;
+  const current = () => accountRequest === controller && proof === tg?.initData && !autopilotPageSuspended;
   const deadline = setTimeout(() => controller.abort(), 20000);
   try {
     const snapshot = await api("state", undefined, {signal: controller.signal, current});
@@ -370,6 +376,7 @@ async function loadState() {
     if (!Object.prototype.hasOwnProperty.call(modes, snapshot.mode) || !Array.isArray(snapshot.symbols))
       throw Error("Не получено состояние счёта");
     account = snapshot;
+    accountProof = proof;
     lastState = Date.now();
     stateError = "";
     $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
@@ -404,7 +411,8 @@ async function loadState() {
     clearTimeout(deadline);
     if (accountRequest === controller) {
       accountRequest = null;
-      warnings();
+      if (proof === tg?.initData) warnings();
+      else if (shellStarted && tg?.initData) void loadState();
     }
   }
 }
@@ -973,7 +981,8 @@ function autopilotControlIntent() {
   return autopilotStopProof === tg.initData ? "stop" : null;
 }
 function autopilotAccountReady() {
-  return account?.mode === "paper" && !stateError && !account.account_error;
+  return !!accountProof && accountProof === tg?.initData &&
+    account?.mode === "paper" && !stateError && !account.account_error;
 }
 function foregroundAutopilotView() {
   return !autopilotPageSuspended && !document.hidden && tab === "lab" && $("gate").hidden;
@@ -1251,6 +1260,7 @@ function bindAutopilotCycleForm(target, status) {
 
 async function loadAutopilotStatus(manual = false) {
   syncLabReportProof();
+  if (shellStarted && accountProof !== tg?.initData) void loadState();
   if (account?.personal_demo) return;
   let view = autopilotView;
   const proof = tg?.initData;
@@ -1951,6 +1961,7 @@ document.addEventListener("click", (event) => {
 async function start() {
   if (terminalLocked || shellStarted || startupPending) return;
   if (!tg?.initData) return gate("Закрытый торговый терминал. Откройте бота в Telegram и отправьте /app.");
+  const proof = tg.initData;
   startupPending = true;
   $("settings").hidden = true;
   $("retry").hidden = true;
@@ -1961,6 +1972,10 @@ async function start() {
     await loadState();
   } finally {
     startupPending = false;
+  }
+  if (!terminalLocked && proof !== tg?.initData) {
+    void start();
+    return;
   }
   if (terminalLocked || !account) return;
   shellStarted = true;

@@ -1250,6 +1250,7 @@ function bindAutopilotCycleForm(target, status) {
 }
 
 async function loadAutopilotStatus(manual = false) {
+  syncLabReportProof();
   if (account?.personal_demo) return;
   let view = autopilotView;
   const proof = tg?.initData;
@@ -1476,6 +1477,7 @@ $("autopilotToggle").onclick = () => {
 
 const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = false;
+let labReportProof;
 function abortLabRead() {
   labRead?.abort();
   labRead = null;
@@ -1483,9 +1485,24 @@ function abortLabRead() {
 function retireLabReport() {
   labRequest++;
   abortLabRead();
-  $("labHistory").hidden=true;
+  const history = $("labHistory");
+  history.hidden = true;
+  history.replaceChildren();
   $("result").replaceChildren();
+  labReportProof = undefined;
 }
+function syncLabReportProof() {
+  const proof = tg?.initData || null;
+  if (!labReportVisible(symbol) || labReportProof === undefined || labReportProof === proof) return false;
+  // A mounted report (and its history handlers) belongs to the previous proof.
+  retireLabReport();
+  labReportProof = proof;
+  if (proof) refreshLabReport();
+  return true;
+}
+$("labHistory").addEventListener("click", event => {
+  if (syncLabReportProof()) event.stopImmediatePropagation();
+}, true);
 function labReportVisible(pair) {
   return foregroundAutopilotView() && symbol === pair && $("labResearch").open;
 }
@@ -1529,7 +1546,7 @@ function showLabReport(reading, pair) {
       button.className = "secondary";
       button.textContent = "Открыть отчёт " + savedPair;
       button.onclick = () => {
-        if (!button.isConnected || !labReportVisible(pair) || labRunningPair !== null) return;
+        if (syncLabReportProof() || !button.isConnected || !labReportVisible(pair) || labRunningPair !== null) return;
         // Switching pair performs the normal saved-report GET, never a new run.
         choose(savedPair, "lab", true);
         $("labSymbol").focus({preventScroll: true});
@@ -1580,10 +1597,14 @@ function labReadRetry(target, message, label, current, restoreFocus = false) {
   focusLabReadResult(target, retry, restoreFocus);
 }
 async function lastExperiment(restoreFocus) {
-  const pair = symbol, id = ++labRequest, proof = tg?.initData;
+  const pair = symbol, proof = tg?.initData || null;
+  if (labReportProof !== undefined && labReportProof !== proof) retireLabReport();
+  const id = ++labRequest;
   const sameVisit = () => id === labRequest && labReportVisible(pair);
   const current = () => sameVisit() && proof === tg?.initData;
   abortLabRead();
+  labReportProof = proof;
+  if (!proof) { $("result").replaceChildren(); return; }
   const controller = new AbortController();
   labRead = controller;
   const deadline = setTimeout(() => controller.abort(), LAB_REPORT_TIMEOUT_MS);
@@ -1611,21 +1632,19 @@ async function lastExperiment(restoreFocus) {
     if (labRead === controller) labRead = null;
     // Only a still-open, unsuperseded read transfers to the current proof.
     // The old reply (including a denial) is never rendered or authoritative.
-    if (sameVisit() && proof !== tg?.initData) {
-      if (tg?.initData) refreshLabReport(restoreFocus);
-      else target.replaceChildren();
-    }
+    if (sameVisit() && proof !== tg?.initData) syncLabReportProof();
   }
 }
 $("experiment").onclick = async () => {
-  const b = $("experiment"), pair = symbol;
-  if (labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
+  const b = $("experiment"), pair = symbol, proof = tg?.initData;
+  if (syncLabReportProof() || !proof || labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
   $("labHistory").hidden=true;
+  labReportProof = proof;
   labRunningPair = pair;
   b.disabled = true;
   const id = ++labRequest;
   abortLabRead();
-  const current = () => id === labRequest && labReportVisible(pair);
+  const current = () => id === labRequest && proof === tg?.initData && labReportVisible(pair);
   b.textContent = "Проверяю " + pair + "…";
   $("result").innerHTML = empty("Загружаю историю и сравниваю варианты…");
   const controller = new AbortController();

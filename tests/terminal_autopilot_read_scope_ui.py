@@ -126,6 +126,7 @@ async def check_cycle_rows(width):
             page.set_default_timeout(5000)
             proof = header()["X-Init-Data"]
             entry, session_id = 100, "fixture-session-a"
+            unavailable = False
             writes, errors = [], []
             page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -142,6 +143,8 @@ async def check_cycle_rows(width):
                 if not req.url.endswith("/api/autopilot"):
                     return await r.continue_()
                 assert req.headers["x-init-data"] == proof
+                if unavailable:
+                    return await r.fulfill(status=503, content_type="text/plain", body="offline")
                 return await r.fulfill(json={
                     "enabled": True, "paper_control": True, "scan_top": 8,
                     "orders_today": 1, "max_orders_per_day": 6,
@@ -163,10 +166,23 @@ async def check_cycle_rows(width):
             await page.evaluate("loadAutopilotStatus()")
             await expect(row.get_by_text("Вход 101", exact=False)).to_be_visible(timeout=1800)
             await expect(summary).to_be_focused()
-            session_id = "fixture-session-b"
-            entry = 102
+            unavailable = True
             await page.evaluate("loadAutopilotStatus()")
-            await expect(row.get_by_text("Вход 102", exact=False)).to_be_hidden()
+            await expect(page.get_by_text("Статус недоступен", exact=False)).to_be_visible()
+            await expect(row).to_have_count(0)
+            assert await page.evaluate("autopilotControlIntent()") != "start"
+            refresh = page.locator("body > nav [data-go=lab]")
+            await refresh.focus()
+            unavailable = False
+            entry = 102
+            await page.evaluate("loadAutopilotStatus(true)")
+            await expect(row.get_by_text("Вход 102", exact=False)).to_be_visible(timeout=1800)
+            await expect(refresh).to_be_focused()
+
+            session_id = "fixture-session-b"
+            entry = 103
+            await page.evaluate("loadAutopilotStatus()")
+            await expect(row.get_by_text("Вход 103", exact=False)).to_be_hidden()
             assert await row.get_attribute("open") is None
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not writes and not errors and not engine.ex.positions()

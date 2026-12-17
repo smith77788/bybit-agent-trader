@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from aiohttp.test_utils import TestServer
-from playwright.async_api import Error, async_playwright
+from playwright.async_api import Error, async_playwright, expect
 
 from test_terminal import header, terminal_app
 
@@ -115,6 +115,66 @@ async def check(width, outcome):
                 await browser.close()
 
 
+
+async def check_cycle_rows(width):
+    with TemporaryDirectory() as root:
+        app, engine, _ = terminal_app(Path(root))
+        async with TestServer(app) as server, async_playwright() as pw:
+            url = str(server.make_url("/"))
+            browser = await pw.chromium.launch(executable_path=os.environ["CHROME_BIN"], args=["--no-sandbox"])
+            page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 950)
+            page.set_default_timeout(5000)
+            proof = header()["X-Init-Data"]
+            entry, session_id = 100, "fixture-session-a"
+            writes, errors = [], []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            async def route(r):
+                req = r.request
+                if req.url.startswith("https://telegram.org/"):
+                    return await r.fulfill(content_type="application/javascript", body=
+                        "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(proof) + "}}")
+                if not req.url.startswith(url):
+                    return await r.abort()
+                if req.method != "GET":
+                    writes.append(req.method)
+                    return await r.abort()
+                if not req.url.endswith("/api/autopilot"):
+                    return await r.continue_()
+                assert req.headers["x-init-data"] == proof
+                return await r.fulfill(json={
+                    "enabled": True, "paper_control": True, "scan_top": 8,
+                    "orders_today": 1, "max_orders_per_day": 6,
+                    "cycle_control": True, "cycle_session": {
+                        "status": "position_open", "spec": {"id": session_id, "max_cycles": 3},
+                        "cycles": [{"cycle": 1, "state": "open", "symbol": "BTCUSDT", "entry": entry}],
+                    },
+                })
+
+            await page.route("**/*", route)
+            await page.goto(url)
+            await page.click("body > nav [data-go=lab]")
+            row = page.get_by_role("region", name="Демо-циклы").locator("details")
+            summary = row.locator("summary")
+            await summary.click()
+            await expect(row.get_by_text("Вход 100", exact=False)).to_be_visible()
+            await summary.focus()
+            entry = 101
+            await page.evaluate("loadAutopilotStatus()")
+            await expect(row.get_by_text("Вход 101", exact=False)).to_be_visible(timeout=1800)
+            await expect(summary).to_be_focused()
+            session_id = "fixture-session-b"
+            entry = 102
+            await page.evaluate("loadAutopilotStatus()")
+            await expect(row.get_by_text("Вход 102", exact=False)).to_be_hidden()
+            assert await row.get_attribute("open") is None
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert not writes and not errors and not engine.ex.positions()
+            print(f"OK {width}px cycle poll preserves expansion and focus only in the same session")
+            await browser.close()
+
 if __name__ == "__main__":
     for case in ((320, "403"), (390, "success"), (430, "disconnect"), (1280, "same")):
         asyncio.run(check(*case))
+    for width in (320, 390, 430, 1280):
+        asyncio.run(check_cycle_rows(width))

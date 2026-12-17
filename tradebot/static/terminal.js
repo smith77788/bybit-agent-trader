@@ -1400,9 +1400,15 @@ $("autopilotToggle").onclick = () => {
     updateAutopilotAvailability();
     return;
   }
-  // Bind Start to the last observed configuration, not usage counters or Stop.
-  const observedConfig = enabled
-    ? AUTOPILOT_START_CONFIG_FIELDS.map(field => autopilotStatus[field]) : null;
+  // Bind Start to the observed scanner configuration and Paper session terms,
+  // not usage counters or Stop. Capture primitives, not the response object.
+  const startTerms = status => {
+    const spec = status.cycle_session?.spec;
+    return [...AUTOPILOT_START_CONFIG_FIELDS.map(field => status[field]),
+      status.cycle_setup, status.cycle_control, spec?.id, spec?.deadline,
+      spec?.goal_profit, spec?.loss_limit, spec?.max_cycles];
+  };
+  const observedConfig = enabled ? startTerms(autopilotStatus) : null;
   // Refreshing the account or scanner status must never renew this consent.
   const openedWall = Date.now(), openedMono = performance.now();
   const startConsentCurrent = () =>
@@ -1431,8 +1437,8 @@ $("autopilotToggle").onclick = () => {
           autopilotControlIntent() !== intent || (enabled && autopilotStartBlocked())) {
         throw Error("Состояние изменилось. Закройте это окно и обновите статус.");
       }
-      if (enabled && !AUTOPILOT_START_CONFIG_FIELDS.every(
-          (field, i) => Object.is(autopilotStatus[field], observedConfig[i]))) {
+      if (enabled && !startTerms(autopilotStatus).every(
+          (value, i) => Object.is(value, observedConfig[i]))) {
         sheet.close();
         toast("Настройки демо-автотрейда изменились. Подтвердите запуск заново.");
         return;

@@ -1366,7 +1366,13 @@ async function loadAutopilotStatus(manual = false) {
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
       const pair = button.dataset.autopilotPair;
       button.onclick = () => {
-        if (!button.isConnected || autopilotStatus !== status || !paperAutopilotView()) return;
+        if (!button.isConnected || autopilotStatus !== status) return;
+        // The row belongs to the signed snapshot, not to the current WebView.
+        if (!proof || proof !== tg?.initData || proof !== autopilotStatusProof) {
+          if (foregroundAutopilotView()) void loadAutopilotStatus(true);
+          return;
+        }
+        if (!paperAutopilotView()) return;
         chartOpenedFromLab = true;
         choose(pair, "trade");
       };

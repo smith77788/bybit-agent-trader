@@ -189,8 +189,65 @@ async def check_cycle_rows(width):
             print(f"OK {width}px cycle poll preserves expansion and focus only in the same session")
             await browser.close()
 
+async def check_cycle_totals(width):
+    with TemporaryDirectory() as root:
+        app, engine, _ = terminal_app(Path(root))
+        async with TestServer(app) as server, async_playwright() as pw:
+            base = str(server.make_url("/"))
+            browser = await pw.chromium.launch(executable_path=os.environ["CHROME_BIN"], args=["--no-sandbox"])
+            page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 950)
+            page.set_default_timeout(3500)
+            proof = header()["X-Init-Data"]
+            rows, writes, errors = [], [], []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            async def route(r):
+                req = r.request
+                if req.url.startswith("https://telegram.org/"):
+                    return await r.fulfill(content_type="application/javascript", body=
+                        "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(proof) + "}}")
+                if not req.url.startswith(base):
+                    return await r.abort()
+                if req.method != "GET":
+                    writes.append(req.method)
+                    return await r.abort()
+                if not req.url.endswith("/api/autopilot"):
+                    return await r.continue_()
+                assert req.headers["x-init-data"] == proof
+                return await r.fulfill(json={"enabled": False, "paper_control": True, "scan_top": 8,
+                    "orders_today": 0, "max_orders_per_day": 6, "cycle_control": True,
+                    "cycle_session": {"status": "ready", "spec": {"id": "paper-fixture", "max_cycles": 5},
+                                      "cycles": rows}})
+
+            await page.route("**/*", route)
+            try:
+                await page.goto(base)
+                await page.locator('body > nav [data-go="lab"]').click()
+                region = page.get_by_role("region", name="Демо-циклы")
+                await expect(region.get_by_text("P&L: ещё нет закрытых циклов", exact=False)).to_be_visible()
+                rows[:] = [{"cycle": 1, "state": "closed", "symbol": "BTCUSDT", "entry": 100, "exit": 101},
+                           {"cycle": 2, "state": "closed", "symbol": "SOLUSDT", "entry": 20, "exit": 21, "pnl": 1.25}]
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("Закрыто: 2 / 5", exact=False)).to_be_visible()
+                await expect(region.get_by_text("P&L неполный: +1.25 USDT по 1 из 2", exact=False)).to_be_visible()
+                await expect(region.locator("summary").get_by_text("Итог не записан", exact=False)).to_be_visible()
+                rows[1]["pnl"] = None
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("P&L: не подтверждён", exact=False)).to_be_visible()
+                rows[0]["pnl"], rows[1]["pnl"] = -1.25, 1.25
+                rows.append({"cycle": 3, "state": "open", "symbol": "ETHUSDT", "entry": 50})
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
+                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert not writes and not errors and not engine.ex.positions()
+                print(f"OK {width}px Paper cycles distinguish incomplete P&L from a confirmed zero")
+            finally:
+                await browser.close()
+
+
 if __name__ == "__main__":
     for case in ((320, "403"), (390, "success"), (430, "disconnect"), (1280, "same")):
         asyncio.run(check(*case))
     for width in (320, 390, 430, 1280):
         asyncio.run(check_cycle_rows(width))
+        asyncio.run(check_cycle_totals(width))

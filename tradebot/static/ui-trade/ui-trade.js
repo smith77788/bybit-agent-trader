@@ -875,6 +875,7 @@
       busy = true;
       renderHeader();
       try {
+        const quoteStarted = Date.now();
         const q = await api("demo/preview", { symbol: shared.symbol, side: shared.side, amount, stop, target });
         const long = q.side === "Buy";
         const rr = Math.abs(q.target - q.entry) / Math.abs(q.entry - q.stop);
@@ -891,12 +892,24 @@
             <div><small style="color:#5e6d73;display:block">Комиссии</small>${fmt(q.fees, 4)} USDT</div>
           </div>
           ${bad(q.gap) ? "" : `<div style="margin-top:10px;font-size:13px">Убыток при разрыве на 2 ATR за стопом · ${fmt(q.gap, 4)} USDT</div>`}
-          <div style="color:#a6b7ba;font-size:12px;margin-top:10px">Расчёт действует 30 секунд. Заявка рыночная, плечо 1×, исполняется на демо-счёте.</div>
+          <div style="color:#a6b7ba;font-size:12px;margin-top:10px"><span data-expiry>Расчёт действует 30 секунд.</span> Заявка рыночная, плечо 1×, исполняется на демо-счёте.</div>
           <div class="btns"><button data-close style="flex:1;background:#1b2428;color:#e9eef0;border:0;border-radius:10px;padding:11px;font:inherit">Отмена</button>
           <button data-ok style="flex:1;border:0;border-radius:10px;padding:11px;font:inherit;font-weight:700;color:#fff;background:${long ? "#22c38e" : "#f0566a"}">Подтвердить</button></div>`,
           (body, close) => {
             const ok = body.querySelector("[data-ok]");
+            const expiry = body.querySelector("[data-expiry]");
+            const expires = quoteStarted + 30000;
+            const remaining = () => {
+              if (!body.isConnected) { clearInterval(clock); return; }
+              const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
+              if (expiry) expiry.textContent = seconds ? `Расчёт действует ещё ${seconds} с.` : "Расчёт истёк. Рассчитайте заявку заново.";
+              if (!seconds) { ok.disabled = true; clearInterval(clock); }
+            };
+            const clock = setInterval(remaining, 500);
+            remaining();
             ok.onclick = async () => {
+              if (Date.now() >= expires) { remaining(); return; }
+              clearInterval(clock);
               ok.disabled = true;
               ok.textContent = "Отправка…";
               try {

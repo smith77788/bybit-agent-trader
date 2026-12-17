@@ -1607,11 +1607,22 @@ async function lastExperiment(restoreFocus) {
   if (!proof) { $("result").replaceChildren(); return; }
   const controller = new AbortController();
   labRead = controller;
+  // A transport can ignore AbortSignal (including while decoding a response).
+  // The UI wait ends on abort regardless, and that old reply cannot gate the shell.
+  let onAbort;
+  const cancelled = new Promise((_, reject) => {
+    onAbort = () => reject(Error("Чтение прервано"));
+    controller.signal.addEventListener("abort", onAbort, {once: true});
+  });
   const deadline = setTimeout(() => controller.abort(), LAB_REPORT_TIMEOUT_MS);
   const target = $("result");
   target.innerHTML = empty("Читаем сохранённый отчёт…");
   try {
-    const reading = await api("lab", undefined, {current, signal: controller.signal, labSymbol:pair});
+    const request = api("lab", undefined, {
+      current: () => !controller.signal.aborted && current(),
+      signal: controller.signal, labSymbol: pair,
+    });
+    const reading = await Promise.race([request, cancelled]);
     if (!current()) return;
     if (!emptyLabReport(reading) && !validLabReport(reading)) throw Error("Некорректный отчёт");
     showLabReport(reading, pair);
@@ -1629,6 +1640,7 @@ async function lastExperiment(restoreFocus) {
     labReadRetry(target, "Не удалось прочитать сохранённый отчёт.", "Повторить чтение", current, restoreFocus);
   } finally {
     clearTimeout(deadline);
+    controller.signal.removeEventListener("abort", onAbort);
     if (labRead === controller) labRead = null;
     // Only a still-open, unsuperseded read transfers to the current proof.
     // The old reply (including a denial) is never rendered or authoritative.

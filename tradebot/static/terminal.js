@@ -1158,7 +1158,7 @@ function autopilotCycleSummary(session) {
     const pnl = c.state === "closed" && Number.isFinite(c.pnl) ? amount(c.pnl) : "Итог не записан";
     const state = c.state === "open" ? "Позиция открыта" : exit.get(c.reason) || "Закрытие";
     const fmt = v => Number.isFinite(v) ? String(v) : "—";
-    return `<details><summary>Цикл ${c.cycle} · ${esc(c.symbol || "—")} · ${esc(pnl)}</summary>
+    return `<details data-paper-cycle-row="${c.cycle}"><summary>Цикл ${c.cycle} · ${esc(c.symbol || "—")} · ${esc(pnl)}</summary>
       <p class="muted">${esc(state)} · Вход ${esc(fmt(c.entry))} → Выход ${esc(fmt(c.exit))}</p></details>`;
   }).join("");
   const hidden = good.length > 12 ? "<p class=\"muted\">Показаны 12 последних циклов.</p>" : "";
@@ -1271,6 +1271,17 @@ async function loadAutopilotStatus(manual = false) {
     // A normal poll with unchanged controls must not interrupt the user.
     if (sheet.open && sheet.querySelector("#autopilotConfirm") &&
         (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
+    // Each refresh renders fresh cycle data. Keep the reader's expansion
+    // and summary focus only while this is still the same signed demo session.
+    const sessionId = status.cycle_session?.spec?.id;
+    const sameCycleSession = autopilotStatusProof === proof && typeof sessionId === "string" &&
+      sessionId !== "" && autopilotStatus?.cycle_session?.spec?.id === sessionId;
+    const openCycles = new Set(sameCycleSession
+      ? [...target.querySelectorAll("[data-paper-cycle-row][open]")].map(row => row.dataset.paperCycleRow)
+      : []);
+    const focusedCycle = sameCycleSession
+      ? target.querySelector("[data-paper-cycle-row] > summary:focus")?.parentElement.dataset.paperCycleRow
+      : null;
     autopilotStatus = status;
     autopilotStatusProof = proof;
     autopilotStopProof = status.paper_control === true && status.enabled === true ? proof : null;
@@ -1311,6 +1322,11 @@ async function loadAutopilotStatus(manual = false) {
       keepForm.after(...after);
     } else {
       target.replaceChildren(tpl.content);
+    }
+    for (const row of target.querySelectorAll("[data-paper-cycle-row]")) {
+      if (openCycles.has(row.dataset.paperCycleRow)) row.open = true;
+      if (row.dataset.paperCycleRow === focusedCycle)
+        row.querySelector("summary").focus({preventScroll:true});
     }
     bindAutopilotCycleForm(target, status);
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {

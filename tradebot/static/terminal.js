@@ -1232,17 +1232,22 @@ function bindAutopilotCycleForm(target, status) {
                    deadline: Math.floor(Date.now() / 1000) + 3600 * Number(formData.get("hours"))};
     cycleCreatePending = true;
     button.disabled = true;
+    // Older WebViews have AbortController but lack AbortSignal.timeout.
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), AUTOPILOT_WRITE_TIMEOUT_MS);
     try {
-      const receipt = await api("autopilot", {create_cycle: cycle}, {current});
+      const receipt = await api("autopilot", {create_cycle: cycle}, {current, signal: controller.signal});
       if (current() && receipt?.cycle_session?.spec?.id === cycle.id && receipt.enabled === false)
         toast("Демо-сессия сохранена. Автотрейд не запускался.");
       else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");
     } catch (error) {
       if (current()) toast(error?.message || "Результат неизвестен. Проверяю состояние.");
     } finally {
+      clearTimeout(deadline);
       cycleCreatePending = false;
       if (current()) {
-        if (button.isConnected) button.disabled = false;
+        // A status read started before the save is not reconciliation.
+        abortAutopilotRead();
         void loadAutopilotStatus(true);
       }
     }

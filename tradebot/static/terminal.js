@@ -953,6 +953,7 @@ const AUTOPILOT_WRITE_TIMEOUT_MS = 20000;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
 let autopilotPageSuspended = false;
 let autopilotStatusProof = null, autopilotStopProof = null;
+let autopilotCycleReading = null;
 function autopilotControlIntent() {
   if (!paperAutopilotControlView() || !tg?.initData) return null;
   if (autopilotStatusProof === tg.initData && autopilotStatus?.paper_control === true)
@@ -1108,11 +1109,20 @@ function abortAutopilotRead() {
   autopilotRequest?.controller.abort();
   autopilotRequest = null;
 }
-function invalidateAutopilotStatus(keepStop = false) {
+function rememberOpenPaperCycles(target, proof) {
+  if (autopilotStatusProof !== proof) return;
+  const sessionId = autopilotStatus?.cycle_session?.spec?.id;
+  autopilotCycleReading = typeof sessionId === "string" && sessionId
+    ? {proof, sessionId, keys: [...target.querySelectorAll("[data-paper-cycle-row][open]")]
+      .map(row => row.dataset.paperCycleRow)}
+    : null;
+}
+function invalidateAutopilotStatus(keepStop = false, keepReading = false) {
   autopilotView++;
   abortAutopilotRead();
   autopilotStatus = autopilotStatusProof = null;
   if (!keepStop) autopilotStopProof = null;
+  if (!keepReading) autopilotCycleReading = null;
   renderAutopilotDetails(null);
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
@@ -1231,14 +1241,15 @@ async function loadAutopilotStatus(manual = false) {
   // and its visible receipt is not evidence for the new proof.
   if ((autopilotRequest && autopilotRequest.proof !== proof) ||
       (autopilotStatusProof && autopilotStatusProof !== proof) ||
-      (autopilotStopProof && autopilotStopProof !== proof)) {
+      (autopilotStopProof && autopilotStopProof !== proof) ||
+      (autopilotCycleReading && autopilotCycleReading.proof !== proof)) {
     invalidateAutopilotStatus();
     view = autopilotView;
     target.replaceChildren();
   }
   if (account?.mode !== "paper") {
     target.textContent = "Сводка доступна только на демосчёте.";
-    if (autopilotRequest || autopilotStatus || autopilotStopProof) invalidateAutopilotStatus();
+    if (autopilotRequest || autopilotStatus || autopilotStopProof || autopilotCycleReading) invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
@@ -1246,7 +1257,8 @@ async function loadAutopilotStatus(manual = false) {
   if (autopilotSaving) { showAutopilotSaving(); return; }
   if (autopilotRequest?.view === view) return;
   if (manual) {
-    invalidateAutopilotStatus(true);
+    rememberOpenPaperCycles(target, proof);
+    invalidateAutopilotStatus(true, true);
     view = autopilotView;
   }
   const controller = new AbortController();
@@ -1278,7 +1290,9 @@ async function loadAutopilotStatus(manual = false) {
       sessionId !== "" && autopilotStatus?.cycle_session?.spec?.id === sessionId;
     const openCycles = new Set(sameCycleSession
       ? [...target.querySelectorAll("[data-paper-cycle-row][open]")].map(row => row.dataset.paperCycleRow)
-      : []);
+      : autopilotCycleReading && autopilotCycleReading.proof === proof && autopilotCycleReading.sessionId === sessionId
+        ? autopilotCycleReading.keys : []);
+    autopilotCycleReading = null;
     const focusedCycle = sameCycleSession
       ? target.querySelector("[data-paper-cycle-row] > summary:focus")?.parentElement.dataset.paperCycleRow
       : null;
@@ -1340,7 +1354,9 @@ async function loadAutopilotStatus(manual = false) {
     }
   } catch (error) {
     if (present()) {
-      invalidateAutopilotStatus(error?.temporaryReadFailure === true);
+      const temporary = error?.temporaryReadFailure === true;
+      if (temporary) rememberOpenPaperCycles(target, proof);
+      invalidateAutopilotStatus(temporary, temporary);
       view = autopilotView;
       target.textContent = autopilotControlIntent() === "stop"
         ? "Статус недоступен. Доступна только остановка демо-автотрейда."
@@ -1408,7 +1424,7 @@ $("autopilotToggle").onclick = () => {
       $("autopilotCancel").textContent = "Закрыть";
       abortAutopilotRead();
       autopilotView++;
-      autopilotStatus = autopilotStatusProof = autopilotStopProof = null;
+      autopilotStatus = autopilotStatusProof = autopilotStopProof = autopilotCycleReading = null;
       renderAutopilotDetails(null);
       updateAutopilotToggle();
       // Older Telegram WebViews have AbortController but no AbortSignal.timeout.

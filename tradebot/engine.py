@@ -267,25 +267,30 @@ class Engine:
         msgs = []
         if isinstance(self.ex, PaperExchange):
             self.ex.check_exits()          # виртуальные стопы/тейки; закрытия попадут в closed_pnl ниже
-        seen = dict.fromkeys(self.j.get("seen_closed", []))
-        first = not self.j.get("closed_init")
-        for e in reversed(self.ex.closed_pnl(20)):
-            oid = e.get("orderId") or f"{e.get('symbol')}-{e.get('updatedTime')}"
-            if oid in seen:
-                continue
-            seen[oid] = None
-            # До первого минутного опроса уже могла закрыться новая позиция.
-            if first and int(e.get("updatedTime") or 0) < self._started_ms:
-                continue
-            pnl = float(e.get("closedPnl", 0))
-            why = {"stop": " по стопу", "take_profit": " по тейку"}.get(e.get("reason", ""), "")
-            msgs.append(f"📕 {e['symbol']}: позиция закрыта{why}, PnL {pnl:+.2f} USDT")
-            self.closed_events.append(e)
-            self.j.log("closed", **e)
-            if (m := self.risk.record_closed(pnl)):
-                msgs.append("⏸ " + m)
-        self.j.set("seen_closed", list(seen)[-300:])
-        self.j.set("closed_init", True)
+        closed = self.ex.closed_pnl(20)
+        processed = []
+        # Journal, loss limits and the deduplication cursor commit together.
+        with self.j.transaction():
+            seen = dict.fromkeys(self.j.get("seen_closed", []))
+            first = not self.j.get("closed_init")
+            for e in reversed(closed):
+                oid = e.get("orderId") or f"{e.get('symbol')}-{e.get('updatedTime')}"
+                if oid in seen:
+                    continue
+                seen[oid] = None
+                # До первого минутного опроса уже могла закрыться новая позиция.
+                if first and int(e.get("updatedTime") or 0) < self._started_ms:
+                    continue
+                pnl = float(e.get("closedPnl", 0))
+                why = {"stop": " по стопу", "take_profit": " по тейку"}.get(e.get("reason", ""), "")
+                msgs.append(f"📕 {e['symbol']}: позиция закрыта{why}, PnL {pnl:+.2f} USDT")
+                processed.append(e)
+                self.j.log("closed", **e)
+                if (m := self.risk.record_closed(pnl)):
+                    msgs.append("⏸ " + m)
+            self.j.set("seen_closed", list(seen)[-300:])
+            self.j.set("closed_init", True)
+        self.closed_events.extend(processed)
         # перенос стопа в безубыток после первой цели
         for p in self.ex.positions():
             meta = self.j.get(f"t1:{p.symbol}")

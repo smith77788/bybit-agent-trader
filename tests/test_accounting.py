@@ -114,3 +114,55 @@ def test_first_poll_skips_history_but_counts_new_closes(settings):
     engine.manage()
     assert engine.j.get("loss_streak") == 1
     assert [row["orderId"] for row in engine.closed_events] == ["new"]
+
+
+def test_close_accounting_failure_rolls_back_and_retries_once(settings, monkeypatch):
+    import pytest
+    from tradebot.journal import Journal
+
+    ex = FakeEx([])
+    engine = Engine(settings, ex)
+    engine.j.set('closed_init', True)
+    event = {'symbol': 'BTCUSDT', 'orderId': 'retry', 'updatedTime': 1, 'closedPnl': '-1'}
+    ex.closed_pnl = lambda n: [event]
+    record = engine.risk.record_closed
+
+    def interrupted(pnl):
+        record(pnl)
+        raise OSError('simulated failure after updating risk')
+
+    monkeypatch.setattr(engine.risk, 'record_closed', interrupted)
+    with pytest.raises(OSError):
+        engine.manage()
+    assert not engine.closed_events
+    assert engine.j.recent(('closed',)) == []
+    assert engine.j.get('loss_streak', 0) == 0
+    assert not engine.j.get('seen_closed')
+    # A reopened SQLite connection sees the same committed state.
+    restored = Journal(settings.data_dir / 'journal.sqlite')
+    assert restored.get('loss_streak', 0) == 0
+    restored.db.close()
+    monkeypatch.setattr(engine.risk, 'record_closed', record)
+    engine.manage()
+    engine.manage()
+    assert engine.j.get('loss_streak') == 1
+    assert engine.closed_events == [event]
+    assert len(engine.j.recent(('closed',))) == 1
+
+
+def test_nested_journal_transaction_restores_inner_failure(tmp_path):
+    import pytest
+    from tradebot.journal import Journal
+
+    j = Journal(tmp_path / 'journal.sqlite')
+    with j.transaction():
+        j.set('balance', 10)
+        with pytest.raises(OSError):
+            with j.transaction():
+                j.set('balance', 0)
+                j.log('closed', 'BTCUSDT')
+                raise OSError('interrupted')
+        assert j.get('balance') == 10
+        j.set('done', True)
+    assert j.get('done') and not j.recent(('closed',))
+    j.db.close()

@@ -62,7 +62,6 @@ let stateError = "",
   accountRequest = null,
   marketBusy = false,
   chartRequest = 0,
-  bookRequest = 0,
   bookPending = null;
 const mobile = matchMedia("(width < 950px)");
 const BOOK_MAX_AGE_MS = 8_000;
@@ -70,7 +69,13 @@ let bookSocket, streamNext = 0, streamDelay = 1_000;
 function onBookView() {
   return tab === "trade" && tool === "book" && !document.hidden && $("gate").hidden;
 }
+function retireBookRead() {
+  const pending = bookPending;
+  bookPending = null;
+  pending?.controller.abort();
+}
 function stopBookStream() {
+  retireBookRead();
   const socket = bookSocket;
   bookSocket = null;
   streamNext = 0;
@@ -336,11 +341,9 @@ function choose(sym, target = "trade", preserveScroll = false) {
     symbol = sym;
     book = null;
     bookDeadline = 0;
-    bookPending = null;
     candles = null;
     bookError = chartError = "";
     chartRequest++;
-    bookRequest++;
     chart?.reset();
   }
   $("filter").value = "";
@@ -574,14 +577,22 @@ $("indicator").onclick = () => {
   if (chart) $("indicator").setAttribute("aria-pressed", String(chart.toggle()));
 };
 async function loadBook() {
+  if (!onBookView()) return;
+  const sym = symbol, proof = tg?.initData;
+  // An obsolete credential must not occupy the REST slot until its timeout.
+  if (bookPending && bookPending.proof !== proof) retireBookRead();
   connectBookStream();
-  if (bookPending !== null || (book?.source === "ws" && performance.now() < bookDeadline)) return;
-  const id = ++bookRequest;
-  bookPending = id;
+  const freshStream = () => book?.source === "ws" && performance.now() < bookDeadline;
+  if (bookPending !== null || freshStream()) return;
+  const request = {controller: new AbortController(), proof};
+  bookPending = request;
+  const current = () => bookPending === request && onBookView() && sym === symbol && proof === tg?.initData;
   const started = performance.now();
+  const timeout = setTimeout(() => request.controller.abort(), 20_000);
   try {
-    const data = await api("book?symbol=" + encodeURIComponent(symbol));
-    if (id !== bookRequest || (book?.source === "ws" && performance.now() < bookDeadline)) return;
+    // api() must check the origin before handling a stale 403 globally.
+    const data = await api("book?symbol=" + encodeURIComponent(sym), undefined, {current, signal:request.controller.signal});
+    if (!current() || freshStream()) return;
     const age = data.server_ts - data.ts;
     if (!Number.isFinite(Number(data.ts)) || !Number.isFinite(Number(data.server_ts))
       || Number(data.ts) <= 0 || age < -1000
@@ -595,13 +606,14 @@ async function loadBook() {
       bookError = "";
     }
   } catch (e) {
-    if (id !== bookRequest || (book?.source === "ws" && performance.now() < bookDeadline)) return;
+    if (!current() || freshStream()) return;
     bookError = e.message;
     book = null;
   } finally {
-    if (bookPending === id) bookPending = null;
+    clearTimeout(timeout);
+    if (bookPending === request) bookPending = null;
   }
-  if (tab === "trade" && tool === "book") renderTool();
+  if (onBookView()) renderTool();
 }
 function renderBook() {
   if (book && performance.now() >= bookDeadline) return empty("Стакан устарел · ждём обновления");

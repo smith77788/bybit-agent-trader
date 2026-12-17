@@ -373,18 +373,26 @@ async function loadState() {
     lastState = Date.now();
     stateError = "";
     $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
-    if (account.personal_demo) {
-      document.querySelector("#lab h1").textContent="Стратегии";
-      document.querySelector(".autopilot-summary").hidden=true;
-      document.querySelector("#deskTabs").hidden=true;
-      const btn=document.querySelector('body > nav [data-go="lab"]');
-      if (btn?.lastChild.nodeType === Node.TEXT_NODE) btn.lastChild.textContent="Стратегии";
+    const personal = !!account.personal_demo;
+    const personalChanged = personal !== autopilotAudiencePersonal;
+    if (personalChanged) {
+      autopilotAudiencePersonal = personal;
+      autopilotAudienceEpoch++;
+      document.querySelector("#lab h1").textContent = personal ? "Стратегии" : "Автотрейдинг";
+      document.querySelector(".autopilot-summary").hidden = personal;
+      const btn = document.querySelector('body > nav [data-go="lab"]');
+      if (btn?.lastChild?.nodeType === Node.TEXT_NODE)
+        btn.lastChild.textContent = personal ? "Стратегии" : "Автотрейд";
+      invalidateAutopilotStatus();
+      $("autopilotData").replaceChildren();
+      $("autopilotRefresh").disabled = false;
     }
+    if (account.personal_demo) document.querySelector("#deskTabs").hidden = true;
     $("mode").classList.toggle("live", account.mode === "live");
     if (tab === "account") renderAccount();
     if (tab === "desk" && deskTab === "chat" && !sending) renderAgent();
     if (tab === "lab") {
-      if (!autopilotWasReady || !autopilotAccountReady()) loadAutopilotStatus();
+      if (personalChanged || !autopilotWasReady || !autopilotAccountReady()) loadAutopilotStatus();
       else updateAutopilotAvailability();
     }
     if (tab === "trade" && tool === "positions") renderTool();
@@ -962,6 +970,7 @@ function report({ report: r, symbol: s, ts }) {
 }
 const AUTOPILOT_READ_TIMEOUT_MS = 12000;
 const AUTOPILOT_WRITE_TIMEOUT_MS = 20000;
+let autopilotAudiencePersonal = false, autopilotAudienceEpoch = 0;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
 let autopilotPageSuspended = false;
 let autopilotStatusProof = null, autopilotStopProof = null;
@@ -979,7 +988,7 @@ function foregroundAutopilotView() {
   return !autopilotPageSuspended && !document.hidden && tab === "lab" && $("gate").hidden;
 }
 function paperAutopilotControlView() {
-  return foregroundAutopilotView() && account?.mode === "paper";
+  return foregroundAutopilotView() && account?.mode === "paper" && !account.personal_demo;
 }
 function paperAutopilotView() {
   return paperAutopilotControlView() && autopilotAccountReady();
@@ -1394,6 +1403,7 @@ $("autopilotRefresh").onclick = () => {
 };
 $("autopilotToggle").onclick = () => {
   const intent = autopilotControlIntent(), view = autopilotView, proof = tg?.initData;
+  const audience = autopilotAudienceEpoch;
   if (!intent || autopilotSaving) return;
   const enabled = intent === "start";
   if (enabled && autopilotStartBlocked()) {
@@ -1450,9 +1460,9 @@ $("autopilotToggle").onclick = () => {
       // Older Telegram WebViews have AbortController but no AbortSignal.timeout.
       const controller = new AbortController();
       const deadline = setTimeout(() => controller.abort(), AUTOPILOT_WRITE_TIMEOUT_MS);
-      // Navigation does not cancel an admitted Paper write. A changed Telegram
-      // proof, however, must not inherit the previous proof's receipt or 403.
-      const receiptCurrent = () => proof === tg?.initData;
+      // Navigation does not cancel an admitted Paper write. A different
+      // Telegram proof or account audience must not inherit its receipt or 403.
+      const receiptCurrent = () => proof === tg?.initData && audience === autopilotAudienceEpoch;
       try {
         const result = await api("autopilot", {enabled}, {signal: controller.signal, current: receiptCurrent});
         if (!receiptCurrent()) return;

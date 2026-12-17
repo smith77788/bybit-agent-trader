@@ -1585,7 +1585,7 @@ function labReadRetry(target, message, label, current, restoreFocus = false) {
   retry.className = "secondary";
   retry.textContent = label;
   retry.onclick = () => {
-    if (!current() || !retry.isConnected) return;
+    if (!retry.isConnected || syncLabReportProof() || !current()) return;
     const focused = document.activeElement === retry;
     if (focused) {
       target.tabIndex = -1;

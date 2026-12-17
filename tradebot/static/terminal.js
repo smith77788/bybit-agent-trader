@@ -1088,7 +1088,8 @@ function autopilotTickLine(status) {
       !Number.isFinite(r.finished_at) || r.finished_at < r.started_at || r.finished_at > 8.64e12 ||
       !Number.isSafeInteger(r.checked) || !Number.isSafeInteger(r.candidates) ||
       r.checked < 0 || r.checked > r.candidates || r.candidates > 25 ||
-      (r.outcome === "recorded_order" && r.checked === 0))
+      (r.outcome === "recorded_order" && r.checked === 0) ||
+      (["disabled", "risk_paused", "no_candidates"].includes(r.outcome) && r.candidates !== 0))
     return line(label, "Нет подтверждённой записи");
   const summary = AUTOPILOT_TICK_OUTCOMES[r.outcome] + " · " + date(r.finished_at) +
     (r.candidates ? " · проверено " + r.checked + " из " + r.candidates : "");

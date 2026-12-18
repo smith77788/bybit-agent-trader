@@ -14,7 +14,7 @@ from test_terminal import header, terminal_app
 
 @pytest.mark.parametrize("width", (320, 390, 430, 1280))
 @pytest.mark.parametrize("change", (
-    "held-denial", "settled-proof", "settled-mode", "held-confirm-denial", "same-proof-confirm",
+    "held-denial", "confirm-other-pair", "settled-proof", "settled-mode", "held-confirm-denial", "same-proof-confirm",
     "expired-before-tick", "expired-wall-rollback", "expired-preview",
     "confirm-missing-ack", "confirm-bad-price", "confirm-lost-response",
     "edit-during-preview", "edit-before-access-revoked",
@@ -83,6 +83,9 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                     held.set()
                     await release.wait()
                     return await r.fulfill(status=403, json={"error": "Отказ прежнего подтверждения"})
+                if change == "confirm-other-pair":
+                    held.set()
+                    await release.wait()
                 if change == "confirm-lost-response":
                     return await r.abort()
                 if change == "confirm-missing-ack":
@@ -218,6 +221,24 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                 await expect(page.locator("#expires")).to_have_text("Расчёт истёк. Обновите заявку.", timeout=1300)
                 await expect(page.locator("#execute")).to_be_disabled()
                 assert requests == [("/api/demo/preview", old)]
+                assert not errors and not engine.ex.positions()
+                return
+            if change == "confirm-other-pair":
+                await page.locator("#execute").click()
+                await asyncio.wait_for(held.wait(), 4)
+                await page.locator("#dismiss").click()
+                await expect(page.locator("#sheet")).to_be_hidden()
+                # Simulate the existing market-navigation entry point and keep its book open.
+                await page.evaluate("() => { choose('ETHUSDT'); switchTool('book'); }")
+                assert await page.evaluate("() => [symbol, tool]") == ["ETHUSDT", "book"]
+                async with page.expect_response(lambda r: r.url.endswith("/api/state")) as refreshed:
+                    release.set()
+                await (await refreshed.value).finished()
+                await expect(page.locator("#toast")).to_contain_text("Демо-позиция открыта")
+                await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                assert await page.evaluate("() => [symbol, tool]") == ["ETHUSDT", "book"]
+                await expect(page.locator("#toast")).to_contain_text("BTCUSDT")
+                assert requests == [("/api/demo/preview", old), ("/api/demo/confirm", old)]
                 assert not errors and not engine.ex.positions()
                 return
             if change.startswith("confirm-"):

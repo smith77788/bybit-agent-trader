@@ -1365,7 +1365,12 @@ function bindAutopilotCycleForm(target, status) {
       const receipt = await api("autopilot", {create_cycle: cycle}, {
         current: () => !pending.overdue && current(), signal: controller.signal,
       });
-      if (current() && receipt?.cycle_session?.spec?.id === cycle.id && receipt.enabled === false)
+      const saved = receipt?.cycle_session;
+      // A matching ID alone does not confirm Paper ownership or the saved terms.
+      const confirmed = receipt?.paper_control === true && receipt.cycle_control === true &&
+        receipt.enabled === false && saved?.status === "ready" &&
+        Object.entries(cycle).every(([key, value]) => saved.spec?.[key] === value);
+      if (current() && confirmed)
         toast("Демо-сессия сохранена. Автотрейд не запускался.");
       else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");
     } catch (error) {

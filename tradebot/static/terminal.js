@@ -1077,6 +1077,7 @@ let autopilotReadInFlight = 0;
 const AUTOPILOT_WRITE_TIMEOUT_MS = 20000;
 let autopilotAudiencePersonal = false, autopilotAudienceEpoch = 0;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
+let autopilotWriteOverdue = false;
 let autopilotPageSuspended = false;
 let autopilotStatusProof = null, autopilotStopProof = null;
 let autopilotCycleReading = null;
@@ -1153,6 +1154,8 @@ function autopilotCycleSetupNote(status) {
   return "";
 }
 function autopilotReadinessText() {
+  if (autopilotWriteOverdue)
+    return "Ответ на изменение настройки не получен. Показанный статус не подтверждает итог запроса; новые действия пока недоступны.";
   if (!autopilotAccountReady()) return "Состояние счёта недоступно. Запуск заблокирован до его обновления.";
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
   if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
@@ -1362,7 +1365,7 @@ function bindAutopilotCycleForm(target, status) {
   if (!form) return;
   const button = form.querySelector("button");
   const proof = autopilotStatusProof, view = autopilotView;
-  button.disabled = !!cycleCreatePending;
+  button.disabled = !!cycleCreatePending || autopilotSaving;
   button.textContent = cycleCreatePending?.overdue && cycleCreatePending.proof === tg?.initData
     ? "Сохранение не подтверждено" : "Сохранить демо-сессию";
   form.onsubmit = async event => {
@@ -1455,7 +1458,7 @@ async function loadAutopilotStatus(manual = false) {
     return;
   }
   updateAutopilotAvailability();
-  if (autopilotSaving) { showAutopilotSaving(); return; }
+  if (autopilotSaving && !autopilotWriteOverdue) { showAutopilotSaving(); return; }
   if (autopilotRequest?.view === view) return;
   if (autopilotReadInFlight >= AUTOPILOT_READ_LIMIT) {
     refresh.disabled = false;
@@ -1670,10 +1673,22 @@ $("autopilotToggle").onclick = () => {
       updateAutopilotToggle();
       // Older Telegram WebViews have AbortController but no AbortSignal.timeout.
       const controller = new AbortController();
-      const deadline = setTimeout(() => controller.abort(), AUTOPILOT_WRITE_TIMEOUT_MS);
       // Navigation does not cancel an admitted Paper write. A different
-      // Telegram proof or account audience must not inherit its receipt or 403.
-      const receiptCurrent = () => proof === tg?.initData && audience === autopilotAudienceEpoch;
+      // Telegram proof or account audience, or an expired UI attempt, must not
+      // inherit its late receipt or 403.
+      const sameProof = () => proof === tg?.initData && audience === autopilotAudienceEpoch;
+      const receiptCurrent = () => sameProof() && !autopilotWriteOverdue;
+      const deadline = setTimeout(() => {
+        autopilotWriteOverdue = true;
+        controller.abort();
+        if (sameProof() && foregroundAutopilotView()) {
+          if (active()) sheet.close();
+          toast("Проверьте статус перед повтором: ответ на изменение настройки не получен.");
+        }
+        // Read observed state, but keep the single-write reservation until
+        // the actual transport settles. A GET cannot fence a delayed write.
+        void loadAutopilotStatus(true);
+      }, AUTOPILOT_WRITE_TIMEOUT_MS);
       try {
         const result = await api("autopilot", {enabled}, {signal: controller.signal, current: receiptCurrent});
         if (!receiptCurrent()) return;
@@ -1688,7 +1703,13 @@ $("autopilotToggle").onclick = () => {
         toast("Проверьте статус перед повтором: " + e.message);
       } finally {
         clearTimeout(deadline);
-        autopilotSaving = false;
+        if (autopilotWriteOverdue) {
+          // A read that began before transport settlement cannot authorize
+          // new actions, even if the read is still occupying a request slot.
+          invalidateAutopilotStatus();
+          $("autopilotData").replaceChildren();
+        }
+        autopilotSaving = autopilotWriteOverdue = false;
         loadAutopilotStatus(true);
       }
     });

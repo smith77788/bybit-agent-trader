@@ -1,6 +1,7 @@
 """Signed browser check: retry the saved report, never start a calculation."""
 import asyncio
 import json
+import os
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,12 +12,12 @@ from playwright.async_api import Error, async_playwright, expect
 from test_terminal import header, terminal_app
 
 
-async def main():
+async def main(ignore_abort=False):
     with TemporaryDirectory() as root:
         app, engine, _ = terminal_app(Path(root))
         async with TestServer(app) as server, async_playwright() as pw:
             url = str(server.make_url("/"))
-            browser = await pw.chromium.launch(executable_path=shutil.which("chromium"))
+            browser = await pw.chromium.launch(executable_path=os.environ.get("CHROME_BIN") or shutil.which("chromium"))
             token = header()["X-Init-Data"]
             proof = json.dumps(token)
             for width in (320, 390, 430, 1280):
@@ -31,6 +32,24 @@ async def main():
                     window.setTimeout = (fn, ms, ...args) =>
                       realTimeout(fn, ms === 12000 ? 230 : ms, ...args);
                 """)
+
+                if ignore_abort:
+                    await page.add_init_script("""
+                        const realFetch = window.fetch.bind(window);
+                        window.fetch = (input, init) => {
+                          if (input !== "/api/lab" || init?.method !== "GET") return realFetch(input, init);
+                          const {signal, ...ignoredCancellation} = init;
+                          return realFetch(input, ignoredCancellation).then(response => {
+                            const json = response.json.bind(response);
+                            response.json = async () => {
+                              const body = await json();
+                              if(response.status === 403) window.labLateDenialConsumed = true;
+                              return body;
+                            };
+                            return response;
+                          });
+                        };
+                    """)
 
                 async def route(r):
                     if not r.request.url.startswith(url):
@@ -66,6 +85,13 @@ async def main():
                     retry = page.get_by_role("button", name="Повторить чтение")
                     await expect(retry).to_be_visible(timeout=1500)
                     assert len(reads) == 1, "nothing should retry automatically"
+                    if ignore_abort:
+                        # The timed-out request returns before any retry changes generation.
+                        # Its 403 must not lock the current Mini App or remove the Retry.
+                        release.set()
+                        await page.wait_for_function("window.labLateDenialConsumed === true")
+                        await expect(page.locator("#gate")).to_be_hidden()
+                        await expect(retry).to_be_visible()
                     await retry.click()
                     await expect(page.get_by_text("Здесь появится результат первого исследования")).to_be_visible()
                     release.set()
@@ -89,4 +115,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(ignore_abort=bool(os.getenv("LAB_TEST_IGNORE_ABORT"))))

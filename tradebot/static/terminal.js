@@ -961,6 +961,10 @@ function report({ report: r, symbol: s, ts }) {
   </div>`;
 }
 const AUTOPILOT_READ_TIMEOUT_MS = 12000;
+// Some WebViews do not stop fetch on abort. Allow one retry without
+// letting status polling accumulate unbounded outstanding reads.
+const AUTOPILOT_READ_LIMIT = 2;
+let autopilotReadInFlight = 0;
 const AUTOPILOT_WRITE_TIMEOUT_MS = 20000;
 let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilotSaving = false;
 let autopilotPageSuspended = false;
@@ -1276,6 +1280,12 @@ async function loadAutopilotStatus(manual = false) {
   updateAutopilotAvailability();
   if (autopilotSaving) { showAutopilotSaving(); return; }
   if (autopilotRequest?.view === view) return;
+  if (autopilotReadInFlight >= AUTOPILOT_READ_LIMIT) {
+    refresh.disabled = false;
+    if (!autopilotStatus && (!target.textContent || target.textContent === "Читаем статус…"))
+      target.textContent = "Чтение статуса задерживается. Попробуйте обновить позже.";
+    return;
+  }
   if (manual) {
     rememberOpenPaperCycles(target, proof);
     invalidateAutopilotStatus(true, true);
@@ -1283,13 +1293,26 @@ async function loadAutopilotStatus(manual = false) {
   }
   const controller = new AbortController();
   const request = {view, proof, controller};
-  const timeout = setTimeout(() => controller.abort(), AUTOPILOT_READ_TIMEOUT_MS);
+  let expired = false, timeout;
+  const current = () => !expired && autopilotRequest === request && present();
+  const deadline = new Promise((_, reject) => {
+    timeout = setTimeout(() => {
+      expired = true;
+      const error = new Error("Статус не ответил вовремя");
+      error.temporaryReadFailure = true;
+      reject(error);
+      controller.abort();
+    }, AUTOPILOT_READ_TIMEOUT_MS);
+  });
   autopilotRequest = request;
   refresh.disabled = true;
   if (manual || !target.textContent) target.textContent = "Читаем статус…";
   try {
-    const status = await api("autopilot", undefined, {signal: controller.signal, current: present});
-    if (!present() || !paperAutopilotControlView()) return;
+    autopilotReadInFlight++;
+    const transport = api("autopilot", undefined, {signal: controller.signal, current})
+      .finally(() => { autopilotReadInFlight--; });
+    const status = await Promise.race([transport, deadline]);
+    if (!current() || !paperAutopilotControlView()) return;
     if (status?.paper_control !== true) {
       invalidateAutopilotStatus();
       view = autopilotView;
@@ -1373,7 +1396,7 @@ async function loadAutopilotStatus(manual = false) {
       if (pair === focusedPair) button.focus({preventScroll:true});
     }
   } catch (error) {
-    if (present()) {
+    if (autopilotRequest === request && present()) {
       const temporary = error?.temporaryReadFailure === true;
       if (temporary) rememberOpenPaperCycles(target, proof);
       invalidateAutopilotStatus(temporary, temporary);

@@ -1892,18 +1892,25 @@ function ticket(side, previous) {
       quoteTimer = setInterval(remaining, 500);
       remaining();
       $("edit").onclick = () => { if (legacyTicketActive(view)) ticket(side, params); };
+      let confirmAttempted = false;
+      const unknownReceipt = "Результат заявки не подтверждён. Проверьте позиции перед новой заявкой.";
       $("execute").onclick = (ev) => {
-        if (!remaining()) return;
+        if (confirmAttempted || !remaining()) return;
         return submit(ev.currentTarget, async (valid) => {
+          confirmAttempted = true;
           const current = () => legacyTicketReceiptCurrent(view);
           let result;
           try {
             result = await api("demo/confirm", { token: q.token }, {current});
           } catch (error) {
-            if (current()) throw error;
-            return;
+            if (!current()) return;
+            if (error.httpStatus >= 400 && error.httpStatus < 500) throw error;
+            throw Error(unknownReceipt);
           }
           if (!current()) return;
+          if (result?.ok !== true || !Number.isFinite(result.price) || result.price <= 0) {
+            throw Error(unknownReceipt);
+          }
           if (valid()) sheet.close();
           toast("Демо-позиция открыта по " + px(result.price));
           await loadState();

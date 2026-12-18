@@ -16,6 +16,7 @@ from test_terminal import header, terminal_app
 @pytest.mark.parametrize("change", (
     "held-denial", "settled-proof", "settled-mode", "held-confirm-denial", "same-proof-confirm",
     "expired-before-tick", "expired-wall-rollback", "expired-preview",
+    "confirm-missing-ack", "confirm-bad-price", "confirm-lost-response",
     "edit-during-preview", "edit-before-access-revoked",
     "preview-wrong-pair", "preview-wrong-side", "preview-missing-token",
     "preview-missing-risk", "preview-bad-fee", "preview-bad-bracket", "valid-short-quote",
@@ -74,13 +75,21 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                 return await r.continue_()
             proof = (await req.all_headers())["x-init-data"]
             requests.append((path, proof))
-            if path == "/api/demo/confirm" and change in {"held-confirm-denial", "same-proof-confirm"}:
+            if path == "/api/demo/confirm" and (
+                change in {"held-confirm-denial", "same-proof-confirm"} or change.startswith("confirm-")
+            ):
                 # Return a fixture receipt, never forward any confirmation to the server.
                 if change == "held-confirm-denial":
                     held.set()
                     await release.wait()
                     return await r.fulfill(status=403, json={"error": "Отказ прежнего подтверждения"})
-                return await r.fulfill(json={"price": 60000})
+                if change == "confirm-lost-response":
+                    return await r.abort()
+                if change == "confirm-missing-ack":
+                    return await r.fulfill(json={"price": 60000})
+                if change == "confirm-bad-price":
+                    return await r.fulfill(json={"ok": True, "price": 0})
+                return await r.fulfill(json={"ok": True, "price": 60000})
             if path != "/api/demo/preview":
                 return await r.abort()
             if proof == old and change == "held-denial":
@@ -209,6 +218,19 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                 await expect(page.locator("#expires")).to_have_text("Расчёт истёк. Обновите заявку.", timeout=1300)
                 await expect(page.locator("#execute")).to_be_disabled()
                 assert requests == [("/api/demo/preview", old)]
+                assert not errors and not engine.ex.positions()
+                return
+            if change.startswith("confirm-"):
+                await page.locator("#execute").click()
+                await expect(page.locator("#modalError")).to_have_text(
+                    "Результат заявки не подтверждён. Проверьте позиции перед новой заявкой.",
+                    timeout=2500,
+                )
+                await expect(page.locator("#execute")).to_be_hidden()
+                await expect(page.locator("#toast")).not_to_contain_text("Демо-позиция открыта")
+                await page.locator("#execute").evaluate("(el) => el.click()")
+                await expect(page.locator("#modalError")).to_contain_text("не подтверждён")
+                assert requests == [("/api/demo/preview", old), ("/api/demo/confirm", old)]
                 assert not errors and not engine.ex.positions()
                 return
             if change in {"held-confirm-denial", "same-proof-confirm"}:

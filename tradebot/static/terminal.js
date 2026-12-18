@@ -1485,7 +1485,7 @@ $("autopilotToggle").onclick = () => {
 
 
 const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
-let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = false;
+let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
 let labReportProof;
 function abortLabRead() {
   labRead?.abort();
@@ -1624,12 +1624,31 @@ async function lastExperiment(restoreFocus) {
     if (!current()) return;
     if (!emptyLabReport(reading) && !validLabReport(reading)) throw Error("Некорректный отчёт");
     showLabReport(reading, pair);
-    if (labNeedsRead) {
+    const pending = labNeedsRead;
+    if (pending && pending.proof === proof && (pending.pair !== pair ||
+        (!emptyLabReport(reading) && reading.symbol !== pair))) {
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = "Результат предыдущего запуска неизвестен. Сначала прочитайте отчёт исходной пары.";
+      const backToReport = document.createElement("button");
+      backToReport.type = "button";
+      backToReport.className = "secondary";
+      backToReport.textContent = "Прочитать отчёт " + pending.pair;
+      backToReport.onclick = () => {
+        if (syncLabReportProof() || !current() || !backToReport.isConnected || labNeedsRead !== pending) return;
+        if (pair === pending.pair) refreshLabReport(document.activeElement === backToReport);
+        else {
+          choose(pending.pair, "lab", true);
+          $("labSymbol").focus({preventScroll: true});
+        }
+      };
+      target.prepend(note, backToReport);
+    } else if (pending) {
       const note = document.createElement("p");
       note.className = "muted";
       note.textContent = "Сохранённый отчёт не подтверждает завершение предыдущего запуска.";
       target.prepend(note);
-      labNeedsRead = false;
+      labNeedsRead = null;
       $("experiment").disabled = false;
     }
     focusLabReadResult(target, target.querySelector("p.muted, h3, button"), restoreFocus);
@@ -1673,14 +1692,14 @@ $("experiment").onclick = async () => {
     // A transport, gateway or invalid reply does not prove the calculation failed.
     // Keep the next user action read-only until a meaningful response is received.
     if (!terminalLocked) {
-      labNeedsRead = true;
+      labNeedsRead = {pair, proof};
       if (current()) labReadRetry($("result"), "Результат запуска неизвестен. Расчёт мог продолжиться.",
         "Прочитать сохранённый отчёт", current);
     }
   } finally {
     clearTimeout(deadline);
     labRunningPair = null;
-    b.disabled = labNeedsRead;
+    b.disabled = labNeedsRead !== null;
     b.textContent = "Запустить проверку";
     // The admitted calculation was not repeated or canceled. A different
     // visit may read the current saved report, never render this old reply.

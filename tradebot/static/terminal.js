@@ -576,6 +576,14 @@ $("wide").onclick = () => {
 $("indicator").onclick = () => {
   if (chart) $("indicator").setAttribute("aria-pressed", String(chart.toggle()));
 };
+// The fallback may contain a partial or corrupt upstream snapshot. Reject
+// the entire pair of sides rather than calculating depth from broken levels.
+function validFallbackBookSide(side) {
+  const positive = (n) => (typeof n === "number" || typeof n === "string")
+    && Number.isFinite(Number(n)) && Number(n) > 0;
+  return Array.isArray(side) && side.every((row) =>
+    Array.isArray(row) && positive(row[0]) && positive(row[1]));
+}
 async function loadBook() {
   if (!onBookView()) return;
   const sym = symbol, proof = tg?.initData;
@@ -593,10 +601,10 @@ async function loadBook() {
     // api() must check the origin before handling a stale 403 globally.
     const data = await api("book?symbol=" + encodeURIComponent(sym), undefined, {current, signal:request.controller.signal});
     if (!current() || freshStream()) return;
-    const age = data.server_ts - data.ts;
-    if (!Number.isFinite(Number(data.ts)) || !Number.isFinite(Number(data.server_ts))
+    const age = data?.server_ts - data?.ts;
+    if (!Number.isFinite(Number(data?.ts)) || !Number.isFinite(Number(data?.server_ts))
       || Number(data.ts) <= 0 || age < -1000
-      || !Array.isArray(data.bids) || !Array.isArray(data.asks)) {
+      || !validFallbackBookSide(data.bids) || !validFallbackBookSide(data.asks)) {
       book = null;
       bookError = "Свежесть стакана не подтверждена";
     } else {

@@ -50,7 +50,8 @@ let tickers = [],
   chartError = "",
   bookError = "",
   bookDeadline = 0,
-  bookViewProof;
+  bookViewProof,
+  bookRestReceipt = null;
 let sending = false,
   pendingText = "",
   hiddenMoney = false,
@@ -386,6 +387,7 @@ function choose(sym, target = "trade", preserveScroll = false) {
     retireLabReport();
     stopBookStream();
     symbol = sym;
+    bookRestReceipt = null;
     book = null;
     bookDeadline = 0;
     candles = null;
@@ -697,6 +699,7 @@ async function loadBook() {
   // fallback-only WebViews where there may never have been a socket.
   if (bookViewProof !== proof) {
     bookViewProof = proof;
+    bookRestReceipt = null;
     book = null;
     bookError = "";
     bookDeadline = 0;
@@ -744,9 +747,14 @@ async function loadBook() {
       book = null;
       bookError = "Свежесть стакана не подтверждена";
     } else {
-      book = data;
+      // A new HTTP response may still hold an older cached market snapshot.
+      // This watermark is REST-only; do not compare independent stream clocks.
+      if (bookRestReceipt && data.ts < bookRestReceipt.ts) return;
       // Use server time and subtract request duration conservatively; phone clock is irrelevant.
-      bookDeadline = started + BOOK_MAX_AGE_MS - Math.max(0, age);
+      const deadline = started + BOOK_MAX_AGE_MS - Math.max(0, age);
+      bookDeadline = data.ts === bookRestReceipt?.ts ? Math.min(bookRestReceipt.deadline, deadline) : deadline;
+      bookRestReceipt = {ts: data.ts, deadline: bookDeadline};
+      book = data;
       bookError = "";
     }
   } catch (e) {
@@ -2404,6 +2412,7 @@ async function start() {
   const suspend = () => {
     stopBookStream();
     // A background snapshot must not look fresh while the resumed read waits.
+    bookRestReceipt = null;
     book = null;
     bookError = "";
     bookDeadline = 0;

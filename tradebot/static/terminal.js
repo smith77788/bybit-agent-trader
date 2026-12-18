@@ -49,7 +49,8 @@ let tickers = [],
   book,
   chartError = "",
   bookError = "",
-  bookDeadline = 0;
+  bookDeadline = 0,
+  bookViewProof;
 let sending = false,
   pendingText = "",
   hiddenMoney = false,
@@ -579,6 +580,15 @@ $("indicator").onclick = () => {
 async function loadBook() {
   if (!onBookView()) return;
   const sym = symbol, proof = tg?.initData;
+  // Retire settled rows and errors as well as in-flight reads, including
+  // fallback-only WebViews where there may never have been a socket.
+  if (bookViewProof !== proof) {
+    bookViewProof = proof;
+    book = null;
+    bookError = "";
+    bookDeadline = 0;
+    renderTool();
+  }
   // An obsolete credential must not occupy the REST slot until its timeout.
   if (bookPending && bookPending.proof !== proof) retireBookRead();
   connectBookStream();
@@ -616,6 +626,7 @@ async function loadBook() {
   if (onBookView()) renderTool();
 }
 function renderBook() {
+  if (bookViewProof !== tg?.initData) return empty("Ожидаем свежий стакан…");
   if (book && performance.now() >= bookDeadline) return empty("Стакан устарел · ждём обновления");
   if (!book?.bids.length || !book.asks.length)
     return empty(bookError || (book ? "Нет уровней в стакане" : "Ожидаем свежий стакан…"));

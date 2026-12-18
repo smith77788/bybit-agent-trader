@@ -1833,14 +1833,21 @@ function ticket(side, previous) {
       };
       const started = Date.now(), monotonicStart = performance.now();
       const current = () => active() && legacyTicketActive(view);
-      let q;
+      let q, failed = false, failure;
       try {
         q = await api("demo/preview", params, {current});
       } catch (error) {
-        if (current()) throw error;
-        return;
+        failed = true;
+        failure = error;
       }
       if (!current()) return;
+      // The form can still be edited while the estimate is in flight.
+      // A current access denial is still handled by api before this check.
+      if (["amount", "stop", "target"].some(id => value(id) !== params[id])) {
+        $("modalError").textContent = "Параметры изменились. Рассчитайте риск заново.";
+        return;
+      }
+      if (failed) throw failure;
       modal(
         label,
         `<div>${line("Количество", q.qty + " " + pair.slice(0, -4))}

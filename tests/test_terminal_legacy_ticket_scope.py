@@ -16,6 +16,7 @@ from test_terminal import header, terminal_app
 @pytest.mark.parametrize("change", (
     "held-denial", "settled-proof", "settled-mode", "held-confirm-denial", "same-proof-confirm",
     "expired-before-tick", "expired-wall-rollback", "expired-preview",
+    "edit-during-preview", "edit-before-access-revoked",
 ))
 async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, change):
     chromium = os.getenv("CHROME_BIN") or shutil.which("chromium")
@@ -29,12 +30,13 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
     new = make_init_data("test-local", 43, age=5)
     expired = change.startswith("expired-")
     held, release = asyncio.Event(), asyncio.Event()
-    requests, errors = [], []
+    requests, errors, preview_payloads = [], [], []
+    auth_reads = 0
     app, engine, _ = terminal_app(tmp_path)
     async with TestServer(app) as server, async_playwright() as pw:
         url = str(server.make_url("/"))
         browser = await pw.chromium.launch(executable_path=chromium)
-        page = await browser.new_page(viewport={"width": width, "height": 780}, is_mobile=width < 950)
+        page = await browser.new_page(viewport={"width": width, "height": 780}, is_mobile=width < 950, has_touch=width < 950)
         page.on("pageerror", lambda err: errors.append(str(err)))
         await page.add_init_script("""(() => {
             const every = window.setInterval.bind(window);
@@ -54,6 +56,7 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
             })()""")
 
         async def route(r):
+            nonlocal auth_reads
             req = r.request
             path = urlsplit(req.url).path
             if req.url.startswith("https://telegram.org/"):
@@ -61,6 +64,8 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                     "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(old) + "}}")
             if not req.url.startswith(url):
                 return await r.abort()
+            if path == "/api/auth":
+                auth_reads += 1
             if path == "/static/ui-trade/bridge.js":
                 return await r.fulfill(content_type="application/javascript", body="")
             if req.method == "GET":
@@ -80,9 +85,14 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                 held.set()
                 await release.wait()
                 return await r.fulfill(status=403, json={"error": "Отказ прежнего сеанса"})
-            if change == "expired-preview" and len(requests) == 1:
+            preview_payloads.append(req.post_data_json)
+            if change in {"expired-preview", "edit-during-preview", "edit-before-access-revoked"} and len(requests) == 1:
                 held.set()
                 await release.wait()
+                if change == "edit-before-access-revoked":
+                    return await r.fulfill(status=403, json={"error": "Доступ отозван"})
+                if change == "edit-during-preview" and width == 390:
+                    return await r.fulfill(status=422, json={"error": "Сбой расчёта прежней суммы"})
             return await r.fulfill(json={
                 "token": "fixture-old-token" if proof == old else "fixture-new-token",
                 "qty": .01, "entry": 60000, "stop": 59000, "target": 62000,
@@ -101,6 +111,42 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
             await page.locator('body > nav [data-go="trade"]').click()
             await expect(page.locator("#trade [data-order=Buy]")).to_be_enabled()
             await open_preview()
+            if change in {"edit-during-preview", "edit-before-access-revoked"}:
+                await asyncio.wait_for(held.wait(), 4)
+                auth_before = auth_reads
+                field, edited = (
+                    {430: ("target", "65000"), 1280: ("stop", "55000")}.get(width, ("amount", "75"))
+                    if change == "edit-during-preview" else ("amount", "75")
+                )
+                await page.locator("#" + field).fill(edited)
+                async with page.expect_response(lambda r: r.url.endswith("/demo/preview")) as info:
+                    release.set()
+                await (await info.value).finished()
+                if change == "edit-before-access-revoked":
+                    await expect(page.locator("#gate")).to_be_visible()
+                    await expect(page.locator("#sheet")).to_be_hidden()
+                    assert requests == [("/api/demo/preview", old)]
+                    assert [body["amount"] for body in preview_payloads] == ["50"]
+                    assert not errors and not engine.ex.positions()
+                    return
+                await expect(page.locator("#preview")).to_be_enabled(timeout=2500)
+                await expect(page.locator("#" + field)).to_have_value(edited)
+                await expect(page.locator("#execute")).to_have_count(0)
+                await expect(page.locator("#modalError")).to_have_text(
+                    "Параметры изменились. Рассчитайте риск заново."
+                )
+                preview = page.locator("#preview")
+                if width < 950:
+                    await preview.tap()
+                else:
+                    await preview.click()
+                await expect(page.locator("#execute")).to_be_enabled()
+                assert requests == [("/api/demo/preview", old), ("/api/demo/preview", old)]
+                assert preview_payloads[0][field] != edited
+                assert preview_payloads[1] == {**preview_payloads[0], field: edited}
+                assert auth_reads == auth_before
+                assert not errors and not engine.ex.positions()
+                return
             if expired:
                 if change == "expired-preview":
                     await asyncio.wait_for(held.wait(), 4)

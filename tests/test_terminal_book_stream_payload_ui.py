@@ -62,6 +62,29 @@ async def check(playwright, corruption):
                     socket, hello = await asyncio.wait_for(sockets.get(), 4)
                     assert hello == {"init": proof, "symbol": "BTCUSDT"}
                     book = page.locator("#insight")
+                    if corruption == "replay":
+                        frame(socket, [["100", "827010"]], clock=(200, 201))
+                        await book.get_by_text("827010", exact=True).wait_for(timeout=2400)
+                        deadline = await page.evaluate("bookDeadline")
+                        await book.evaluate("""el => {
+                            window.retiredFrameRendered = false;
+                            new MutationObserver(() => {
+                                if (el.textContent.includes("827099")) window.retiredFrameRendered = true;
+                            }).observe(el, {childList: true, subtree: true, characterData: true});
+                        }""")
+                        frame(socket, [["100", "827099"]], clock=(199, 202))
+                        # The backend may deliver another snapshot with the same exchange
+                        # timestamp. Rows can change, but age must never reset on that basis.
+                        frame(socket, [["100", "827011"]], clock=(200, 201))
+                        await book.get_by_text("827011", exact=True).wait_for(timeout=2400)
+                        assert not await page.evaluate("window.retiredFrameRendered")
+                        assert await page.evaluate("bookDeadline") <= deadline
+                        frame(socket, [["100", "827012"]], clock=(201, 202))
+                        await book.get_by_text("827012", exact=True).wait_for(timeout=2400)
+                        assert await page.evaluate("bookDeadline") > deadline
+                        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+                        assert not errors and not writes and not engine.ex.positions()
+                        continue
                     if corruption == "clock":
                         await book.evaluate("""el => {
                             window.invalidClockRendered = false;
@@ -106,7 +129,7 @@ async def check(playwright, corruption):
             await browser.close()
 
 
-@pytest.mark.parametrize("corruption", ["level", "clock", "empty"])
+@pytest.mark.parametrize("corruption", ["level", "clock", "empty", "replay"])
 def test_signed_terminal_book_stream_rejects_invalid_snapshot_and_recovers(corruption):
     if os.environ.get("CHROME_BIN"):
         import playwright.async_api as playwright

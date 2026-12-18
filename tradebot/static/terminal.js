@@ -113,7 +113,7 @@ function connectBookStream() {
   }
   if (!proof || bookSocket || performance.now() < streamNext || !window.WebSocket) return;
   const sym = symbol;
-  let socket;
+  let socket, acceptedTs = 0, acceptedDeadline = 0;
   function lost() {
     if (bookSocket !== socket) return;
     bookSocket = null;
@@ -172,7 +172,7 @@ function connectBookStream() {
     const validClock = Number.isSafeInteger(next.ts) && next.ts > 0
       && Number.isSafeInteger(next.server_ts) && next.server_ts > 0;
     const age = validClock ? next.server_ts - next.ts : NaN;
-    if (validClock && (age < -1000 || age >= BOOK_MAX_AGE_MS)) return;
+    if (validClock && (next.ts < acceptedTs || age < -1000 || age >= BOOK_MAX_AGE_MS)) return;
     if (!validClock || !validStreamBookSide(next.bids) || !validStreamBookSide(next.asks)
       || !bookDepthConsistent(next)) {
       if (book?.source === "ws") {
@@ -182,9 +182,14 @@ function connectBookStream() {
       loadBook();
       return;
     }
+    // Redelivery of the same exchange instant cannot make the depth younger.
+    const deadline = performance.now() + BOOK_MAX_AGE_MS - Math.max(0, age);
+    acceptedDeadline = next.ts === acceptedTs ? Math.min(acceptedDeadline, deadline) : deadline;
+    acceptedTs = next.ts;
+    if (performance.now() >= acceptedDeadline) return;
     book = {...next, source: "ws"};
     bookError = "";
-    bookDeadline = performance.now() + BOOK_MAX_AGE_MS - Math.max(0, age);
+    bookDeadline = acceptedDeadline;
     streamDelay = 1_000;
     renderTool();
   };

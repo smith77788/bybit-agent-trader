@@ -918,7 +918,7 @@ body.wide main,
 body.wide #trade {
   padding: 0;
 }
-@media (max-width: 400px) {
+@media (max-width: 480px) {
   body > .top {
     gap: 6px;
     padding-inline: 8px;

@@ -83,6 +83,12 @@ function stopBookStream() {
   if (socket) socket.close();
   if (book?.source === "ws") book = null;
 }
+// The first level represents the best quote only if both sides are sorted.
+function bookDepthConsistent({bids, asks}) {
+  return bids.every((row, i) => !i || Number(row?.[0]) <= Number(bids[i - 1]?.[0]))
+    && asks.every((row, i) => !i || Number(row?.[0]) >= Number(asks[i - 1]?.[0]))
+    && !(Number(bids[0]?.[0]) > Number(asks[0]?.[0]));
+}
 function connectBookStream() {
   if (!onBookView() || bookSocket || performance.now() < streamNext || !window.WebSocket) return;
   const sym = symbol;
@@ -136,6 +142,14 @@ function connectBookStream() {
     const age = next.server_ts - next.ts;
     if (next.type !== "book" || !Number.isFinite(age) || age < -1000 || age >= BOOK_MAX_AGE_MS
       || !Array.isArray(next.bids) || !Array.isArray(next.asks)) return;
+    if (!bookDepthConsistent(next)) {
+      if (book?.source === "ws") {
+        book = null;
+        renderTool();
+      }
+      loadBook();
+      return;
+    }
     book = {...next, source: "ws"};
     bookError = "";
     bookDeadline = performance.now() + BOOK_MAX_AGE_MS - Math.max(0, age);
@@ -596,7 +610,7 @@ async function loadBook() {
     const age = data.server_ts - data.ts;
     if (!Number.isFinite(Number(data.ts)) || !Number.isFinite(Number(data.server_ts))
       || Number(data.ts) <= 0 || age < -1000
-      || !Array.isArray(data.bids) || !Array.isArray(data.asks)) {
+      || !Array.isArray(data.bids) || !Array.isArray(data.asks) || !bookDepthConsistent(data)) {
       book = null;
       bookError = "Свежесть стакана не подтверждена";
     } else {

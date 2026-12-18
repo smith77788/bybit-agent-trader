@@ -51,8 +51,10 @@ async def test_personal_demo_ticket_accepts_pointer_input(tmp_path, width):
             requests.append((path, (await req.all_headers())["x-init-data"]))
             if path != "/api/demo/preview":
                 return await r.abort()
+            # The real preview echoes the order's pair and side, and the ticket checks them.
+            body = req.post_data_json
             return await r.fulfill(json={
-                "token": "fixture-preview", "qty": .01, "entry": 60000,
+                "symbol": body["symbol"], "side": body["side"], "token": "fixture-preview", "qty": .01, "entry": 60000,
                 "stop": 59000, "target": 62000, "fees": .2, "risk": 10, "gap": 11,
             })
 

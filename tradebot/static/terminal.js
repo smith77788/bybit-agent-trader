@@ -1831,7 +1831,7 @@ function ticket(side, previous) {
         stop: value("stop"),
         target: value("target"),
       };
-      const started = Date.now();
+      const started = Date.now(), monotonicStart = performance.now();
       const current = () => active() && legacyTicketActive(view);
       let q;
       try {
@@ -1855,20 +1855,25 @@ function ticket(side, previous) {
       );
       view.id = modalId;
       function remaining() {
-        if (!legacyTicketActive(view)) return;
-        const seconds = Math.ceil((started + 30000 - Date.now()) / 1000);
+        if (!legacyTicketActive(view)) return false;
+        // A delayed WebView tick or a backward wall-clock adjustment must
+        // not let an expired estimate send a new confirmation request.
+        const elapsed = Math.max(Date.now() - started, performance.now() - monotonicStart);
+        const seconds = Math.ceil((30_000 - elapsed) / 1000);
         $("expires").textContent =
           seconds > 0 ? "Расчёт действует ещё " + seconds + " с." : "Расчёт истёк. Обновите заявку.";
         if (seconds <= 0) {
           clearInterval(quoteTimer);
           $("execute").disabled = true;
+          return false;
         }
+        return true;
       }
       quoteTimer = setInterval(remaining, 500);
       remaining();
       $("edit").onclick = () => { if (legacyTicketActive(view)) ticket(side, params); };
       $("execute").onclick = (ev) => {
-        if (!legacyTicketActive(view)) return;
+        if (!remaining()) return;
         return submit(ev.currentTarget, async (valid) => {
           const current = () => legacyTicketReceiptCurrent(view);
           let result;

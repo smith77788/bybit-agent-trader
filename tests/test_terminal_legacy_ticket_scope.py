@@ -15,6 +15,7 @@ from test_terminal import header, terminal_app
 @pytest.mark.parametrize("width", (320, 390, 430, 1280))
 @pytest.mark.parametrize("change", (
     "held-denial", "settled-proof", "settled-mode", "held-confirm-denial", "same-proof-confirm",
+    "expired-before-tick", "expired-wall-rollback", "expired-preview",
 ))
 async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, change):
     chromium = os.getenv("CHROME_BIN") or shutil.which("chromium")
@@ -26,6 +27,7 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
 
     old = header()["X-Init-Data"]
     new = make_init_data("test-local", 43, age=5)
+    expired = change.startswith("expired-")
     held, release = asyncio.Event(), asyncio.Event()
     requests, errors = [], []
     app, engine, _ = terminal_app(tmp_path)
@@ -34,11 +36,22 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
         browser = await pw.chromium.launch(executable_path=chromium)
         page = await browser.new_page(viewport={"width": width, "height": 780}, is_mobile=width < 950)
         page.on("pageerror", lambda err: errors.append(str(err)))
-        await page.add_init_script("""() => {
+        await page.add_init_script("""(() => {
             const every = window.setInterval.bind(window);
             window.setInterval = (fn, ms, ...args) =>
                 ms === 2000 && fn.name === "refresh" ? 0 : every(fn, ms, ...args);
-        }""")
+        })()""")
+
+        if expired:
+            await page.add_init_script("""(() => {
+                const every = window.setInterval.bind(window);
+                const wall = Date.now.bind(Date), monotonic = performance.now.bind(performance);
+                window.previewClockShift = {wall: 0, monotonic: 0};
+                Date.now = () => wall() + window.previewClockShift.wall;
+                performance.now = () => monotonic() + window.previewClockShift.monotonic;
+                window.setInterval = (fn, ms, ...args) =>
+                    ms === 500 && fn.name === "remaining" ? 0 : every(fn, ms, ...args);
+            })()""")
 
         async def route(r):
             req = r.request
@@ -67,6 +80,9 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                 held.set()
                 await release.wait()
                 return await r.fulfill(status=403, json={"error": "Отказ прежнего сеанса"})
+            if change == "expired-preview" and len(requests) == 1:
+                held.set()
+                await release.wait()
             return await r.fulfill(json={
                 "token": "fixture-old-token" if proof == old else "fixture-new-token",
                 "qty": .01, "entry": 60000, "stop": 59000, "target": 62000,
@@ -85,6 +101,25 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
             await page.locator('body > nav [data-go="trade"]').click()
             await expect(page.locator("#trade [data-order=Buy]")).to_be_enabled()
             await open_preview()
+            if expired:
+                if change == "expired-preview":
+                    await asyncio.wait_for(held.wait(), 4)
+                else:
+                    await expect(page.locator("#execute")).to_be_enabled()
+                await page.evaluate("""rollback => {
+                    window.previewClockShift.wall = rollback ? -60000 : 31000;
+                    window.previewClockShift.monotonic = 31000;
+                }""", change == "expired-wall-rollback")
+                if change == "expired-preview":
+                    release.set()
+                else:
+                    # Exact old enabled button click, before its suspended tick.
+                    await page.locator("#execute").evaluate("(el) => el.click()")
+                await expect(page.locator("#expires")).to_have_text("Расчёт истёк. Обновите заявку.", timeout=1300)
+                await expect(page.locator("#execute")).to_be_disabled()
+                assert requests == [("/api/demo/preview", old)]
+                assert not errors and not engine.ex.positions()
+                return
             if change in {"held-confirm-denial", "same-proof-confirm"}:
                 await expect(page.locator("#execute")).to_be_enabled()
                 await page.locator("#execute").click()

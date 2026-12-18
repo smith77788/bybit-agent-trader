@@ -21,6 +21,7 @@ async def check(width):
             page = await browser.new_page(viewport={"width": width, "height": 820}, is_mobile=width < 600)
             page.set_default_timeout(3600)
             enabled, posted, errors = False, [], []
+            stop_post_recorded = asyncio.Event()
             limits = {"scan_top": 8, "max_positions": 3, "max_orders_per_day": 6,
                       "min_turnover_musd": 2, "max_spread_bps": 10}
             session = {"id": "demo-a", "deadline": 1810000000, "goal_profit": 5,
@@ -41,6 +42,8 @@ async def check(width):
                     if req.method == "POST":
                         posted.append(req.post_data_json)
                         enabled = req.post_data_json["enabled"]
+                        if enabled is False:
+                            stop_post_recorded.set()
                     return await r.fulfill(json={
                         "enabled": enabled, "paper_control": True, **limits,
                         "orders_today": orders_today, "positions": [],
@@ -73,6 +76,26 @@ async def check(width):
                 await page.wait_for_function("!document.querySelector('#sheet').open")
                 assert posted == [], f"Start sent after a change to the Paper session {key}"
                 await expect(page.locator("#toast")).to_contain_text("Настройки демо-автотрейда изменились")
+            # A malformed observed parameter is not a valid Start snapshot.
+            await toggle.click()
+            good_spread = limits["max_spread_bps"]
+            limits["max_spread_bps"] = None
+            await page.evaluate("loadAutopilotStatus()")
+            assert await toggle.is_disabled(), "malformed spread allowed Start"
+            assert not await page.locator("#sheet").is_visible()
+            assert posted == []
+            await expect(page.locator("[data-autopilot-readiness]")).to_contain_text(
+                "Некорректные настройки демо-автотрейда"
+            )
+            for key, value in [("max_positions", 1.5), ("min_turnover_musd", "50"), ("max_spread_bps", -1)]:
+                original = limits[key]
+                limits[key] = value
+                await page.evaluate("loadAutopilotStatus()")
+                assert await toggle.is_disabled(), key
+                limits[key] = original
+            limits["max_spread_bps"] = good_spread
+            await page.evaluate("loadAutopilotStatus()")
+            await expect(toggle).to_be_enabled()
             await toggle.click()
             orders_today += 1
             await page.evaluate("loadAutopilotStatus()")
@@ -80,11 +103,14 @@ async def check(width):
             await expect(toggle).to_have_text("Остановить демо-автотрейд")
             assert posted == [{"enabled": True}]
             await toggle.click()
-            limits["max_positions"] += 1
+            limits["max_positions"] = "invalid"
             session["id"] = "demo-c"
             await page.evaluate("loadAutopilotStatus()")
+            await expect(toggle).to_be_enabled()
             await page.locator("#autopilotConfirm").click()
             await expect(toggle).to_have_text("Запустить демо-автотрейд")
+            # Button text can reset while the intercepted request is still pending.
+            await asyncio.wait_for(stop_post_recorded.wait(), timeout=2)
             assert posted == [{"enabled": True}, {"enabled": False}]
             assert not errors and not engine.ex.positions()
             await browser.close()

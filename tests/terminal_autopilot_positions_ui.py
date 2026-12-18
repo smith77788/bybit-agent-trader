@@ -1,6 +1,7 @@
 """Demo-autopilot position symbols are read-only and follow the latest signed status."""
 import asyncio
 import json
+import os
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,9 +18,10 @@ async def main():
         app, engine, _ = terminal_app(Path(root))
         async with TestServer(app) as server, async_playwright() as pw:
             url = str(server.make_url("/"))
-            browser = await pw.chromium.launch(executable_path=shutil.which("chromium"))
+            browser = await pw.chromium.launch(executable_path=os.getenv("CHROME_BIN") or shutil.which("chromium"))
             token = header()["X-Init-Data"]
             proof = json.dumps(token)
+            replacement = header(43)["X-Init-Data"]
             for width in (320, 390, 430, 1280):
                 page = await browser.new_page(
                     viewport={"width": width, "height": 844}, is_mobile=width < 600
@@ -49,7 +51,10 @@ async def main():
                     if urlparse(r.request.url).path == "/api/chart":
                         chart_reads.extend(parse_qs(urlparse(r.request.url).query).get("symbol", []))
                     if r.request.url.endswith("/api/autopilot"):
-                        assert (await r.request.all_headers())["x-init-data"] == token
+                        signed = (await r.request.all_headers())["x-init-data"]
+                        if signed == replacement:
+                            return await r.fulfill(json={**status, "positions": ["ETHUSDT"]})
+                        assert signed == token
                         return await r.fulfill(status=response_status, json=status)
                     return await r.continue_()
 
@@ -98,7 +103,7 @@ async def main():
                 await expect(rules.get_by_role("button", name="Открыть график BTCUSDT")).to_be_visible()
                 status["paper_control"] = False
                 await page.click("#autopilotRefresh")
-                await expect(rules.get_by_text("Выключен настройками", exact=True)).to_be_visible()
+                await expect(rules.get_by_text("Статус демо-автотрейда не подтверждён сервером.", exact=True)).to_be_visible()
                 assert not await pairs.count()
                 assert not await rules.get_by_role("button", name="Открыть график BTCUSDT").count()
                 response_status = 503
@@ -108,6 +113,19 @@ async def main():
                 assert await page.evaluate("window.fixtureBackVisible === false"), "old Lab return leaked into tab"
                 await page.evaluate("window.fixtureBack()")
                 assert await page.evaluate("tab === 'trade'")
+                response_status = 200
+                status.update(paper_control=True, positions=["SOLUSDT"])
+                await page.click("body > nav [data-go=lab]")
+                await expect(sol).to_be_visible()
+                chart_reads.clear()
+                # Same task, before the periodic status read can retire the old DOM.
+                await sol.evaluate("(el, next) => { Telegram.WebApp.initData = next; el.click(); }", replacement)
+                assert await page.evaluate("tab === 'lab'"), "old signed position opened in the new session"
+                await expect(sol).to_have_count(0)
+                await expect(eth).to_be_visible()
+                assert "SOLUSDT" not in chart_reads, chart_reads
+                await eth.click()
+                await page.wait_for_function("tab === 'trade' && symbol === 'ETHUSDT'")
                 assert not writes and not errors and not engine.ex.positions()
                 await page.close()
             await browser.close()

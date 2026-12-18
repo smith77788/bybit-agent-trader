@@ -1,4 +1,4 @@
-"""A changed demo configuration requires new Start consent but never blocks Stop."""
+"""Changed demo settings or session require new Start consent; Stop still works."""
 import asyncio
 import json
 import shutil
@@ -23,6 +23,8 @@ async def check(width):
             enabled, posted, errors = False, [], []
             limits = {"scan_top": 8, "max_positions": 3, "max_orders_per_day": 6,
                       "min_turnover_musd": 2, "max_spread_bps": 10}
+            session = {"id": "demo-a", "deadline": 1810000000, "goal_profit": 5,
+                       "loss_limit": 3, "max_cycles": 3}
             orders_today = 0
             page.on("pageerror", lambda err: errors.append(str(err)))
 
@@ -42,6 +44,8 @@ async def check(width):
                     return await r.fulfill(json={
                         "enabled": enabled, "paper_control": True, **limits,
                         "orders_today": orders_today, "positions": [],
+                        "cycle_control": True, "cycle_setup": "available",
+                        "cycle_session": {"status": "ready", "spec": session, "cycles": []},
                     })
                 assert req.method == "GET"
                 return await r.continue_()
@@ -60,6 +64,15 @@ async def check(width):
                 await page.wait_for_function("!document.querySelector('#sheet').open")
                 assert posted == [], f"Start sent under changed {key}: {posted}"
                 await expect(page.locator("#toast")).to_contain_text("Настройки демо-автотрейда изменились")
+            for key, value in (("id", "demo-b"), ("deadline", 1810003600),
+                               ("goal_profit", 7), ("loss_limit", 4), ("max_cycles", 4)):
+                await toggle.click()
+                session[key] = value
+                await page.evaluate("loadAutopilotStatus()")
+                await page.locator("#autopilotConfirm").click()
+                await page.wait_for_function("!document.querySelector('#sheet').open")
+                assert posted == [], f"Start sent after a change to the Paper session {key}"
+                await expect(page.locator("#toast")).to_contain_text("Настройки демо-автотрейда изменились")
             await toggle.click()
             orders_today += 1
             await page.evaluate("loadAutopilotStatus()")
@@ -68,13 +81,14 @@ async def check(width):
             assert posted == [{"enabled": True}]
             await toggle.click()
             limits["max_positions"] += 1
+            session["id"] = "demo-c"
             await page.evaluate("loadAutopilotStatus()")
             await page.locator("#autopilotConfirm").click()
             await expect(toggle).to_have_text("Запустить демо-автотрейд")
             assert posted == [{"enabled": True}, {"enabled": False}]
             assert not errors and not engine.ex.positions()
             await browser.close()
-    print(f"{width}px: changed settings rejected; unchanged settings allow fake Start; changed settings allow fake Stop")
+    print(f"{width}px: changed settings and sessions rejected, unchanged Start and changed-session Stop preserved")
 
 
 async def main():

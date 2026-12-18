@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestServer
 from test_terminal import header, terminal_app
 
 
-async def check(playwright):
+async def check(playwright, corruption):
     with TemporaryDirectory() as root:
         async def no_book_stream(_book):
             await asyncio.Event().wait()
@@ -27,7 +27,11 @@ async def check(playwright):
                          ([["100", "oops"]], [["101", "1"]]),
                          ([["100", "1"]], [["101", 0]]),
                          ([["100", "1"]], [["Infinity", "1"]])]
-            for width, (bids, asks) in zip((320, 390, 430, 1280), malformed, strict=True):
+            levels = ([["100", "777777"]], [["101", "1"]])
+            bad = ([(bids, asks, 10000, 10001) for bids, asks in malformed] if corruption == "levels" else
+                   [(*levels, ts, server_ts) for ts, server_ts in
+                    ((10, None), ("10000", "10001"), (True, 2), (2**53, 2**53))])
+            for width, (bids, asks, ts, server_ts) in zip((320, 390, 430, 1280), bad, strict=True):
                 page = await browser.new_page(viewport={"width": width, "height": 720},
                                               is_mobile=width < 950, has_touch=width < 950)
                 writes, errors = [], []
@@ -49,7 +53,7 @@ async def check(playwright):
                     if parsed.path == "/api/book" and not stale.is_set():
                         stale.set()
                         return await req.fulfill(json={"bids": bids, "asks": asks,
-                                                      "ts": 10000, "server_ts": 10001})
+                                                      "ts": ts, "server_ts": server_ts})
                     if parsed.path == "/api/book":
                         await retry.wait()
                     return await req.continue_()
@@ -76,11 +80,12 @@ async def check(playwright):
             await browser.close()
 
 
-def test_terminal_book_payload_is_validated_before_render():
+@pytest.mark.parametrize("corruption", ["levels", "clock"])
+def test_terminal_book_payload_is_validated_before_render(corruption):
     if os.environ.get("CHROME_BIN"):
         import playwright.async_api as playwright
     else:
         playwright = pytest.importorskip("playwright.async_api")
         if not shutil.which("chromium"):
             pytest.skip("Chromium is unavailable")
-    asyncio.run(check(playwright))
+    asyncio.run(check(playwright, corruption))

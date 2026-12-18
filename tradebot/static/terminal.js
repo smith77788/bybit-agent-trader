@@ -601,9 +601,10 @@ async function loadBook() {
     // api() must check the origin before handling a stale 403 globally.
     const data = await api("book?symbol=" + encodeURIComponent(sym), undefined, {current, signal:request.controller.signal});
     if (!current() || freshStream()) return;
-    const age = data?.server_ts - data?.ts;
-    if (!Number.isFinite(Number(data?.ts)) || !Number.isFinite(Number(data?.server_ts))
-      || Number(data.ts) <= 0 || age < -1000
+    const validClock = Number.isSafeInteger(data?.ts) && data.ts > 0
+      && Number.isSafeInteger(data?.server_ts) && data.server_ts > 0;
+    const age = validClock ? data.server_ts - data.ts : NaN;
+    if (!validClock || age < -1000
       || !validFallbackBookSide(data.bids) || !validFallbackBookSide(data.asks)) {
       book = null;
       bookError = "Свежесть стакана не подтверждена";

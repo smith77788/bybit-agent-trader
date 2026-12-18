@@ -90,13 +90,16 @@ function stopBookStream() {
   if (socket) socket.close();
   if (book?.source === "ws") book = null;
 }
+function positiveBookNumber(value) {
+  const n = typeof value === "number" ? value
+    : typeof value === "string" && /^[0-9]{1,20}(?:\.[0-9]{1,20})?$/.test(value) ? Number(value) : NaN;
+  return Number.isFinite(n) && n > 0;
+}
 function validStreamBookSide(side) {
-  const positive = (n) => (typeof n === "number" || typeof n === "string")
-    && Number.isFinite(Number(n)) && Number(n) > 0;
   // The stream contract only emits snapshots with both sides present.
   // An empty side must not displace REST or extend the WS freshness timer.
   return Array.isArray(side) && side.length > 0 && side.every(row => Array.isArray(row)
-    && positive(row[0]) && positive(row[1]));
+    && positiveBookNumber(row[0]) && positiveBookNumber(row[1]));
 }
 // The first level represents the best quote only if both sides are sorted.
 function bookDepthConsistent({bids, asks}) {
@@ -685,10 +688,8 @@ $("indicator").onclick = () => {
 // The fallback may contain a partial or corrupt upstream snapshot. Reject
 // the entire pair of sides rather than calculating depth from broken levels.
 function validFallbackBookSide(side) {
-  const positive = (n) => (typeof n === "number" || typeof n === "string")
-    && Number.isFinite(Number(n)) && Number(n) > 0;
   return Array.isArray(side) && side.every((row) =>
-    Array.isArray(row) && positive(row[0]) && positive(row[1]));
+    Array.isArray(row) && positiveBookNumber(row[0]) && positiveBookNumber(row[1]));
 }
 async function loadBook() {
   if (!onBookView()) return;

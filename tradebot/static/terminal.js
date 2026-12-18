@@ -1148,7 +1148,7 @@ function suspendAutopilotPage() {
   if (tab !== "lab") return;
   // Only retire this visit's read and unsubmitted confirmation.
   // An already-admitted write keeps its existing completion and reconciliation.
-  invalidateAutopilotStatus();
+  invalidateAutopilotStatus(true);
   retireLabReport();
   $("autopilotData").replaceChildren();
   $("autopilotRefresh").disabled = false;
@@ -1302,7 +1302,7 @@ async function loadAutopilotStatus(manual = false) {
     // Observed permission or intent changes supersede the open confirmation.
     // A normal poll with unchanged controls must not interrupt the user.
     if (sheet.open && sheet.querySelector("#autopilotConfirm") &&
-        (status.paper_control !== true || status.enabled !== autopilotStatus?.enabled)) sheet.close();
+        (status.enabled ? "stop" : "start") !== autopilotControlIntent()) sheet.close();
     // Each refresh renders fresh cycle data. Keep the reader's expansion
     // and summary focus only while this is still the same signed demo session.
     const sessionId = status.cycle_session?.spec?.id;

@@ -332,6 +332,7 @@ function navigation(next, preserveScroll = false) {
     if (tab === "lab") retireLabReport();
   }
   tab = next;
+  if (legacyTicketView) legacyTicketActive(legacyTicketView);
   if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
   all("nav button").forEach((b) => b.classList.toggle("selected", b.dataset.go === tab));
@@ -1321,6 +1322,7 @@ function suspendAutopilotPage() {
   if (autopilotPageSuspended) return;
   autopilotPageSuspended = true;
   chartRequest++;
+  if (legacyTicketView) legacyTicketActive(legacyTicketView);
   // A prior visit's response cannot authorize a new Paper Start or change
   // access on return. Resume gets a new snapshot; Paper Stop remains allowed.
   retireAccountRead();
@@ -2097,11 +2099,35 @@ $("settings").onclick = async () => {
     if (id === modalId) $("modalError").textContent = e.message;
   }
 };
+let legacyTicketView;
+function legacyTicketReceiptCurrent(view) {
+  return !!view.proof && view.proof === tg?.initData && account?.mode === "paper" &&
+    view.personal === (account.personal_demo === true);
+}
+function legacyTicketActive(view) {
+  if (legacyTicketView !== view || view.id !== modalId || !sheet.open) return false;
+  if (legacyTicketReceiptCurrent(view) && symbol === view.pair && tab === "trade" &&
+      !autopilotPageSuspended && !document.hidden && $("gate").hidden) return true;
+  legacyTicketView = null;
+  sheet.close();
+  return false;
+}
+function validLegacyPaperQuote(quote, pair, side) {
+  if (quote?.symbol !== pair || quote.side !== side ||
+      typeof quote.token !== "string" || !quote.token.trim()) return false;
+  if (![quote.qty, quote.entry, quote.stop, quote.target, quote.risk]
+    .every(value => Number.isFinite(value) && value > 0)) return false;
+  if (![quote.fees, quote.gap].every(value => Number.isFinite(value) && value >= 0) ||
+      !Number.isFinite(quote.qty * quote.entry)) return false;
+  return side === "Buy" ? quote.stop < quote.entry && quote.entry < quote.target
+    : quote.target < quote.entry && quote.entry < quote.stop;
+}
 function ticket(side, previous) {
   if (account.mode !== "paper" || !quoteReady()) return toast("Дождитесь обновления котировок");
   const long = side === "Buy",
     pair = symbol,
     price = +ticker().price;
+  const view = { proof: tg?.initData, personal: account.personal_demo === true, pair, id: null };
   const label = (long ? "Лонг" : "Шорт") + " · " + pair;
   const field = (title, id, value) =>
     `<label><small>${title}</small><input id="${id}" inputmode="decimal" autocomplete="off" value="${esc(value)}" required></label>`;
@@ -2116,8 +2142,11 @@ function ticket(side, previous) {
     <p>${account.personal_demo?"Личный":"Общий"} демо-счёт. Для проверки риска используется интервал стратегии ${period(account.interval)}. Проверьте параметры перед подтверждением.</p>
     <button class="primary" id="preview">Рассчитать риск</button></form>`,
   );
+  view.id = modalId;
+  legacyTicketView = view;
   $("orderForm").onsubmit = (e) => {
     e.preventDefault();
+    if (!legacyTicketActive(view)) return;
     submit($("preview"), async (active) => {
       const value = (id) => $(id).value.trim().replace(",", ".");
       const params = {
@@ -2127,9 +2156,26 @@ function ticket(side, previous) {
         stop: value("stop"),
         target: value("target"),
       };
-      const started = Date.now();
-      const q = await api("demo/preview", params);
-      if (!active()) return;
+      const started = Date.now(), monotonicStart = performance.now();
+      const current = () => active() && legacyTicketActive(view);
+      let q, failed = false, failure;
+      try {
+        q = await api("demo/preview", params, {current});
+      } catch (error) {
+        failed = true;
+        failure = error;
+      }
+      if (!current()) return;
+      // The form can still be edited while the estimate is in flight.
+      // A current access denial is still handled by api before this check.
+      if (["amount", "stop", "target"].some(id => value(id) !== params[id])) {
+        $("modalError").textContent = "Параметры изменились. Рассчитайте риск заново.";
+        return;
+      }
+      if (failed) throw failure;
+      if (!validLegacyPaperQuote(q,pair,side)) {
+        throw Error("Расчёт не подтверждён. Проверьте параметры и рассчитайте риск заново.");
+      }
       modal(
         label,
         `<div>${line("Количество", q.qty + " " + pair.slice(0, -4))}
@@ -2142,21 +2188,44 @@ function ticket(side, previous) {
         <button class="${long ? "buy" : "sell"}" id="execute">Открыть демо-позицию</button>
         <button id="edit" class="secondary">Изменить заявку</button>`,
       );
+      view.id = modalId;
       function remaining() {
-        const seconds = Math.ceil((started + 30000 - Date.now()) / 1000);
+        if (!legacyTicketActive(view)) return false;
+        // A delayed WebView tick or a backward wall-clock adjustment must
+        // not let an expired estimate send a new confirmation request.
+        const elapsed = Math.max(Date.now() - started, performance.now() - monotonicStart);
+        const seconds = Math.ceil((30_000 - elapsed) / 1000);
         $("expires").textContent =
           seconds > 0 ? "Расчёт действует ещё " + seconds + " с." : "Расчёт истёк. Обновите заявку.";
         if (seconds <= 0) {
           clearInterval(quoteTimer);
           $("execute").disabled = true;
+          return false;
         }
+        return true;
       }
       quoteTimer = setInterval(remaining, 500);
       remaining();
-      $("edit").onclick = () => ticket(side, params);
-      $("execute").onclick = (ev) =>
-        submit(ev.currentTarget, async (valid) => {
-          const result = await api("demo/confirm", { token: q.token });
+      $("edit").onclick = () => { if (legacyTicketActive(view)) ticket(side, params); };
+      let confirmAttempted = false;
+      const unknownReceipt = "Результат заявки не подтверждён. Проверьте позиции перед новой заявкой.";
+      $("execute").onclick = (ev) => {
+        if (confirmAttempted || !remaining()) return;
+        return submit(ev.currentTarget, async (valid) => {
+          confirmAttempted = true;
+          const current = () => legacyTicketReceiptCurrent(view);
+          let result;
+          try {
+            result = await api("demo/confirm", { token: q.token }, {current});
+          } catch (error) {
+            if (!current()) return;
+            if (error.httpStatus >= 400 && error.httpStatus < 500) throw error;
+            throw Error(unknownReceipt);
+          }
+          if (!current()) return;
+          if (result?.ok !== true || !Number.isFinite(result.price) || result.price <= 0) {
+            throw Error(unknownReceipt);
+          }
           if (valid()) sheet.close();
           toast("Демо-позиция открыта по " + px(result.price));
           await loadState();
@@ -2165,6 +2234,7 @@ function ticket(side, previous) {
             loadChart();
           }
         });
+      };
     });
   };
 }
@@ -2309,6 +2379,7 @@ async function start() {
       syncLegacyChartProof(tg?.initData);
       if (legacyChartActive() && tool === "signal") renderTool();
     }
+    if (legacyTicketView) legacyTicketActive(legacyTicketView);
     if (tab === "lab") updateAutopilotAvailability();
     if (tick % 5 === 0) {
       loadState();

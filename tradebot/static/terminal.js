@@ -88,6 +88,14 @@ function stopBookStream() {
   if (socket) socket.close();
   if (book?.source === "ws") book = null;
 }
+function validStreamBookSide(side) {
+  const positive = (n) => (typeof n === "number" || typeof n === "string")
+    && Number.isFinite(Number(n)) && Number(n) > 0;
+  // The stream contract only emits snapshots with both sides present.
+  // An empty side must not displace REST or extend the WS freshness timer.
+  return Array.isArray(side) && side.length > 0 && side.every(row => Array.isArray(row)
+    && positive(row[0]) && positive(row[1]));
+}
 function connectBookStream() {
   if (!onBookView()) return;
   const proof = tg?.initData;
@@ -150,9 +158,21 @@ function connectBookStream() {
       loadBook();
       return;
     }
-    const age = next.server_ts - next.ts;
-    if (next.type !== "book" || !Number.isFinite(age) || age < -1000 || age >= BOOK_MAX_AGE_MS
-      || !Array.isArray(next.bids) || !Array.isArray(next.asks)) return;
+    if (next.type !== "book") return;
+    // The server sends integer millisecond timestamps. Subtraction alone
+    // would treat nulls, booleans and numeric strings as a fresh book.
+    const validClock = Number.isSafeInteger(next.ts) && next.ts > 0
+      && Number.isSafeInteger(next.server_ts) && next.server_ts > 0;
+    const age = validClock ? next.server_ts - next.ts : NaN;
+    if (validClock && (age < -1000 || age >= BOOK_MAX_AGE_MS)) return;
+    if (!validClock || !validStreamBookSide(next.bids) || !validStreamBookSide(next.asks)) {
+      if (book?.source === "ws") {
+        book = null;
+        renderTool();
+      }
+      loadBook();
+      return;
+    }
     book = {...next, source: "ws"};
     bookError = "";
     bookDeadline = performance.now() + BOOK_MAX_AGE_MS - Math.max(0, age);

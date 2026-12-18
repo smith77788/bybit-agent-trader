@@ -394,6 +394,13 @@ function choose(sym, target = "trade", preserveScroll = false) {
   navigation(target, preserveScroll);
 }
 
+const ACCOUNT_READ_LIMIT = 2;
+let accountReadInFlight = 0;
+function showAccountReadRetry() {
+  $("gateText").textContent = "Не удалось загрузить счёт. Проверьте соединение и нажмите «Повторить».";
+  $("mode").textContent = "Нет связи";
+  $("retry").hidden = false;
+}
 function retireAccountRead() {
   const request = accountRequest;
   accountRequest = null;
@@ -405,16 +412,33 @@ async function loadState() {
   const proof = tg?.initData || null;
   if (accountRequest && accountRequestProof !== proof) retireAccountRead();
   if (!proof || accountRequest) return;
+  // Some WebViews ignore cancellation. Re-enable Retry without letting
+  // repeated refreshes pile up unbounded requests.
+  if (accountReadInFlight >= ACCOUNT_READ_LIMIT) {
+    if (!account) showAccountReadRetry();
+    return;
+  }
   const autopilotWasReady = autopilotAccountReady();
-  // Telegram WebViews without AbortSignal.timeout still need a bounded read.
+  // Release the UI deadline even when the transport does not honor abort.
   const controller = new AbortController();
   accountRequest = controller;
   accountRequestProof = proof;
   const current = () => accountRequest === controller && proof === tg?.initData && !autopilotPageSuspended;
-  const deadline = setTimeout(() => controller.abort(), 20000);
+  let expired = false, timeout;
+  const usable = () => !expired && current();
+  const deadline = new Promise((_, reject) => {
+    timeout = setTimeout(() => {
+      expired = true;
+      reject(Error("Счёт не ответил вовремя"));
+      controller.abort();
+    }, 20000);
+  });
   try {
-    const snapshot = await api("state", undefined, {signal: controller.signal, current});
-    if (!current()) return;
+    accountReadInFlight++;
+    const transport = api("state", undefined, {signal: controller.signal, current: usable})
+      .finally(() => { accountReadInFlight--; });
+    const snapshot = await Promise.race([transport, deadline]);
+    if (!usable()) return;
     if (!Object.prototype.hasOwnProperty.call(modes, snapshot.mode) || !Array.isArray(snapshot.symbols))
       throw Error("Не получено состояние счёта");
     account = snapshot;
@@ -450,15 +474,13 @@ async function loadState() {
     stateError = "Состояние счёта не обновлено. " + e.message;
     if (terminalLocked) return;
     if (!account) {
-      $("gateText").textContent = "Не удалось загрузить счёт. Проверьте соединение и нажмите «Повторить».";
-      $("mode").textContent = "Нет связи";
-      $("retry").hidden = false;
+      showAccountReadRetry();
       return;
     }
     if (tab === "account") renderAccount();
     else if (tab === "lab") loadAutopilotStatus();
   } finally {
-    clearTimeout(deadline);
+    clearTimeout(timeout);
     if (accountRequest === controller) {
       accountRequest = null;
       if (proof === tg?.initData) warnings();

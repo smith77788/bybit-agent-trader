@@ -65,6 +65,7 @@ let stateError = "",
   accountProof = null,
   marketBusy = false,
   chartRequest = 0,
+  legacyChartProof = null,
   bookPending = null;
 const mobile = matchMedia("(width < 950px)");
 const BOOK_MAX_AGE_MS = 8_000;
@@ -613,13 +614,30 @@ $("favorite").onclick = async () => {
 function legacyChartActive() {
   // The integrated chart owns its reads and interval buttons after takeover.
   // Keep the old chart available if the bridge did not load.
-  return tab === "trade" && $("gate").hidden &&
+  return tab === "trade" && $("gate").hidden && !document.hidden && !autopilotPageSuspended &&
     !$("trade").classList.contains("ut-takeover");
+}
+function syncLegacyChartProof(proof) {
+  if (legacyChartProof === proof) return;
+  legacyChartProof = proof;
+  candles = null;
+  chartError = "";
+  chart?.reset();
+  if (sheet.open && sheet.querySelector("#checkInLab")) sheet.close();
+  $("agentInfo").querySelector("[data-legacy-chart-analysis]")?.remove();
+}
+function currentLegacyChartAnalysis() {
+  if (legacyChartProof !== null) syncLegacyChartProof(tg?.initData);
+  return candles?.analysis;
 }
 async function loadChart() {
   if (!legacyChartActive()) return;
+  const proof = tg?.initData;
+  // The fallback response includes signed position lines and trade markers.
+  syncLegacyChartProof(proof);
   const id = ++chartRequest;
-  const current = () => id === chartRequest && legacyChartActive();
+  const current = () => id === chartRequest && proof === tg?.initData && legacyChartActive();
+  if (tool === "signal" && !candles) renderTool();
   select("data-iv", interval);
   if (!candles) {
     $("chartError").textContent = "Загрузка свечей…";
@@ -638,7 +656,13 @@ async function loadChart() {
     chartError = "";
     $("chartError").hidden = true;
   } catch (e) {
-    if (!current()) return;
+    if (!current()) {
+      if (id === chartRequest && legacyChartActive() && proof !== tg?.initData) {
+        syncLegacyChartProof(tg?.initData);
+        if (tool === "signal") renderTool();
+      }
+      return;
+    }
     candles = null;
     chartError = e.message;
     $("chartError").textContent = e.message;
@@ -775,7 +799,7 @@ function renderMarketContext() {
 }
 function renderTool() {
   let html;
-  const a = candles?.analysis;
+  const a = currentLegacyChartAnalysis();
   if (tool === "book") html = renderBook();
   else if (tool === "positions") html = positions();
   else if (tool === "context") html = renderMarketContext();
@@ -955,9 +979,9 @@ function renderAgent() {
   $("agentInfo").innerHTML = `<div class="signal"><div class="row"><h3>${icon("spark")} Агент BITCHANGE</h3>
     <small>${s.agent_enabled ? esc(s.model) : "Модель отключена"}</small></div>
     <p>${s.agent_enabled ? "Агент может выполнять торговые действия на общем счёте. Проверьте текст перед отправкой." : "Анализ по правилам работает в терминале без языковой модели. Для чата нужен ключ Claude на сервере."}</p></div>`;
-  if (!s.agent_enabled && candles?.analysis) {
-    const a = candles.analysis;
-    $("agentInfo").innerHTML += `<section class="panel"><div class="row">
+  const a = currentLegacyChartAnalysis();
+  if (!s.agent_enabled && a) {
+    $("agentInfo").innerHTML += `<section class="panel" data-legacy-chart-analysis><div class="row">
       <h3 class="title">${coin(symbol)}${esc(symbol)}</h3><small>${period(interval)} · ${date(a.close_time)}</small></div>
       <b>${esc(a.regime)}</b><p>${esc(a.why)}</p>
       ${facts([
@@ -1296,6 +1320,7 @@ function invalidateAutopilotStatus(keepStop = false, keepReading = false) {
 function suspendAutopilotPage() {
   if (autopilotPageSuspended) return;
   autopilotPageSuspended = true;
+  chartRequest++;
   // A prior visit's response cannot authorize a new Paper Start or change
   // access on return. Resume gets a new snapshot; Paper Stop remains allowed.
   retireAccountRead();
@@ -2080,7 +2105,7 @@ function ticket(side, previous) {
   const label = (long ? "Лонг" : "Шорт") + " · " + pair;
   const field = (title, id, value) =>
     `<label><small>${title}</small><input id="${id}" inputmode="decimal" autocomplete="off" value="${esc(value)}" required></label>`;
-  const step = Math.max(candles?.analysis?.atr || 0, price * 0.01) * (long ? 1 : -1);
+  const step = Math.max(currentLegacyChartAnalysis()?.atr || 0, price * 0.01) * (long ? 1 : -1);
   modal(
     label,
     `<div>${line("Демо · рыночная цена", px(price))}${line("Лимит риска", num((account.equity_usdt * account.limits.risk_per_trade_pct) / 100) + " USDT")}</div>
@@ -2206,8 +2231,10 @@ document.addEventListener("click", (event) => {
       { budget, target },
     );
   }
-  if (d.action === "analysis" && candles?.analysis) {
-    const a = candles.analysis;
+  if (d.action === "analysis") {
+    const a = currentLegacyChartAnalysis(), proof = legacyChartProof;
+    if (!a) return;
+    const stillCurrent = () => sheet.open && proof === tg?.initData;
     modal(
       symbol + " · " + period(interval),
       `<b>${esc(a.regime)}</b><p>${esc(a.why)}</p><p>${esc(a.note)}</p>
@@ -2219,8 +2246,12 @@ document.addEventListener("click", (event) => {
       <p>Это сигнал правил по закрытой свече до проверки размера позиции и лимитов счёта.</p>
       <button id="deskButton" class="primary">Анализ агентов</button><button id="checkInLab" class="secondary">В лабораторию</button>`,
     );
-    $("deskButton").onclick=()=>{sheet.close();deskTab="review";navigation("desk");};
+    $("deskButton").onclick=()=>{
+      if (!stillCurrent()) return;
+      sheet.close(); deskTab="review"; navigation("desk");
+    };
     $("checkInLab").onclick = () => {
+      if (!stillCurrent()) return;
       sheet.close();
       navigation("lab");
       $("labResearch").open = true;
@@ -2274,6 +2305,10 @@ async function start() {
   let tick = 0;
   function refresh() {
     if (document.hidden || !$("gate").hidden) return;
+    if (legacyChartProof !== null && legacyChartProof !== tg?.initData) {
+      syncLegacyChartProof(tg?.initData);
+      if (legacyChartActive() && tool === "signal") renderTool();
+    }
     if (tab === "lab") updateAutopilotAvailability();
     if (tick % 5 === 0) {
       loadState();

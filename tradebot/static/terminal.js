@@ -1215,13 +1215,22 @@ function bindAutopilotCycleForm(target, status) {
   const form = target.querySelector("[data-autopilot-cycle-form]");
   if (!form) return;
   const button = form.querySelector("button");
+  const proof = autopilotStatusProof, view = autopilotView;
   button.disabled = cycleCreatePending;
   form.onsubmit = async event => {
     event.preventDefault();
-    const proof = tg?.initData, view = autopilotView;
-    const current = () => proof && proof === tg?.initData && view === autopilotView && paperAutopilotView();
-    if (!current() || !form.isConnected || autopilotStatus !== status
-        || cycleCreatePending || autopilotSaving || !form.reportValidity()) return;
+    if (!form.isConnected || view !== autopilotView || autopilotStatus !== status) return;
+    // The form belongs to the status receipt that rendered it, not whatever
+    // Telegram proof is present when a delayed click or submit arrives.
+    if (!proof || proof !== tg?.initData) {
+      invalidateAutopilotStatus();
+      target.replaceChildren();
+      $("autopilotRefresh").disabled = false;
+      if (tg?.initData && paperAutopilotView()) void loadAutopilotStatus(true);
+      return;
+    }
+    const current = () => proof === tg?.initData && view === autopilotView && paperAutopilotView();
+    if (!current() || cycleCreatePending || autopilotSaving || !form.reportValidity()) return;
     if (!globalThis.crypto?.randomUUID) {
       toast("Для создания сессии откройте актуальную версию Telegram.");
       return;

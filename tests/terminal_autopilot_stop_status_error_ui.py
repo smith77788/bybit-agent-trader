@@ -73,7 +73,7 @@ async def main():
                 await expect(status).to_contain_text("Выключен настройками")
                 assert posts == [{"enabled": False}]
 
-                # Failed status never restores Start, or a stale Stop after a new visit.
+                # A read fault never restores Start after a confirmed Stop.
                 failure = 503
                 await page.locator("#autopilotRefresh").click()
                 await expect(status).to_have_text("Статус недоступен")
@@ -86,6 +86,13 @@ async def main():
                     window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
                     window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
                 }""")
+                # Resuming the same signed Paper visit retains Stop only.
+                await expect(status).to_contain_text("Доступна только остановка демо-автотрейда")
+                await expect(toggle).to_have_text("Остановить демо-автотрейд")
+                await expect(page.locator("#autopilotConfirm")).to_have_count(0)
+                # Leaving Lab really retires the proof-bound Stop receipt.
+                await page.locator('body > nav [data-go="trade"]').click()
+                await page.locator('body > nav [data-go="lab"]').click()
                 await expect(status).to_contain_text("Статус недоступен")
                 await expect(toggle).to_be_hidden()
                 failure = None
@@ -97,7 +104,7 @@ async def main():
                 assert not errors and posts == [{"enabled":False}] and not engine.ex.positions()
                 await page.close()
             await browser.close()
-    print("OK — only explicit Stop across a transient read fault; retired visit and signed refusal fail closed")
+    print("OK — only explicit Stop across a transient read fault; same-proof resume retains Stop, retired Lab visit and signed refusal fail closed")
 
 
 if __name__ == "__main__":

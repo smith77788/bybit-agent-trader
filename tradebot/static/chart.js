@@ -54,6 +54,7 @@ function createMarketChart(root, legend) {
     visible = true;
   function reset() {
     key = null;
+    latest = "";
     candles.setMarkers([]);
     lines.forEach((l) => candles.removePriceLine(l));
     lines = [];

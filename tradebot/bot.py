@@ -814,7 +814,7 @@ def main():
                                         ("oq", "движок Omni-Quant"), ("kill", "аварийная остановка")])
         for uid in S.allowed_user_ids:
             try:
-                await app_.bot.send_message(uid, f"🤖 Бот {webapp.release()} запущен. {MODE_RU[S.mode]}. /app · /diag · /help")
+                await app_.bot.send_message(uid, f"🤖 Бот запущен. Режим: {MODE_RU[S.mode]}.\nВерсия {webapp.release()}. Команды: /app · /diag · /help")
             except Exception:
                 log.exception("hello failed")
         await OQ.start()   # движок Omni-Quant в том же event loop; режим выводится из TRADING_MODE

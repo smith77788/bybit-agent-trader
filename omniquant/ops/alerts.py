@@ -14,6 +14,7 @@ from typing import Any
 import aiohttp
 import orjson
 
+from .alerts_ru import humanize_alert
 from .logging import get
 
 log = get(__name__)
@@ -71,7 +72,7 @@ class AlertDispatcher:
         for sink in self._sinks:
             self._spawn(self._guard(sink(level, title, payload), "sink"))
         if self.telegram_token and self.telegram_chat_id:
-            self._spawn(self._guard(self._telegram(format_alert(level, title, payload)), "telegram"))
+            self._spawn(self._guard(self._telegram(humanize_alert(level, title, payload)), "telegram"))
         if self.webhook_url:
             self._spawn(self._guard(self._webhook(level, title, payload), "webhook"))
 

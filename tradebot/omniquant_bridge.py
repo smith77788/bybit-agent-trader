@@ -35,16 +35,16 @@ def plan_mode(trading_mode: str, bot_live_confirm: bool, oq_live_confirm: str, h
     """
     testnet = trading_mode != "live"
     if forced == "observe":
-        return "observe", False, "OQ_MODE=observe: только наблюдение за основным рынком"
+        return "observe", False, "только наблюдение (так задано в настройках), сделки не открываются"
     if trading_mode == "paper":
-        return "observe", False, "TRADING_MODE=paper: только наблюдение за основным рынком"
+        return "observe", False, "бумажный, только наблюдение за рынком, сделки не открываются"
     if not has_keys:
-        return "observe", False, ("нет ключей суб-аккаунта Omni-Quant (OQ_BYBIT_API_KEY/SECRET): "
-                                  "только наблюдение за основным рынком")
+        return "observe", False, ("только наблюдение: для торговли нужны ключи отдельного суб-аккаунта Bybit, "
+                                  "а их нет")
     if trading_mode == "live" and not (bot_live_confirm and oq_live_confirm == LIVE_PHRASE):
-        return "observe", False, ("live требует LIVE_TRADING_CONFIRM и OQ_LIVE_CONFIRM: "
-                                  "пока только наблюдение за основным рынком")
-    return "trade", testnet, "торговля на testnet" if testnet else "РЕАЛЬНАЯ торговля"
+        return "observe", False, ("пока только наблюдение: реальная торговля не подтверждена в настройках "
+                                  "(нужны LIVE_TRADING_CONFIRM и OQ_LIVE_CONFIRM)")
+    return "trade", testnet, "торговля на тестовой сети (не настоящие деньги)" if testnet else "РЕАЛЬНАЯ торговля"
 
 
 def status_text(st: dict[str, Any]) -> str:
@@ -113,10 +113,11 @@ class OmniQuantBridge:
         alerts = AlertDispatcher(webhook_url=settings.webhook_url)
 
         async def to_telegram(level: str, title: str, payload: dict[str, Any]) -> None:
-            if level == "info" and not title.startswith(("Engine started", "Regime", "Daily retrain")):
+            if level == "info" and not title.startswith(("Engine started", "Regime", "Daily retrain",
+                                                         "Latency back")):
                 return
-            from omniquant.ops.alerts import format_alert
-            await self.notify(format_alert(level, title, payload))
+            from omniquant.ops.alerts_ru import humanize_alert
+            await self.notify(humanize_alert(level, title, payload, note=self.note))
 
         alerts.add_sink(to_telegram)
         return Engine(settings, Mode(mode), alerts)
@@ -129,19 +130,20 @@ class OmniQuantBridge:
             self.engine = self.build()
         except Exception as e:
             log.exception("Omni-Quant config rejected")
-            await self.notify(f"⚠️ Omni-Quant не запущен: {e}")
+            await self.notify(f"⚠️ Движок Omni-Quant не запущен: ошибка в его настройках ({str(e)[:300]}). "
+                              "Основной бот работает.")
             return
         self.task = asyncio.create_task(self._run(), name="omniquant")
 
     async def _run(self) -> None:
         try:
-            await self.engine.start()
-            await self.notify(f"🧠 Omni-Quant: {self.note}")
+            await self.engine.start()      # its "Engine started" alert already tells the owner the mode
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("Omni-Quant start failed")
-            await self.notify(f"🚨 Omni-Quant не смог стартовать: {e!r}. Торговля движка не ведётся.")
+            await self.notify(f"🚨 Движок Omni-Quant не запустился, его сделки не ведутся. Основной бот работает.\n"
+                              f"Ошибка: {str(e)[:300] or type(e).__name__}")
             await self.engine.stop()
             self.engine = None
 

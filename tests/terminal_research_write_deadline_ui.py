@@ -118,6 +118,72 @@ async def main():
             await browser.close()
     print("OK — busy, timeout, disconnect, other conflict and malformed research replies recover at 320/390/430/1280; zero replays or trades")
 
+async def check_uncertain_pair(width):
+    with TemporaryDirectory() as root:
+        app, engine, agent = terminal_app(Path(root))
+        autopilot.register_routes(app, autopilot.Autopilot(engine, agent), AsyncMock())
+        async with TestServer(app) as server, async_playwright() as pw:
+            url = str(server.make_url("/"))
+            browser = await pw.chromium.launch(executable_path=os.environ["CHROME_BIN"])
+            page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True)
+            token = header()["X-Init-Data"]
+            calls, errors = [], []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            async def route(r):
+                req = r.request
+                if req.url.startswith("https://telegram.org/"):
+                    return await r.fulfill(content_type="application/javascript", body=
+                        "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(token) + "}}")
+                if not req.url.startswith(url):
+                    return await r.abort()
+                if not req.url.endswith("/api/lab"):
+                    assert req.method == "GET"
+                    return await r.continue_()
+                headers = await req.all_headers()
+                assert headers["x-init-data"] == token
+                if req.method == "POST":
+                    calls.append(("POST", req.post_data_json["symbol"]))
+                    return await r.fulfill(status=502, body="fixture gateway")
+                pair = headers["x-lab-symbol"]
+                calls.append(("GET", pair))
+                report = reading(pair) if pair == "BTCUSDT" and calls.count(("GET", pair)) > 1 else {}
+                return await r.fulfill(json=report)
+
+            try:
+                await page.route("**/*", route)
+                await page.goto(url)
+                await page.locator('body > nav [data-go="lab"]').click()
+                await page.locator("#labResearch > summary").click()
+                result, run = page.locator("#result"), page.locator("#experiment")
+                await expect(result).to_contain_text("Здесь появится результат")
+                await run.click()
+                await expect(result).to_contain_text("Результат запуска неизвестен")
+                await expect(run).to_be_disabled()
+                await page.locator("#labSymbol").click()
+                await page.locator('#uiMarkets [data-uh-sym="ETHUSDT"]').click()
+                await expect(result).to_contain_text("Здесь появится результат")
+                # Reading ETH must not satisfy the pending BTC receipt check.
+                await expect(run).to_be_disabled(timeout=1200)
+                assert calls == [("GET", "BTCUSDT"), ("POST", "BTCUSDT"), ("GET", "ETHUSDT")]
+                await result.get_by_role("button", name="Прочитать отчёт BTCUSDT").click()
+                await expect(result.get_by_role("heading")).to_contain_text("BTCUSDT")
+                await expect(result).to_contain_text("не подтверждает завершение")
+                await expect(run).to_be_enabled()
+                assert calls == [("GET", "BTCUSDT"), ("POST", "BTCUSDT"), ("GET", "ETHUSDT"), ("GET", "BTCUSDT")]
+                assert not errors and not engine.ex.positions()
+                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            finally:
+                await browser.close()
+    print(f"OK {width} — changing pairs does not acknowledge a lost research reply")
+
+
+async def run_all():
+    if os.getenv("LAB_PAIR_RECEIPT_ONLY") != "1":
+        await main()
+    for width in (320, 390):
+        await check_uncertain_pair(width)
+
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run_all())

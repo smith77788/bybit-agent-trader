@@ -1003,9 +1003,13 @@ function autopilotPairs(status) {
     positions.every(symbol => typeof symbol === "string" && /^[A-Z0-9._-]{1,24}$/.test(symbol))
     ? [...new Set(positions)] : [];
 }
+function autopilotFixedCycleEnded(status) {
+  return status?.cycle_setup === "fixed_session" &&
+    ["expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"].includes(status.cycle_session?.status);
+}
 function autopilotCycleStartBlocked(status) {
   return ["single_owner_required", "owner_only", "broker_unavailable", "invalid_config"].includes(status?.cycle_setup)
-    || status?.cycle_session?.status === "session_mismatch"
+    || status?.cycle_session?.status === "session_mismatch" || autopilotFixedCycleEnded(status)
     || (status?.cycle_control === true && status.cycle_session?.status !== "ready");
 }
 function autopilotCycleSetupNote(status) {
@@ -1029,6 +1033,8 @@ function autopilotReadinessText() {
   const status = autopilotStatus;
   if (status?.enabled === false && status.cycle_session?.status === "session_mismatch")
     return "Настройки и сохранённая демо-сессия не совпадают. Запуск заблокирован.";
+  if (status?.enabled === false && autopilotFixedCycleEnded(status))
+    return "Фиксированная демо-сессия завершена. Запуск заблокирован.";
   if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
     return "Сначала сохраните новую демо-сессию. Запустить её можно отдельно.";
   if (status?.paper_control === true && status.enabled === true) {

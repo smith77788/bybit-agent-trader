@@ -1911,13 +1911,16 @@ function ticket(side, previous) {
           if (result?.ok !== true || !Number.isFinite(result.price) || result.price <= 0) {
             throw Error(unknownReceipt);
           }
-          if (valid()) sheet.close();
-          toast("Демо-позиция открыта по " + px(result.price));
-          await loadState();
-          if (tab === "trade") {
+          const showPositions = valid() && legacyTicketActive(view);
+          if (showPositions) sheet.close();
+          toast("Демо-позиция открыта: " + pair + " по " + px(result.price));
+          // A receipt can arrive after the user left this ticket. Refresh the
+          // account, but do not reopen or replace their current screen.
+          if (showPositions) {
             switchTool("positions");
             loadChart();
           }
+          await loadState();
         });
       };
     });

@@ -65,7 +65,7 @@ let stateError = "",
   bookPending = null;
 const mobile = matchMedia("(width < 950px)");
 const BOOK_MAX_AGE_MS = 8_000;
-let bookSocket, streamNext = 0, streamDelay = 1_000;
+let bookSocket, bookSocketProof, streamNext = 0, streamDelay = 1_000;
 function onBookView() {
   return tab === "trade" && tool === "book" && !document.hidden && $("gate").hidden;
 }
@@ -78,18 +78,26 @@ function stopBookStream() {
   retireBookRead();
   const socket = bookSocket;
   bookSocket = null;
+  bookSocketProof = undefined;
   streamNext = 0;
   streamDelay = 1_000;
   if (socket) socket.close();
   if (book?.source === "ws") book = null;
 }
 function connectBookStream() {
-  if (!onBookView() || bookSocket || performance.now() < streamNext || !window.WebSocket) return;
+  if (!onBookView()) return;
+  const proof = tg?.initData;
+  if (bookSocket && bookSocketProof !== proof) {
+    stopBookStream();
+    renderTool();
+  }
+  if (!proof || bookSocket || performance.now() < streamNext || !window.WebSocket) return;
   const sym = symbol;
   let socket;
   function lost() {
     if (bookSocket !== socket) return;
     bookSocket = null;
+    bookSocketProof = undefined;
     streamNext = performance.now() + streamDelay;
     streamDelay = Math.min(30_000, streamDelay * 2);
     if (book?.source === "ws") book = null;
@@ -103,6 +111,7 @@ function connectBookStream() {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     socket = new WebSocket(url);
     bookSocket = socket;
+    bookSocketProof = proof;
   } catch {
     streamNext = performance.now() + 30_000;
     return;
@@ -115,13 +124,17 @@ function connectBookStream() {
   }, 8_000);
   socket.onopen = () => {
     clearTimeout(connectTimeout);
-    if (bookSocket === socket)
-      socket.send(JSON.stringify({init: tg.initData, symbol: sym}));
+    if (bookSocket !== socket) return;
+    if (tg?.initData !== proof || !onBookView()) {
+      socket.close();
+      return;
+    }
+    socket.send(JSON.stringify({init: proof, symbol: sym}));
   };
   socket.onclose = () => { clearTimeout(connectTimeout); lost(); };
   socket.onerror = () => socket.close();
   socket.onmessage = ({data}) => {
-    if (bookSocket !== socket || sym !== symbol || !onBookView()) return;
+    if (bookSocket !== socket || proof !== tg?.initData || sym !== symbol || !onBookView()) return;
     let next;
     try { next = JSON.parse(data); } catch { socket.close(); return; }
     if (next?.symbol !== sym) return;

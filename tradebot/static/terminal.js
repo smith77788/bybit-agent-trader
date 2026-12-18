@@ -86,7 +86,9 @@ function stopBookStream() {
 function validStreamBookSide(side) {
   const positive = (n) => (typeof n === "number" || typeof n === "string")
     && Number.isFinite(Number(n)) && Number(n) > 0;
-  return Array.isArray(side) && side.every(row => Array.isArray(row)
+  // The stream contract only emits snapshots with both sides present.
+  // An empty side must not displace REST or extend the WS freshness timer.
+  return Array.isArray(side) && side.length > 0 && side.every(row => Array.isArray(row)
     && positive(row[0]) && positive(row[1]));
 }
 function connectBookStream() {

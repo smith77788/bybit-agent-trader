@@ -46,8 +46,8 @@ async def check(playwright, corruption):
                                                       "bids": [["100", "827001"]], "asks": [["101", "1"]]})
                     return await req.continue_()
 
-                def frame(socket, bids, clock=(12, 13)):
-                    body = {"type": "book", "symbol": "BTCUSDT", "bids": bids, "asks": [["101", "1"]]}
+                def frame(socket, bids, clock=(12, 13), asks=None):
+                    body = {"type": "book", "symbol": "BTCUSDT", "bids": bids, "asks": [["101", "1"]] if asks is None else asks}
                     if clock is not None:
                         body.update(ts=clock[0], server_ts=clock[1])
                     socket.send(json.dumps(body))
@@ -79,6 +79,14 @@ async def check(playwright, corruption):
                                           (12.5, 13.5), (2**53, 2**53), None)
                         ]
                     )
+                    if corruption == "empty":
+                        for empty_bids, empty_asks in (([], None), ([["100", "827099"]], [])):
+                            frame(socket, [["100", "827010"]])
+                            await book.get_by_text("827010", exact=True).wait_for(timeout=2400)
+                            frame(socket, empty_bids, asks=empty_asks)
+                            await book.get_by_text("827001", exact=True).wait_for(timeout=2400)
+                            assert "резерв" in await book.locator(".book-status").inner_text()
+                        invalid = []
                     for i, (bad_bids, bad_clock) in enumerate(invalid):
                         good_qty = str(827010 + i)
                         frame(socket, [["100", good_qty]])
@@ -98,7 +106,7 @@ async def check(playwright, corruption):
             await browser.close()
 
 
-@pytest.mark.parametrize("corruption", ["level", "clock"])
+@pytest.mark.parametrize("corruption", ["level", "clock", "empty"])
 def test_signed_terminal_book_stream_rejects_invalid_snapshot_and_recovers(corruption):
     if os.environ.get("CHROME_BIN"):
         import playwright.async_api as playwright

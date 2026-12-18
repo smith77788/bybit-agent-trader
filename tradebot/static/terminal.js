@@ -629,8 +629,8 @@ function renderBook() {
   };
   return (
     `<p class="book-status">${book.source === "ws" ? "WebSocket Bybit" : "Снимок Bybit · резерв"} · ${esc(symbol)}</p><div class="row muted"><span>Покупка</span><span>Спред ${px(+book.asks[0][0] - book.bids[0][0])}</span><span>Продажа</span></div>` +
-    book.bids
-      .map((r, i) => `<div class="bookrow">${cell(r, true)}${cell(book.asks[i], false)}</div>`)
+    Array.from({length: Math.max(book.bids.length, book.asks.length)}, (_, i) =>
+      `<div class="bookrow">${cell(book.bids[i], true)}${cell(book.asks[i], false)}</div>`)
       .join("")
   );
 }

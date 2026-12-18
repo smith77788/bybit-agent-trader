@@ -78,6 +78,18 @@ async def test_signed_terminal_renders_uneven_book_depth(width):
                 await expect(rows).to_have_count(2, timeout=2000)
                 await expect(rows.nth(1).locator("div").nth(0)).to_contain_text("63,299.00")
                 await expect(rows.nth(1).locator("div").nth(1)).to_be_empty()
+                # Valid neighboring price levels must not collapse to the same visible quote.
+                await frames.put(frame(u=9, seq=76, bids=[["100.000100", "2"]],
+                                       asks=[["100.000200", "5"]]))
+                await expect(rows).to_have_count(1, timeout=2000)
+                await expect(rows.first.get_by_text("100.0001", exact=True)).to_be_visible(timeout=1200)
+                await expect(rows.first.get_by_text("100.0002", exact=True)).to_be_visible()
+                assert await book.evaluate("(el) => el.scrollWidth <= el.clientWidth")
+                await frames.put(frame(u=10, seq=77,
+                                       bids=[["100.00010000000000000001", "77777777777777777777"]],
+                                       asks=[["100.00020000000000000002", "88888888888888888888"]]))
+                await expect(rows.first.get_by_text("100.00010000000000000001", exact=True)).to_be_visible()
+                await expect(rows.first.get_by_text("100.00020000000000000002", exact=True)).to_be_visible()
                 assert await book.evaluate("(el) => el.scrollWidth <= el.clientWidth")
                 await page.locator("[data-mobile-view=chart]" if width < 950 else "[data-tool=signal]").click()
                 await expect(page.locator("#chartArea")).to_be_visible()

@@ -759,6 +759,14 @@ async function loadBook() {
   }
   if (onBookView()) renderTool();
 }
+function bookQuotePrice(value) {
+  const parts = /^([0-9]{1,20})(?:\.([0-9]{1,20}))?$/.exec(String(value));
+  if (!parts) return px(value);
+  // Preserve quoted decimal digits; rounding separate levels may make them look identical.
+  const whole = parts[1].replace(/^0+(?=\d)/, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const fractional = (parts[2] || "").replace(/0+$/, "").padEnd(prec(value), "0");
+  return whole + "." + fractional;
+}
 function renderBook() {
   if (bookViewProof !== tg?.initData) return empty("Ожидаем свежий стакан…");
   if (book && performance.now() >= bookDeadline) return empty("Стакан устарел · ждём обновления");
@@ -767,7 +775,7 @@ function renderBook() {
   const max = Math.max(...book.bids.concat(book.asks).map((r) => Number(r[1])));
   const cell = (row, bid) => {
     if (!row) return "<div></div>";
-    const p = `<span class="${bid ? "green" : "red"}">${px(row[0])}</span>`;
+    const p = `<span class="${bid ? "green" : "red"}">${bookQuotePrice(row[0])}</span>`;
     const size = `<span>${esc(row[1])}</span>`;
     return `<div style="--depth:${(100 * row[1]) / max}%">${bid ? size + p : p + size}</div>`;
   };

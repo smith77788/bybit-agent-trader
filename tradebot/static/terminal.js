@@ -96,6 +96,12 @@ function validStreamBookSide(side) {
   return Array.isArray(side) && side.length > 0 && side.every(row => Array.isArray(row)
     && positive(row[0]) && positive(row[1]));
 }
+// The first level represents the best quote only if both sides are sorted.
+function bookDepthConsistent({bids, asks}) {
+  return bids.every((row, i) => !i || Number(row?.[0]) <= Number(bids[i - 1]?.[0]))
+    && asks.every((row, i) => !i || Number(row?.[0]) >= Number(asks[i - 1]?.[0]))
+    && !(Number(bids[0]?.[0]) > Number(asks[0]?.[0]));
+}
 function connectBookStream() {
   if (!onBookView()) return;
   const proof = tg?.initData;
@@ -165,7 +171,8 @@ function connectBookStream() {
       && Number.isSafeInteger(next.server_ts) && next.server_ts > 0;
     const age = validClock ? next.server_ts - next.ts : NaN;
     if (validClock && (age < -1000 || age >= BOOK_MAX_AGE_MS)) return;
-    if (!validClock || !validStreamBookSide(next.bids) || !validStreamBookSide(next.asks)) {
+    if (!validClock || !validStreamBookSide(next.bids) || !validStreamBookSide(next.asks)
+      || !bookDepthConsistent(next)) {
       if (book?.source === "ws") {
         book = null;
         renderTool();
@@ -676,7 +683,7 @@ async function loadBook() {
       && Number.isSafeInteger(data?.server_ts) && data.server_ts > 0;
     const age = validClock ? data.server_ts - data.ts : NaN;
     if (!validClock || age < -1000
-      || !validFallbackBookSide(data.bids) || !validFallbackBookSide(data.asks)) {
+      || !validFallbackBookSide(data.bids) || !validFallbackBookSide(data.asks) || !bookDepthConsistent(data)) {
       book = null;
       bookError = "Свежесть стакана не подтверждена";
     } else {

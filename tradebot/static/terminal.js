@@ -1236,7 +1236,7 @@ function autopilotCycleSummary(session) {
     ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
 }
 
-let cycleCreatePending = false;
+let cycleCreatePending = null;
 function autopilotCycleForm(status) {
   if (status.cycle_control !== true || status.enabled !== false) return "";
   const allowed = ["not_configured", "expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"];
@@ -1256,7 +1256,9 @@ function bindAutopilotCycleForm(target, status) {
   if (!form) return;
   const button = form.querySelector("button");
   const proof = autopilotStatusProof, view = autopilotView;
-  button.disabled = cycleCreatePending;
+  button.disabled = !!cycleCreatePending;
+  button.textContent = cycleCreatePending?.overdue && cycleCreatePending.proof === tg?.initData
+    ? "Сохранение не подтверждено" : "Сохранить демо-сессию";
   form.onsubmit = async event => {
     event.preventDefault();
     if (!form.isConnected || view !== autopilotView || autopilotStatus !== status) return;
@@ -1269,7 +1271,8 @@ function bindAutopilotCycleForm(target, status) {
       if (tg?.initData && paperAutopilotView()) void loadAutopilotStatus(true);
       return;
     }
-    const current = () => proof === tg?.initData && view === autopilotView && paperAutopilotView();
+    const samePaper = () => proof && proof === tg?.initData && paperAutopilotView();
+    const current = () => view === autopilotView && samePaper();
     if (!current() || cycleCreatePending || autopilotSaving || !form.reportValidity()) return;
     if (!globalThis.crypto?.randomUUID) {
       toast("Для создания сессии откройте актуальную версию Telegram.");
@@ -1279,19 +1282,36 @@ function bindAutopilotCycleForm(target, status) {
     const cycle = {id: crypto.randomUUID(), goal_profit: Number(formData.get("goal_profit")),
                    loss_limit: Number(formData.get("loss_limit")), max_cycles: Number(formData.get("max_cycles")),
                    deadline: Math.floor(Date.now() / 1000) + 3600 * Number(formData.get("hours"))};
-    cycleCreatePending = true;
+    const pending = cycleCreatePending = {proof, overdue: false};
     button.disabled = true;
+    // End the UI wait even if this WebView ignores AbortSignal. Keep the
+    // write reservation until the actual transport settles; a GET can only
+    // report observed state, not prove an in-flight write won't commit later.
+    const controller = new AbortController();
+    const deadline = setTimeout(() => {
+      pending.overdue = true;
+      controller.abort();
+      if (!samePaper()) return;
+      toast("Ответ не получен. Проверяю состояние демо-сессии.");
+      abortAutopilotRead();
+      // Retire the old read's view too, so its abort cannot erase this read.
+      void loadAutopilotStatus(true);
+    }, AUTOPILOT_WRITE_TIMEOUT_MS);
     try {
-      const receipt = await api("autopilot", {create_cycle: cycle}, {current});
+      const receipt = await api("autopilot", {create_cycle: cycle}, {
+        current: () => !pending.overdue && current(), signal: controller.signal,
+      });
       if (current() && receipt?.cycle_session?.spec?.id === cycle.id && receipt.enabled === false)
         toast("Демо-сессия сохранена. Автотрейд не запускался.");
       else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");
     } catch (error) {
-      if (current()) toast(error?.message || "Результат неизвестен. Проверяю состояние.");
+      if (!pending.overdue && current()) toast(error?.message || "Результат неизвестен. Проверяю состояние.");
     } finally {
-      cycleCreatePending = false;
-      if (current()) {
-        if (button.isConnected) button.disabled = false;
+      clearTimeout(deadline);
+      cycleCreatePending = null;
+      if (samePaper()) {
+        // Refresh may replace the view, not the current signed Paper scope.
+        abortAutopilotRead();
         void loadAutopilotStatus(true);
       }
     }
@@ -1358,6 +1378,11 @@ async function loadAutopilotStatus(manual = false) {
     const sessionId = status.cycle_session?.spec?.id;
     const sameCycleSession = autopilotStatusProof === proof && typeof sessionId === "string" &&
       sessionId !== "" && autopilotStatus?.cycle_session?.spec?.id === sessionId;
+    const previousCycle = autopilotStatus?.cycle_session;
+    const sameCycleDraftScope = autopilotStatusProof === proof &&
+      previousCycle?.status === status.cycle_session?.status &&
+      (sameCycleSession || (status.cycle_session?.status === "not_configured" &&
+        sessionId == null && previousCycle?.spec?.id == null));
     const openCycles = new Set(sameCycleSession
       ? [...target.querySelectorAll("[data-paper-cycle-row][open]")].map(row => row.dataset.paperCycleRow)
       : autopilotCycleReading && autopilotCycleReading.proof === proof && autopilotCycleReading.sessionId === sessionId
@@ -1382,7 +1407,8 @@ async function loadAutopilotStatus(manual = false) {
     // The 10-second status poll must not wipe a demo-session form the user is filling in:
     // keep that node (open state, typed values, focus, mobile keyboard) and refresh everything around it.
     const editing = target.querySelector(":scope > details[data-autopilot-cycle-details]");
-    const keepForm = editing && (editing.open || editing.contains(document.activeElement)) ? editing : null;
+    const hasDraft = editing && (editing.open || editing.contains(document.activeElement));
+    const keepForm = hasDraft && sameCycleDraftScope ? editing : null;
     const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
         ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
@@ -1406,6 +1432,8 @@ async function loadAutopilotStatus(manual = false) {
       keepForm.after(...after);
     } else {
       target.replaceChildren(tpl.content);
+      if (hasDraft && fresh && !sameCycleDraftScope)
+        toast("Демо-сессия изменилась. Проверьте настройки новой сессии.");
     }
     for (const row of target.querySelectorAll("[data-paper-cycle-row]")) {
       if (openCycles.has(row.dataset.paperCycleRow)) row.open = true;

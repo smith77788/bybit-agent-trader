@@ -1005,6 +1005,7 @@ function autopilotPairs(status) {
 }
 function autopilotCycleStartBlocked(status) {
   return ["single_owner_required", "owner_only", "broker_unavailable", "invalid_config"].includes(status?.cycle_setup)
+    || status?.cycle_session?.status === "session_mismatch"
     || (status?.cycle_control === true && status.cycle_session?.status !== "ready");
 }
 function autopilotCycleSetupNote(status) {
@@ -1026,6 +1027,8 @@ function autopilotReadinessText() {
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
   if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
   const status = autopilotStatus;
+  if (status?.enabled === false && status.cycle_session?.status === "session_mismatch")
+    return "Настройки и сохранённая демо-сессия не совпадают. Запуск заблокирован.";
   if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
     return "Сначала сохраните новую демо-сессию. Запустить её можно отдельно.";
   if (status?.paper_control === true && status.enabled === true) {

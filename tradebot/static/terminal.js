@@ -1997,10 +1997,16 @@ async function start() {
     tick++;
   }
   setInterval(refresh, 2000);
-  window.addEventListener("pagehide", () => {
+  const suspend = () => {
     stopBookStream();
+    // A background snapshot must not look fresh while the resumed read waits.
+    book = null;
+    bookError = "";
+    bookDeadline = 0;
+    if (tab === "trade" && tool === "book" && $("gate").hidden) renderTool();
     suspendAutopilotPage();
-  });
+  };
+  window.addEventListener("pagehide", suspend);
   const resume = () => {
     if (document.hidden) return;
     const wasSuspended = autopilotPageSuspended;
@@ -2013,10 +2019,8 @@ async function start() {
     if (event.persisted && autopilotPageSuspended) resume();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      stopBookStream();
-      suspendAutopilotPage();
-    } else resume();
+    if (document.hidden) suspend();
+    else resume();
   });
 }
 $("deskRefresh").onclick=loadDesk;

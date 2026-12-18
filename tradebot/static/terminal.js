@@ -994,7 +994,7 @@ function autopilotAccountStale() {
   return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
 }
 function autopilotStartBlocked() {
-  return !autopilotAccountReady() || autopilotAccountStale() || !!(account.halted || account.paused)
+  return !!cycleCreatePending || !autopilotAccountReady() || autopilotAccountStale() || !!(account.halted || account.paused)
     || autopilotCycleStartBlocked(autopilotStatus);
 }
 function autopilotPairs(status) {
@@ -1026,6 +1026,8 @@ function autopilotReadinessText() {
   if (account.halted || account.paused) return "Счёт на паузе. Это не подтверждение работы сканера.";
   if (autopilotAccountStale()) return "Данные счёта устарели. Запуск доступен после обновления счёта.";
   const status = autopilotStatus;
+  if (status?.enabled === false && cycleCreatePending)
+    return "Запуск недоступен, пока не завершится сохранение демо-сессии.";
   if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
     return "Сначала сохраните новую демо-сессию. Запустить её можно отдельно.";
   if (status?.paper_control === true && status.enabled === true) {
@@ -1232,6 +1234,7 @@ function bindAutopilotCycleForm(target, status) {
                    deadline: Math.floor(Date.now() / 1000) + 3600 * Number(formData.get("hours"))};
     cycleCreatePending = true;
     button.disabled = true;
+    updateAutopilotAvailability();
     try {
       const receipt = await api("autopilot", {create_cycle: cycle}, {current});
       if (current() && receipt?.cycle_session?.spec?.id === cycle.id && receipt.enabled === false)
@@ -1240,11 +1243,15 @@ function bindAutopilotCycleForm(target, status) {
     } catch (error) {
       if (current()) toast(error?.message || "Результат неизвестен. Проверяю состояние.");
     } finally {
-      cycleCreatePending = false;
-      if (current()) {
-        if (button.isConnected) button.disabled = false;
-        void loadAutopilotStatus(true);
+      const refresh = paperAutopilotControlView();
+      // A status observed while the write was pending cannot admit Start.
+      // Keep a currently proven Stop available while confirming fresh state.
+      if (refresh) {
+        invalidateAutopilotStatus(true);
+        target.replaceChildren();
       }
+      cycleCreatePending = false;
+      if (refresh) void loadAutopilotStatus();
     }
   };
 }

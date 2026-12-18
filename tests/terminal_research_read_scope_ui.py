@@ -125,6 +125,8 @@ async def check_settled(width, outcome):
                 proof = (await request.all_headers())["x-init-data"]
                 reads.append(proof)
                 if proof == old:
+                    if outcome == "retry":
+                        return await r.fulfill(status=503, json={"error": "synthetic unavailable"})
                     return await r.fulfill(json=old_report)
                 assert proof == new
                 requested.set()
@@ -139,17 +141,33 @@ async def check_settled(width, outcome):
                 await page.click("body > nav [data-go=lab]")
                 await page.locator("#labResearch > summary").click()
                 result, history = page.locator("#result"), page.locator("#labHistory")
-                await expect(result).to_contain_text("OLD_SETTLED_REPORT")
-                await expect(history.locator("button")).to_have_count(2)
+                if outcome == "retry":
+                    await expect(result.get_by_role("button", name="Повторить чтение")).to_be_visible()
+                    await expect(history.locator("button")).to_have_count(0)
+                else:
+                    await expect(result).to_contain_text("OLD_SETTLED_REPORT")
+                    await expect(history.locator("button")).to_have_count(2)
                 await page.evaluate("loadAutopilotStatus()")
-                await expect(result).to_contain_text("OLD_SETTLED_REPORT")
+                if outcome == "retry":
+                    await expect(result.get_by_role("button", name="Повторить чтение")).to_be_visible()
+                else:
+                    await expect(result).to_contain_text("OLD_SETTLED_REPORT")
                 assert reads == [old]
                 if outcome == "restore":
                     await page.evaluate("async () => {Telegram.WebApp.initData = ''; await loadAutopilotStatus();}")
                     await expect(result).to_be_empty()
                     await expect(history.locator("button")).to_have_count(0)
                     assert reads == [old]
-                if outcome == "history":
+                if outcome == "retry":
+                    # Same task: no focus/status poll can retire the stale control first.
+                    old_button_retired = await page.evaluate("""proof => {
+                        const button = document.querySelector('#result button');
+                        Telegram.WebApp.initData = proof;
+                        button.click();
+                        return !button.isConnected;
+                    }""", new)
+                    assert old_button_retired, "one tap must retire the old retry without waiting for a poll"
+                elif outcome == "history":
                     # Tap an already-rendered history action before timer/focus detection.
                     await page.evaluate("""proof => {
                         Telegram.WebApp.initData = proof;
@@ -188,7 +206,7 @@ async def main():
             continue
         await check(width, outcome)
         print(f"OK {width}px, {outcome}, no writes")
-    for width, outcome in ((320, "settled"), (390, "denied"), (430, "restore"), (320, "history"), (430, "reselect")):
+    for width, outcome in ((320, "settled"), (390, "denied"), (430, "restore"), (320, "history"), (430, "reselect"), (320, "retry"), (390, "retry"), (430, "retry"), (1280, "retry")):
         if os.getenv("RESEARCH_SCOPE_CASE") not in (None, outcome):
             continue
         await check_settled(width, outcome)

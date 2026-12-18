@@ -28,7 +28,7 @@ async def check():
             url = str(server.make_url("/"))
             browser = await playwright.chromium.launch(executable_path=os.getenv("CHROME_BIN") or shutil.which("chromium"))
             for width in (320, 390, 430, 1280):
-                for retirement in ("pair", "visit", "proof", "current"):
+                for retirement in ("pair", "visit", "proof", "current", "deadline", "cap"):
                     page = await browser.new_page(
                         viewport={"width": width, "height": 720}, is_mobile=width < 950, has_touch=width < 950,
                     )
@@ -39,12 +39,13 @@ async def check():
                     # Emulate an HTTP reply already racing with cancellation. The
                     # generation check, not the transport's abort, must isolate it.
                     await page.add_init_script("""(() => {
-                        let first = true;
+                        let ignored = 0;
                         window.terminalBookRefusalRead = false;
                         const fetch = window.fetch.bind(window);
                         window.fetch = (path, opts) => {
-                            if (!first || !String(path).startsWith('/api/book?')) return fetch(path, opts);
-                            first = false;
+                            if (!String(path).startsWith('/api/book?') || ignored >= (window.bookReadsToIgnore || 1))
+                                return fetch(path, opts);
+                            ignored++;
                             return fetch(path, {...opts, signal: undefined}).then(response => {
                                 const json = response.json.bind(response);
                                 response.json = async () => {
@@ -56,6 +57,16 @@ async def check():
                             });
                         };
                     })()""")
+
+                    if retirement in ("deadline", "cap"):
+                        await page.add_init_script("""(() => {
+                            const schedule = window.setTimeout.bind(window);
+                            window.setTimeout = (fn, delay, ...args) =>
+                                schedule(fn, delay === 20000 ? 250 : delay, ...args);
+                        })()""")
+
+                    if retirement == "cap":
+                        await page.add_init_script("window.bookReadsToIgnore = 2;")
 
                     async def route(request):
                         path = urlsplit(request.request.url)
@@ -75,7 +86,7 @@ async def check():
                             pair = parse_qs(path.query)["symbol"][0]
                             book_requests.append(pair)
                             book_proofs.append(await request.request.header_value("x-init-data"))
-                            if len(book_requests) == 1:
+                            if len(book_requests) <= (2 if retirement == "cap" else 1):
                                 started.set()
                                 await release.wait()
                                 return await request.fulfill(status=403, json={"error": "Синтетический отказ"})
@@ -107,6 +118,25 @@ async def check():
                                 "Снимок Bybit · резерв · BTCUSDT", timeout=4500,
                             )
                             assert book_proofs[:2] == [initial_proof, rotated_proof], "book read did not change to renewed proof"
+
+                        elif retirement == "deadline":
+                            await expect(page.locator("#insight")).to_contain_text(
+                                "Стакан не ответил вовремя", timeout=1500,
+                            )
+                            await expect(page.locator("#insight .book-status")).to_have_text(
+                                "Снимок Bybit · резерв · BTCUSDT", timeout=4500,
+                            )
+                            assert book_proofs[:2] == [initial_proof, initial_proof]
+                        elif retirement == "cap":
+                            await expect(page.locator("#insight")).to_contain_text("Стакан не ответил вовремя")
+                            await page.evaluate("loadBook()")
+                            assert book_requests == ["BTCUSDT", "BTCUSDT"]
+                            for _ in range(4):
+                                await page.evaluate("loadBook()")
+                            assert book_requests == ["BTCUSDT", "BTCUSDT"], "unbounded pending REST reads"
+                            release.set()
+                            await page.wait_for_function("bookRestInFlight === 0")
+                            await page.evaluate("loadBook()")
 
                         release.set()
                         await page.wait_for_function("terminalBookRefusalRead")

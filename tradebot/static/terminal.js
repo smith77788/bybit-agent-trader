@@ -67,6 +67,8 @@ let stateError = "",
   bookPending = null;
 const mobile = matchMedia("(width < 950px)");
 const BOOK_MAX_AGE_MS = 8_000;
+const BOOK_REST_LIMIT = 2;
+let bookRestInFlight = 0;
 let bookSocket, streamNext = 0, streamDelay = 1_000;
 function onBookView() {
   return tab === "trade" && tool === "book" && !document.hidden && $("gate").hidden;
@@ -600,14 +602,34 @@ async function loadBook() {
   connectBookStream();
   const freshStream = () => book?.source === "ws" && performance.now() < bookDeadline;
   if (bookPending !== null || freshStream()) return;
+  // Abort may not settle a request in an older WebView. Bound orphaned
+  // REST reads across visits; a fresh stream still wins above.
+  if (bookRestInFlight >= BOOK_REST_LIMIT) {
+    if (!book && !bookError) {
+      bookError = "Обновление стакана задерживается";
+      renderTool();
+    }
+    return;
+  }
   const request = {controller: new AbortController(), proof};
   bookPending = request;
-  const current = () => bookPending === request && onBookView() && sym === symbol && proof === tg?.initData;
+  let expired = false, timeout;
+  const ownsRead = () => bookPending === request && onBookView() && sym === symbol && proof === tg?.initData;
+  const current = () => !expired && ownsRead();
   const started = performance.now();
-  const timeout = setTimeout(() => request.controller.abort(), 20_000);
+  const deadline = new Promise((_, reject) => {
+    timeout = setTimeout(() => {
+      expired = true;
+      reject(Error("Стакан не ответил вовремя"));
+      request.controller.abort();
+    }, 20_000);
+  });
   try {
     // api() must check the origin before handling a stale 403 globally.
-    const data = await api("book?symbol=" + encodeURIComponent(sym), undefined, {current, signal:request.controller.signal});
+    bookRestInFlight++;
+    const transport = api("book?symbol=" + encodeURIComponent(sym), undefined,
+      {current, signal:request.controller.signal}).finally(() => { bookRestInFlight--; });
+    const data = await Promise.race([transport, deadline]);
     if (!current() || freshStream()) return;
     const age = data.server_ts - data.ts;
     if (!Number.isFinite(Number(data.ts)) || !Number.isFinite(Number(data.server_ts))
@@ -622,8 +644,8 @@ async function loadBook() {
       bookError = "";
     }
   } catch (e) {
-    if (!current() || freshStream()) return;
-    bookError = e.message;
+    if (!ownsRead() || freshStream()) return;
+    bookError = expired ? "Стакан не ответил вовремя" : e.message;
     book = null;
   } finally {
     clearTimeout(timeout);

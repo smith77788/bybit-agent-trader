@@ -139,9 +139,14 @@ function connectBookStream() {
       loadBook();
       return;
     }
-    const age = next.server_ts - next.ts;
-    if (next.type !== "book" || !Number.isFinite(age) || age < -1000 || age >= BOOK_MAX_AGE_MS) return;
-    if (!validStreamBookSide(next.bids) || !validStreamBookSide(next.asks)) {
+    if (next.type !== "book") return;
+    // The server sends integer millisecond timestamps. Subtraction alone
+    // would treat nulls, booleans and numeric strings as a fresh book.
+    const validClock = Number.isSafeInteger(next.ts) && next.ts > 0
+      && Number.isSafeInteger(next.server_ts) && next.server_ts > 0;
+    const age = validClock ? next.server_ts - next.ts : NaN;
+    if (validClock && (age < -1000 || age >= BOOK_MAX_AGE_MS)) return;
+    if (!validClock || !validStreamBookSide(next.bids) || !validStreamBookSide(next.asks)) {
       if (book?.source === "ws") {
         book = null;
         renderTool();

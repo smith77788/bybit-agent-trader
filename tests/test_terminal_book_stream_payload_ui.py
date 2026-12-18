@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestServer
 from test_terminal import header, terminal_app
 
 
-async def check(playwright):
+async def check(playwright, corruption):
     proof = header()["X-Init-Data"]
     with TemporaryDirectory() as root:
         app, engine, _agent = terminal_app(Path(root))
@@ -46,9 +46,11 @@ async def check(playwright):
                                                       "bids": [["100", "827001"]], "asks": [["101", "1"]]})
                     return await req.continue_()
 
-                def frame(socket, bids):
-                    socket.send(json.dumps({"type": "book", "symbol": "BTCUSDT", "ts": 12,
-                                            "server_ts": 13, "bids": bids, "asks": [["101", "1"]]}))
+                def frame(socket, bids, clock=(12, 13)):
+                    body = {"type": "book", "symbol": "BTCUSDT", "bids": bids, "asks": [["101", "1"]]}
+                    if clock is not None:
+                        body.update(ts=clock[0], server_ts=clock[1])
+                    socket.send(json.dumps(body))
 
                 try:
                     await page.route("**/*", route)
@@ -60,12 +62,31 @@ async def check(playwright):
                     socket, hello = await asyncio.wait_for(sockets.get(), 4)
                     assert hello == {"init": proof, "symbol": "BTCUSDT"}
                     book = page.locator("#insight")
-                    for good_qty, bad in [("827002", [None]), ("827003", [["100", "Infinity"]]),
-                                          ("827004", [["-1", "1"]]), ("827005", [["100", 0]])]:
+                    if corruption == "clock":
+                        await book.evaluate("""el => {
+                            window.invalidClockRendered = false;
+                            new MutationObserver(() => {
+                                if (el.textContent.includes("827099")) window.invalidClockRendered = true;
+                            }).observe(el, {childList: true, subtree: true, characterData: true});
+                        }""")
+                    invalid = (
+                        [([None], (12, 13)), ([["100", "Infinity"]], (12, 13)),
+                         ([["-1", "1"]], (12, 13)), ([["100", 0]], (12, 13))]
+                        if corruption == "level"
+                        else [
+                            ([["100", "827099"]], clock)
+                            for clock in ((None, None), (False, False), ("12", "13"), (0, 0),
+                                          (12.5, 13.5), (2**53, 2**53), None)
+                        ]
+                    )
+                    for i, (bad_bids, bad_clock) in enumerate(invalid):
+                        good_qty = str(827010 + i)
                         frame(socket, [["100", good_qty]])
                         await book.get_by_text(good_qty, exact=True).wait_for(timeout=2400)
-                        frame(socket, bad)
+                        frame(socket, bad_bids, bad_clock)
                         await book.get_by_text("827001", exact=True).wait_for(timeout=2400)
+                        if corruption == "clock":
+                            assert not await page.evaluate("window.invalidClockRendered")
                         assert "резерв" in await book.locator(".book-status").inner_text()
                         assert not errors
                     frame(socket, [["100", "827006"]])
@@ -77,11 +98,12 @@ async def check(playwright):
             await browser.close()
 
 
-def test_signed_terminal_book_stream_rejects_invalid_level_and_recovers():
+@pytest.mark.parametrize("corruption", ["level", "clock"])
+def test_signed_terminal_book_stream_rejects_invalid_snapshot_and_recovers(corruption):
     if os.environ.get("CHROME_BIN"):
         import playwright.async_api as playwright
     else:
         playwright = pytest.importorskip("playwright.async_api")
         if not shutil.which("chromium"):
             pytest.skip("Chromium is unavailable")
-    asyncio.run(check(playwright))
+    asyncio.run(check(playwright, corruption))

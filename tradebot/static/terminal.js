@@ -1196,7 +1196,7 @@ function autopilotCycleSummary(session) {
     ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
 }
 
-let cycleCreatePending = false;
+let cycleCreatePending = null;
 function autopilotCycleForm(status) {
   if (status.cycle_control !== true || status.enabled !== false) return "";
   const allowed = ["not_configured", "expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"];
@@ -1215,11 +1215,14 @@ function bindAutopilotCycleForm(target, status) {
   const form = target.querySelector("[data-autopilot-cycle-form]");
   if (!form) return;
   const button = form.querySelector("button");
-  button.disabled = cycleCreatePending;
+  button.disabled = !!cycleCreatePending;
+  button.textContent = cycleCreatePending?.overdue && cycleCreatePending.proof === tg?.initData
+    ? "Сохранение не подтверждено" : "Сохранить демо-сессию";
   form.onsubmit = async event => {
     event.preventDefault();
     const proof = tg?.initData, view = autopilotView;
-    const current = () => proof && proof === tg?.initData && view === autopilotView && paperAutopilotView();
+    const samePaper = () => proof && proof === tg?.initData && paperAutopilotView();
+    const current = () => view === autopilotView && samePaper();
     if (!current() || !form.isConnected || autopilotStatus !== status
         || cycleCreatePending || autopilotSaving || !form.reportValidity()) return;
     if (!globalThis.crypto?.randomUUID) {
@@ -1230,23 +1233,35 @@ function bindAutopilotCycleForm(target, status) {
     const cycle = {id: crypto.randomUUID(), goal_profit: Number(formData.get("goal_profit")),
                    loss_limit: Number(formData.get("loss_limit")), max_cycles: Number(formData.get("max_cycles")),
                    deadline: Math.floor(Date.now() / 1000) + 3600 * Number(formData.get("hours"))};
-    cycleCreatePending = true;
+    const pending = cycleCreatePending = {proof, overdue: false};
     button.disabled = true;
-    // Older WebViews have AbortController but lack AbortSignal.timeout.
+    // End the UI wait even if this WebView ignores AbortSignal. Keep the
+    // write reservation until the actual transport settles; a GET can only
+    // report observed state, not prove an in-flight write won't commit later.
     const controller = new AbortController();
-    const deadline = setTimeout(() => controller.abort(), AUTOPILOT_WRITE_TIMEOUT_MS);
+    const deadline = setTimeout(() => {
+      pending.overdue = true;
+      controller.abort();
+      if (!samePaper()) return;
+      toast("Ответ не получен. Проверяю состояние демо-сессии.");
+      abortAutopilotRead();
+      // Retire the old read's view too, so its abort cannot erase this read.
+      void loadAutopilotStatus(true);
+    }, AUTOPILOT_WRITE_TIMEOUT_MS);
     try {
-      const receipt = await api("autopilot", {create_cycle: cycle}, {current, signal: controller.signal});
+      const receipt = await api("autopilot", {create_cycle: cycle}, {
+        current: () => !pending.overdue && current(), signal: controller.signal,
+      });
       if (current() && receipt?.cycle_session?.spec?.id === cycle.id && receipt.enabled === false)
         toast("Демо-сессия сохранена. Автотрейд не запускался.");
       else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");
     } catch (error) {
-      if (current()) toast(error?.message || "Результат неизвестен. Проверяю состояние.");
+      if (!pending.overdue && current()) toast(error?.message || "Результат неизвестен. Проверяю состояние.");
     } finally {
       clearTimeout(deadline);
-      cycleCreatePending = false;
-      if (current()) {
-        // A status read started before the save is not reconciliation.
+      cycleCreatePending = null;
+      if (samePaper()) {
+        // Refresh may replace the view, not the current signed Paper scope.
         abortAutopilotRead();
         void loadAutopilotStatus(true);
       }

@@ -17,6 +17,8 @@ from test_terminal import header, terminal_app
     "held-denial", "settled-proof", "settled-mode", "held-confirm-denial", "same-proof-confirm",
     "expired-before-tick", "expired-wall-rollback", "expired-preview",
     "edit-during-preview", "edit-before-access-revoked",
+    "preview-wrong-pair", "preview-wrong-side", "preview-missing-token",
+    "preview-missing-risk", "preview-bad-fee", "preview-bad-bracket", "valid-short-quote",
 ))
 async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, change):
     chromium = os.getenv("CHROME_BIN") or shutil.which("chromium")
@@ -93,14 +95,32 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                     return await r.fulfill(status=403, json={"error": "Доступ отозван"})
                 if change == "edit-during-preview" and width == 390:
                     return await r.fulfill(status=422, json={"error": "Сбой расчёта прежней суммы"})
-            return await r.fulfill(json={
+            payload = {
                 "token": "fixture-old-token" if proof == old else "fixture-new-token",
+                "symbol": req.post_data_json["symbol"], "side": req.post_data_json["side"],
                 "qty": .01, "entry": 60000, "stop": 59000, "target": 62000,
                 "fees": .2, "risk": 10, "gap": 11,
-            })
+            }
+            if payload["side"] == "Sell":
+                payload.update(stop=61000, target=58000, fees=0)
+            if len(requests) == 1:
+                if change == "preview-wrong-pair":
+                    payload["symbol"] = "ETHUSDT"
+                elif change == "preview-wrong-side":
+                    payload["side"] = "Sell"
+                elif change == "preview-missing-token":
+                    payload.pop("token")
+                elif change == "preview-missing-risk":
+                    payload.pop("risk")
+                elif change == "preview-bad-fee":
+                    payload["fees"] = -1
+                elif change == "preview-bad-bracket":
+                    payload["stop"] = 61500
+            return await r.fulfill(json=payload)
 
         async def open_preview():
-            await page.locator("#trade [data-order=Buy]").click()
+            side = "Sell" if change == "valid-short-quote" else "Buy"
+            await page.locator(f"#trade [data-order={side}]").click()
             await page.locator("#amount").fill("50")
             await page.locator("#preview").click()
 
@@ -145,6 +165,31 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                 assert preview_payloads[0][field] != edited
                 assert preview_payloads[1] == {**preview_payloads[0], field: edited}
                 assert auth_reads == auth_before
+                assert not errors and not engine.ex.positions()
+                return
+            if change == "valid-short-quote":
+                await expect(page.locator("#execute")).to_be_enabled()
+                await expect(page.locator("#sheetTitle")).to_contain_text("Шорт")
+                assert requests == [("/api/demo/preview", old)]
+                assert preview_payloads[0]["side"] == "Sell"
+                assert not errors and not engine.ex.positions()
+                return
+            if change.startswith("preview-"):
+                await expect(page.locator("#modalError")).to_have_text(
+                    "Расчёт не подтверждён. Проверьте параметры и рассчитайте риск заново.",
+                    timeout=2200,
+                )
+                await expect(page.locator("#execute")).to_have_count(0)
+                await expect(page.locator("#amount")).to_have_value("50")
+                await expect(page.locator("#gate")).to_be_hidden()
+                preview = page.locator("#preview")
+                if width < 950:
+                    await preview.tap()
+                else:
+                    await preview.click()
+                await expect(page.locator("#execute")).to_be_enabled()
+                assert requests == [("/api/demo/preview", old), ("/api/demo/preview", old)]
+                assert preview_payloads[0] == preview_payloads[1]
                 assert not errors and not engine.ex.positions()
                 return
             if expired:

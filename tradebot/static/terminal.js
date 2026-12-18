@@ -1797,6 +1797,16 @@ function legacyTicketActive(view) {
   sheet.close();
   return false;
 }
+function validLegacyPaperQuote(quote, pair, side) {
+  if (quote?.symbol !== pair || quote.side !== side ||
+      typeof quote.token !== "string" || !quote.token.trim()) return false;
+  if (![quote.qty, quote.entry, quote.stop, quote.target, quote.risk]
+    .every(value => Number.isFinite(value) && value > 0)) return false;
+  if (![quote.fees, quote.gap].every(value => Number.isFinite(value) && value >= 0) ||
+      !Number.isFinite(quote.qty * quote.entry)) return false;
+  return side === "Buy" ? quote.stop < quote.entry && quote.entry < quote.target
+    : quote.target < quote.entry && quote.entry < quote.stop;
+}
 function ticket(side, previous) {
   if (account.mode !== "paper" || !quoteReady()) return toast("Дождитесь обновления котировок");
   const long = side === "Buy",
@@ -1848,6 +1858,9 @@ function ticket(side, previous) {
         return;
       }
       if (failed) throw failure;
+      if (!validLegacyPaperQuote(q,pair,side)) {
+        throw Error("Расчёт не подтверждён. Проверьте параметры и рассчитайте риск заново.");
+      }
       modal(
         label,
         `<div>${line("Количество", q.qty + " " + pair.slice(0, -4))}

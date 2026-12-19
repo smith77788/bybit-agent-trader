@@ -12,7 +12,7 @@ from test_terminal import header, terminal_app
 
 
 @pytest.mark.parametrize("width", (320, 390, 430, 1280))
-@pytest.mark.parametrize("case", ("stale-dialog", "proof-without-state", "late-denial", "same-proof", "lost-response", "bad-json", "bad-receipt", "gateway", "rejected", "position-replaced", "position-missing-identity", "pnl-missing", "pnl-foreign", "pnl-string", "pnl-submitted", "pnl-zero", "pnl-loss", "receipt-after-disappearance", "receipt-after-replacement", "deadline-denial", "deadline-json"))
+@pytest.mark.parametrize("case", ("stale-dialog", "proof-without-state", "late-denial", "same-proof", "lost-response", "bad-json", "bad-receipt", "gateway", "rejected", "position-replaced", "position-missing-identity", "pnl-missing", "pnl-foreign", "pnl-string", "pnl-submitted", "pnl-zero", "pnl-loss", "receipt-after-disappearance", "receipt-after-replacement", "deadline-denial", "deadline-json", "reopen-after-loss", "reopen-while-pending", "replacement-after-loss"))
 async def test_legacy_paper_close_owned_by_current_proof(tmp_path, width, case):
     app, engine, _ = terminal_app(tmp_path)
     old, new = [header(uid)["X-Init-Data"] for uid in (42, 43)]
@@ -78,7 +78,12 @@ async def test_legacy_paper_close_owned_by_current_proof(tmp_path, width, case):
                         entered.set()
                         await release.wait()
                         return await r.fulfill(status=403, json={"error":"Старый доступ отозван"})
-                    if case == "lost-response":
+                    if case == "reopen-while-pending":
+                        entered.set()
+                        await release.wait()
+                        return await r.fulfill(status=409, json={"error":"Поздний отказ"})
+                    if case == "lost-response" or (case in ("reopen-after-loss", "replacement-after-loss")
+                                                   and len(writes) == 1):
                         return await r.abort()
                     if case == "bad-json":
                         return await r.fulfill(status=200, content_type="text/html", body="<html></html>")
@@ -148,6 +153,35 @@ async def test_legacy_paper_close_owned_by_current_proof(tmp_path, width, case):
             if case.startswith("deadline-"):
                 await page.clock.install()
             await page.locator("#confirm").click()
+            if case in ("reopen-after-loss", "reopen-while-pending", "replacement-after-loss"):
+                if case == "reopen-while-pending":
+                    await asyncio.wait_for(entered.wait(), 5)
+                    await page.locator("#dismiss").click()
+                else:
+                    await expect(page.locator("#modalError")).to_contain_text("Закрытие не подтверждено")
+                    await page.locator("#cancel").click()
+                await expect(page.locator("#sheet")).to_be_hidden()
+                if case == "replacement-after-loss":
+                    opened = 22222
+                await page.evaluate("async () => { await loadState(); }")
+                await expect(position).to_be_visible()
+                if case == "replacement-after-loss":
+                    await position.click()
+                    await page.locator("#confirm").click()
+                    await expect(page.locator("#toast")).to_contain_text("P&L: +3.25 USDT")
+                    assert writes == [("/api/close", old, {"symbol":"BTCUSDT", "opened":value})
+                                      for value in (11111, 22222)]
+                else:
+                    # If the old path allows it, reproduce the second actual POST.
+                    if await position.is_enabled():
+                        await position.click()
+                        async with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/api/close")):
+                            await page.locator("#confirm").click()
+                    await expect(position).to_be_disabled(timeout=700)
+                    await expect(page.locator("#insight")).to_contain_text("Проверьте позиции и историю")
+                    assert writes == [("/api/close", old, {"symbol":"BTCUSDT", "opened":11111})]
+                assert not errors and not engine.ex.positions()
+                return
             if case.startswith("deadline-"):
                 if case == "deadline-json":
                     await page.wait_for_function("window.closeTransport === 'body'")
@@ -198,7 +232,8 @@ async def test_legacy_paper_close_owned_by_current_proof(tmp_path, width, case):
                     await expect(page.locator("#toast")).to_contain_text("P&L: +3.25 USDT", timeout=1600)
             elif case == "rejected":
                 await expect(page.locator("#modalError")).to_contain_text("Операция отклонена")
-                await expect(page.locator("#confirm")).to_be_visible()
+                await expect(page.locator("#confirm")).to_be_hidden()
+                await expect(position).to_be_disabled()
             else:
                 await expect(page.locator("#sheet")).to_be_hidden()
                 await expect(page.locator("#toast")).to_contain_text(

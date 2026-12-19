@@ -63,6 +63,8 @@ let stateError = "",
   accountRequest = null,
   accountRequestProof = null,
   accountProof = null,
+  paperCloseAttemptProof = null,
+  paperCloseAttempts = new Set(),
   marketBusy = false,
   chartRequest = 0,
   legacyChartProof = null,
@@ -446,6 +448,10 @@ async function loadState() {
       throw Error("Не получено состояние счёта");
     account = snapshot;
     accountProof = proof;
+    if (paperCloseAttemptProof !== proof) {
+      paperCloseAttemptProof = proof;
+      paperCloseAttempts = new Set();
+    }
     lastState = Date.now();
     stateError = "";
     $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
@@ -839,6 +845,19 @@ function renderTool() {
   $("insight").innerHTML = html;
 }
 
+const PAPER_CLOSE_VIEW_LIMIT = 256;
+function paperCloseKey(pair, opened) {
+  return JSON.stringify([account.personal_demo === true, pair, opened]);
+}
+function paperCloseReadOnly(pair, opened) {
+  return paperCloseAttemptProof === accountProof &&
+    (paperCloseAttempts.size >= PAPER_CLOSE_VIEW_LIMIT || paperCloseAttempts.has(paperCloseKey(pair, opened)));
+}
+function refreshPaperClosePanel() {
+  if (tab === "trade" && tool === "positions") renderTool();
+  if (tab === "account" && log === "positions") renderAccount();
+}
+
 function positions() {
   if (stateError || account.account_error) return empty("Данные позиций недоступны");
   if (hiddenMoney) return empty("Показ сумм выключен во вкладке «Активы»");
@@ -857,8 +876,11 @@ function positions() {
     ])}
     <button class="secondary" data-close="${esc(p.symbol)}"${account.mode === "paper"
       ? (Number.isSafeInteger(p.opened) && p.opened >= 0
-        ? ' data-paper-opened="' + p.opened + '"' : ' disabled title="Обновите позиции"')
+        ? (paperCloseReadOnly(p.symbol, p.opened) ? ' disabled' : ' data-paper-opened="' + p.opened + '"')
+        : ' disabled title="Обновите позиции"')
       : ""}>Закрыть по рынку</button>
+    ${account.mode === "paper" && Number.isSafeInteger(p.opened) && paperCloseReadOnly(p.symbol, p.opened)
+      ? '<p class="muted">Повтор закрытия недоступен. Проверьте позиции и историю.</p>' : ""}
   </div>`,
       )
       .join("") || empty("Нет открытых позиций")
@@ -2046,10 +2068,13 @@ function confirmAction(title, text, path, body = {}, ownsPaperClose) {
   $("cancel").onclick = () => sheet.close();
   const issued = modalId, confirmButton = $("confirm");
   let consentSpent = false;
-  const unknownPaperClose = () => {
+  const spendPaperCloseConsent = () => {
     consentSpent = true;
     confirmButton.hidden = true;
     $("cancel").textContent = "Закрыть";
+  };
+  const unknownPaperClose = () => {
+    spendPaperCloseConsent();
     throw Error("Закрытие не подтверждено. Проверьте позиции и историю. Не повторяйте запрос вслепую.");
   };
   confirmButton.onclick = (e) => {
@@ -2063,6 +2088,13 @@ function confirmAction(title, text, path, body = {}, ownsPaperClose) {
         return true;
       };
       if (retired()) return;
+      if (ownsPaperClose) {
+        // Keep the admission outside the dialog. Closing or reopening a sheet
+        // doesn't give a pending or unconfirmed Paper write a second attempt.
+        if (paperCloseReadOnly(body.symbol, body.opened)) return unknownPaperClose();
+        paperCloseAttempts.add(paperCloseKey(body.symbol, body.opened));
+        refreshPaperClosePanel();
+      }
       let result;
       try {
         if (!ownsPaperClose) {
@@ -2082,14 +2114,16 @@ function confirmAction(title, text, path, body = {}, ownsPaperClose) {
         }
       } catch (e) {
         if (retired(true)) return;
-        if (ownsPaperClose && !(e.httpStatus >= 400 && e.httpStatus < 500 && e.apiError))
-          return unknownPaperClose();
+        if (ownsPaperClose) {
+          if (!(e.httpStatus >= 400 && e.httpStatus < 500 && e.apiError)) return unknownPaperClose();
+          spendPaperCloseConsent();
+        }
         throw e;
       } finally {
         clearTimeout(timer);
       }
       if (retired(true)) return;
-      if (ownsPaperClose && typeof result.ok !== "boolean") return unknownPaperClose();
+      if (ownsPaperClose && result.ok !== true) return unknownPaperClose();
       if (!result.ok) throw Error("Действие не выполнено. Обновите состояние счёта.");
       let notice = "Готово";
       if (ownsPaperClose) {
@@ -2360,7 +2394,7 @@ document.addEventListener("click", (event) => {
         && Array.isArray(account.positions)
         && (account.positions.some(p => p.symbol === pair && p.opened === opened)
             || (forReceipt && !account.positions.some(p => p.symbol === pair)));
-      if (!b.isConnected || !ownsPaperClose()) return;
+      if (!b.isConnected || !ownsPaperClose() || paperCloseReadOnly(pair, opened)) return;
     }
     confirmAction("Закрыть " + pair + "?", "Позиция будет закрыта по рыночной цене.", "close",
       closeBody, ownsPaperClose);

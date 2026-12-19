@@ -199,6 +199,7 @@ async def check_cycle_totals(width):
             page.set_default_timeout(3500)
             proof = header()["X-Init-Data"]
             rows, writes, errors = [], [], []
+            cycle_status, enabled = "ready", False
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             async def route(r):
@@ -214,9 +215,9 @@ async def check_cycle_totals(width):
                 if not req.url.endswith("/api/autopilot"):
                     return await r.continue_()
                 assert req.headers["x-init-data"] == proof
-                return await r.fulfill(json={"enabled": False, "paper_control": True, "scan_top": 8,
+                return await r.fulfill(json={"enabled": enabled, "paper_control": True, "scan_top": 8,
                     "orders_today": 0, "max_orders_per_day": 6, "cycle_control": True,
-                    "cycle_session": {"status": "ready", "spec": {"id": "paper-fixture", "max_cycles": 5},
+                    "cycle_session": {"status": cycle_status, "spec": {"id": "paper-fixture", "max_cycles": 5},
                                       "cycles": rows}})
 
             await page.route("**/*", route)
@@ -236,6 +237,14 @@ async def check_cycle_totals(width):
                 await expect(region.get_by_text("P&L: не подтверждён", exact=False)).to_be_visible()
                 rows[0]["pnl"], rows[1]["pnl"] = -1.25, 1.25
                 rows.append({"cycle": 3, "state": "open", "symbol": "ETHUSDT", "entry": 50})
+                toggle = page.locator("#autopilotToggle")
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(toggle).to_be_disabled(timeout=850)
+                await expect(region.get_by_text("История циклов не подтверждена.", exact=True)).to_be_visible()
+                await expect(region.locator("summary")).to_have_count(0)
+                # The same ledger with an honest open-state label preserves the
+                # realized total and does not count its open last row.
+                cycle_status = "position_open"
                 await page.evaluate("loadAutopilotStatus()")
                 await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
                 valid = [dict(row) for row in rows]
@@ -253,9 +262,25 @@ async def check_cycle_totals(width):
                 rows[:] = valid
                 await page.evaluate("loadAutopilotStatus()")
                 await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
+                # A malformed snapshot cannot enable Start or suggest a new
+                # session, but explicit Stop is still available when enabled.
+                cycle_status = "goal_reached"
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("История циклов не подтверждена.", exact=True)).to_be_visible()
+                await expect(page.get_by_text("Новая демо-сессия", exact=True)).to_have_count(0)
+                await expect(toggle).to_be_disabled()
+                enabled = True
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(toggle).to_have_text("Остановить демо-автотрейд")
+                await expect(toggle).to_be_enabled()
+                enabled, cycle_status = False, "ready"
+                rows.pop()
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(toggle).to_have_text("Запустить демо-автотрейд")
+                await expect(toggle).to_be_enabled()
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 assert not writes and not errors and not engine.ex.positions()
-                print(f"OK {width}px Paper cycles distinguish incomplete P&L from a confirmed zero")
+                print(f"OK {width}px Paper cycle states, P&L and disabled Start / available Stop")
             finally:
                 await browser.close()
 

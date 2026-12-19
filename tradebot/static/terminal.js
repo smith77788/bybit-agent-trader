@@ -1181,7 +1181,11 @@ function paperCycleHistoryValid(session) {
   if (session.status === "session_mismatch") return true;
   if (session.status === "position_open") return open;
   if (session.status === "ready") return !open && rows.length < max;
-  return !open && ["goal_reached", "loss_limit", "risk_exhausted", "expired", "cycle_limit"].includes(session.status);
+  // The server cannot consume the cycle limit before every planned cycle
+  // closes, or reach a strictly positive profit target without a closed row.
+  if (session.status === "cycle_limit") return !open && rows.length === max;
+  if (session.status === "goal_reached") return !open && rows.length > 0;
+  return !open && ["loss_limit", "risk_exhausted", "expired"].includes(session.status);
 }
 function autopilotCycleHistoryBlocked(status) {
   const session = status?.cycle_session;
@@ -1221,12 +1225,12 @@ function autopilotReadinessText() {
     return "Некорректные настройки демо-автотрейда. Обновите статус перед запуском.";
   if (status?.enabled === false && status.cycle_session?.status === "session_mismatch")
     return "Настройки и сохранённая демо-сессия не совпадают. Запуск заблокирован.";
+  if (status?.enabled === false && autopilotCycleHistoryBlocked(status))
+    return "История демо-циклов не подтверждена. Обновите статус перед запуском.";
   if (status?.enabled === false && autopilotFixedCycleEnded(status))
     return "Фиксированная демо-сессия завершена. Запуск заблокирован.";
   if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
     return "Сначала сохраните новую демо-сессию. Запустить её можно отдельно.";
-  if (status?.enabled === false && autopilotCycleHistoryBlocked(status))
-    return "История демо-циклов не подтверждена. Обновите статус перед запуском.";
   if (status?.paper_control === true && status.enabled === true) {
     if (status.max_orders_per_day === 0)
       return "Лимит демо-заявок установлен в 0. Новые позиции не открываются.";

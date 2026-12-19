@@ -332,6 +332,7 @@ function navigation(next, preserveScroll = false) {
     if (tab === "lab") retireLabReport();
   }
   tab = next;
+  if (tab !== "trade") retireLegacyChartRead();
   if (legacyTicketView) legacyTicketActive(legacyTicketView);
   if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
@@ -631,27 +632,64 @@ function currentLegacyChartAnalysis() {
   if (legacyChartProof !== null) syncLegacyChartProof(tg?.initData);
   return candles?.analysis;
 }
+const LEGACY_CHART_READ_MS = 8_000;
+const LEGACY_CHART_READ_LIMIT = 2;
+let legacyChartRead = null, legacyChartInFlight = 0;
+function retireLegacyChartRead() {
+  const pending = legacyChartRead;
+  legacyChartRead = null;
+  pending?.controller.abort();
+}
+function failLegacyChart(message) {
+  candles = null;
+  chart?.reset();
+  chartError = message;
+  $("chartError").textContent = message;
+  $("chartError").hidden = false;
+  if (tool === "signal") renderTool();
+}
 async function loadChart() {
   if (!legacyChartActive()) return;
   const proof = tg?.initData;
   // The fallback response includes signed position lines and trade markers.
   syncLegacyChartProof(proof);
+  if (legacyChartRead?.current()) return;
+  retireLegacyChartRead();
+  // A WebView that ignores abort must not let refreshes pile up forever.
+  if (legacyChartInFlight >= LEGACY_CHART_READ_LIMIT) {
+    failLegacyChart("Обновление графика задерживается");
+    return;
+  }
   const id = ++chartRequest;
   const wantedSymbol = symbol, wantedInterval = interval;
-  const current = () => id === chartRequest && proof === tg?.initData
+  const controller = new AbortController();
+  let expired = false, timer;
+  const owns = () => legacyChartRead === request && id === chartRequest && proof === tg?.initData
     && symbol === wantedSymbol && interval === wantedInterval && legacyChartActive();
+  const current = () => !expired && owns();
+  const request = {controller, current};
+  legacyChartRead = request;
   if (tool === "signal" && !candles) renderTool();
   select("data-iv", interval);
   if (!candles) {
     $("chartError").textContent = "Загрузка свечей…";
     $("chartError").hidden = false;
   }
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(Error("График не ответил вовремя"));
+      controller.abort();
+    }, LEGACY_CHART_READ_MS);
+  });
   try {
-    const data = await api(
+    legacyChartInFlight++;
+    const transport = api(
       `chart?symbol=${encodeURIComponent(wantedSymbol)}&interval=${wantedInterval}`,
       undefined,
-      {current},
-    );
+      {current, signal:controller.signal},
+    ).finally(() => { legacyChartInFlight--; });
+    const data = await Promise.race([transport, deadline]);
     if (!current()) return;
     if (data?.symbol !== wantedSymbol || data.interval !== wantedInterval) {
       throw new Error("Ответ графика не соответствует паре или интервалу");
@@ -662,21 +700,22 @@ async function loadChart() {
     chartError = "";
     $("chartError").hidden = true;
   } catch (e) {
-    if (!current()) {
+    if (!owns()) {
       if (id === chartRequest && legacyChartActive() && proof !== tg?.initData) {
         syncLegacyChartProof(tg?.initData);
         if (tool === "signal") renderTool();
       }
       return;
     }
-    candles = null;
-    chart?.reset();
-    chartError = e.message;
-    $("chartError").textContent = e.message;
-    $("chartError").hidden = false;
+    failLegacyChart(e.message);
+    return;
+  } finally {
+    clearTimeout(timer);
+    if (legacyChartRead === request) legacyChartRead = null;
   }
   if (tool === "signal") renderTool();
 }
+
 $("wide").onclick = () => {
   const wide = document.body.classList.toggle("wide");
   $("wide").innerHTML = icon(wide ? "close" : "expand");
@@ -2411,6 +2450,7 @@ async function start() {
     // The same Telegram proof can resume after positions have changed.
     // Retire the signed fallback chart and any response from that visit.
     if (legacyChartProof !== null) {
+      retireLegacyChartRead();
       chartRequest++;
       syncLegacyChartProof(null);
       if (tab === "trade" && tool === "signal") renderTool();

@@ -665,6 +665,7 @@ async function loadChart() {
       return;
     }
     candles = null;
+    chart?.reset();
     chartError = e.message;
     $("chartError").textContent = e.message;
     $("chartError").hidden = false;

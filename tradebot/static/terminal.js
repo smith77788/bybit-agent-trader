@@ -296,13 +296,17 @@ function pair(sym) {
 function ticker() {
   return tickers.find((t) => t.symbol === symbol);
 }
+function marketQuoteIsFresh() {
+  const age = Date.now() / 1000 - marketTime;
+  return !marketError && Number.isSafeInteger(marketTime) && marketTime > 0 &&
+    Number.isFinite(age) && age >= -5 && age < 25;
+}
 function quoteReady() {
   return (
     ticker() &&
-    !marketError &&
+    marketQuoteIsFresh() &&
     !stateError &&
     !account?.account_error &&
-    Date.now() / 1000 - marketTime < 25 &&
     Date.now() - lastState < 30000
   );
 }
@@ -515,6 +519,12 @@ async function loadMarkets() {
 function renderQuote() {
   $("pair").innerHTML = pair(symbol);
   $("favorite").setAttribute("aria-pressed", String(favorites.includes(symbol)));
+  if (!marketQuoteIsFresh()) {
+    $("quote").innerHTML = empty("Нет свежих котировок");
+    renderMarketRail();
+    warnings();
+    return;
+  }
   const q = ticker();
   const change = missing(q?.change) ? null : q.change * 100;
   const stats = [
@@ -2394,7 +2404,8 @@ async function start() {
       if (book && performance.now() >= bookDeadline && $("insight").querySelector(".bookrow")) renderTool();
       loadBook();
     }
-    if (tab === "trade" && Date.now() / 1000 - marketTime >= 25) {
+    if (tab === "trade" && !marketQuoteIsFresh()) {
+      if ($("quote").querySelector(".price")) renderQuote();
       if (tool === "context" && $("insight").querySelector(".market-context")) renderTool();
       if ($("railPairs").querySelector(".rail-pair")) renderMarketRail();
     }

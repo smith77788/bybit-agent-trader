@@ -855,7 +855,10 @@ function positions() {
       ["Стоп", px(p.stop)],
       ["Цель", p.take_profit ? px(p.take_profit) : "—"],
     ])}
-    <button class="secondary" data-close="${esc(p.symbol)}">Закрыть по рынку</button>
+    <button class="secondary" data-close="${esc(p.symbol)}"${account.mode === "paper"
+      ? (Number.isSafeInteger(p.opened) && p.opened >= 0
+        ? ' data-paper-opened="' + p.opened + '"' : ' disabled title="Обновите позиции"')
+      : ""}>Закрыть по рынку</button>
   </div>`,
       )
       .join("") || empty("Нет открытых позиций")
@@ -2033,6 +2036,7 @@ async function submit(btn, fn) {
     btn.disabled = false;
   }
 }
+const PAPER_CLOSE_TIMEOUT_MS = 20_000;
 function confirmAction(title, text, path, body = {}, ownsPaperClose) {
   modal(
     title,
@@ -2041,27 +2045,61 @@ function confirmAction(title, text, path, body = {}, ownsPaperClose) {
   );
   $("cancel").onclick = () => sheet.close();
   const issued = modalId, confirmButton = $("confirm");
+  let consentSpent = false;
+  const unknownPaperClose = () => {
+    consentSpent = true;
+    confirmButton.hidden = true;
+    $("cancel").textContent = "Закрыть";
+    throw Error("Закрытие не подтверждено. Проверьте позиции и историю. Не повторяйте запрос вслепую.");
+  };
   confirmButton.onclick = (e) => {
-    if (ownsPaperClose && (issued !== modalId || !confirmButton.isConnected)) return;
+    if (ownsPaperClose && (consentSpent || issued !== modalId || !confirmButton.isConnected)) return;
     return submit(e.currentTarget, async (active) => {
-      const current = () => active() && ownsPaperClose();
-      const retired = () => {
-        if (!ownsPaperClose || current()) return false;
+      let overdue = false, timer;
+      const current = () => !overdue && active() && ownsPaperClose(true);
+      const retired = (forReceipt = false) => {
+        if (!ownsPaperClose || (active() && ownsPaperClose(forReceipt))) return false;
         if (active()) sheet.close();
         return true;
       };
       if (retired()) return;
       let result;
       try {
-        result = await api(path, body, ownsPaperClose ? {current} : undefined);
+        if (!ownsPaperClose) {
+          result = await api(path, body);
+        } else {
+          const controller = new AbortController();
+          const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              // Abort may not stop a received write or unblock an older WebView.
+              // Retire its authority before any late response can lock the terminal.
+              overdue = true;
+              reject(Error("Не получено подтверждение закрытия"));
+              controller.abort();
+            }, PAPER_CLOSE_TIMEOUT_MS);
+          });
+          result = await Promise.race([api(path, body, {current, signal: controller.signal}), deadline]);
+        }
       } catch (e) {
-        if (retired()) return;
+        if (retired(true)) return;
+        if (ownsPaperClose && !(e.httpStatus >= 400 && e.httpStatus < 500 && e.apiError))
+          return unknownPaperClose();
         throw e;
+      } finally {
+        clearTimeout(timer);
       }
-      if (retired()) return;
+      if (retired(true)) return;
+      if (ownsPaperClose && typeof result.ok !== "boolean") return unknownPaperClose();
       if (!result.ok) throw Error("Действие не выполнено. Обновите состояние счёта.");
+      let notice = "Готово";
+      if (ownsPaperClose) {
+        const fill = result.receipt;
+        if (result.status !== "filled" || fill?.symbol !== body.symbol || !Number.isFinite(fill.pnl))
+          return unknownPaperClose();
+        notice = "Демо-позиция закрыта · P&L: " + signed(fill.pnl) + " USDT";
+      }
       if (active()) sheet.close();
-      toast("Готово");
+      toast(notice);
       await loadState();
     });
   };
@@ -2301,23 +2339,31 @@ document.addEventListener("click", (event) => {
   }
   if (d.order) ticket(d.order);
   if (d.close) {
-    const pair = d.close;
+    const pair = d.close, closeBody = {symbol: pair};
     let ownsPaperClose;
     if (account.mode === "paper") {
+      const marker = b.dataset.paperOpened;
+      const opened = marker && /^\d+$/.test(marker) ? Number(marker) : NaN;
+      if (!Number.isSafeInteger(opened)) return;
+      closeBody.opened = opened;
       const proof = accountProof, personal = account.personal_demo === true;
       const sourceTab = tab, sourcePanel = b.closest("#insight,#ledger");
       // Keep the confirmation on the same signed Paper view. A position
       // symbol alone is not a transferable confirmation across accounts.
-      ownsPaperClose = () => !!proof && accountProof === proof && proof === tg?.initData
+      // An observed disappearance can precede its own fill receipt. It only
+      // admits that receipt, not a new close or a receipt beside a replacement.
+      ownsPaperClose = forReceipt => !!proof && accountProof === proof && proof === tg?.initData
         && account?.mode === "paper" && personal === (account.personal_demo === true)
         && sourceTab === tab && !autopilotPageSuspended && !document.hidden && $("gate").hidden
         && ((tab === "trade" && tool === "positions" && sourcePanel === $("insight"))
           || (tab === "account" && log === "positions" && sourcePanel === $("ledger")))
-        && account.positions?.some(p => p.symbol === pair);
+        && Array.isArray(account.positions)
+        && (account.positions.some(p => p.symbol === pair && p.opened === opened)
+            || (forReceipt && !account.positions.some(p => p.symbol === pair)));
       if (!b.isConnected || !ownsPaperClose()) return;
     }
     confirmAction("Закрыть " + pair + "?", "Позиция будет закрыта по рыночной цене.", "close",
-      {symbol:pair}, ownsPaperClose);
+      closeBody, ownsPaperClose);
   }
   if (d.action === "stop")
     confirmAction("Завершить миссию?", "Все позиции этой миссии будут закрыты по рынку.", "mission/stop");

@@ -200,6 +200,7 @@ async def check_cycle_totals(width):
             proof = header()["X-Init-Data"]
             rows, writes, errors = [], [], []
             cycle_status, enabled = "ready", False
+            cycle_spec = {"id": "paper-fixture", "max_cycles": 5}
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             async def route(r):
@@ -217,7 +218,7 @@ async def check_cycle_totals(width):
                 assert req.headers["x-init-data"] == proof
                 return await r.fulfill(json={"enabled": enabled, "paper_control": True, "scan_top": 8,
                     "orders_today": 0, "max_orders_per_day": 6, "cycle_control": True,
-                    "cycle_session": {"status": cycle_status, "spec": {"id": "paper-fixture", "max_cycles": 5},
+                    "cycle_session": {"status": cycle_status, "spec": cycle_spec,
                                       "cycles": rows}})
 
             await page.route("**/*", route)
@@ -278,6 +279,29 @@ async def check_cycle_totals(width):
                 await page.evaluate("loadAutopilotStatus()")
                 await expect(toggle).to_have_text("Запустить демо-автотрейд")
                 await expect(toggle).to_be_enabled()
+
+                # A fixed config mismatch returns the previously stored spec
+                # and rows. They remain inspectable, but are not the current session.
+                cycle_status = "session_mismatch"
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("Журнал предыдущей сессии", exact=True)).to_be_visible()
+                await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
+                await expect(toggle).to_be_disabled()
+
+                # A bare ready envelope is not a receipt from the signed API.
+                cycle_status, cycle_spec = "ready", None
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("История циклов не подтверждена.", exact=True)).to_be_visible()
+                await expect(page.get_by_text("Готов к следующему циклу", exact=False)).to_have_count(0)
+                await expect(region.get_by_text("P&L:", exact=False)).to_have_count(0)
+                await expect(toggle).to_be_disabled()
+
+                # Empty not_configured is still an ordinary first-use state.
+                cycle_status = "not_configured"
+                rows.clear()
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(page.get_by_text("Демо-циклы: Сессия ещё не создана", exact=True)).to_be_visible()
+                await expect(page.get_by_text("Новая демо-сессия", exact=True)).to_be_visible()
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 assert not writes and not errors and not engine.ex.positions()
                 print(f"OK {width}px Paper cycle states, P&L and disabled Start / available Stop")

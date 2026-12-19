@@ -1361,6 +1361,10 @@ function showAutopilotSaving() {
   if (target.textContent !== text) target.textContent = text;
   $("autopilotRefresh").disabled = true;
 }
+function paperCycleEmptyEnvelope(session) {
+  return session.spec == null && (session.cycles == null ||
+    (Array.isArray(session.cycles) && session.cycles.length === 0));
+}
 function autopilotCycleSummary(session) {
   if (!session || typeof session !== "object") return "";
   const labels = new Map([
@@ -1371,7 +1375,8 @@ function autopilotCycleSummary(session) {
     ["invalid_config", "Сессия не настроена"], ["not_configured", "Сессия ещё не создана"],
   ]);
   const label = labels.get(session.status) || "Состояние не подтверждено";
-  if (!session.spec) return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
+  if (["not_configured", "invalid_config"].includes(session.status) && paperCycleEmptyEnvelope(session))
+    return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
   if (!paperCycleHistoryValid(session))
     return '<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · Состояние не подтверждено</p>' +
       '<p class="muted">История циклов не подтверждена.</p></section>';
@@ -1395,8 +1400,10 @@ function autopilotCycleSummary(session) {
       <p class="muted">${esc(state)} · Вход ${esc(fmt(c.entry))} → Выход ${esc(fmt(c.exit))}</p></details>`;
   }).join("");
   const hidden = good.length > 12 ? "<p class=\"muted\">Показаны 12 последних циклов.</p>" : "";
+  const previous = session.status === "session_mismatch"
+    ? '<p class="muted">Журнал предыдущей сессии</p>' : "";
   return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
-    <p class="muted">Закрыто: ${closed.length} / ${maxCycles} · ${esc(pnlSummary)}</p>
+    ${previous}<p class="muted">Закрыто: ${closed.length} / ${maxCycles} · ${esc(pnlSummary)}</p>
     ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
 }
 
@@ -1406,10 +1413,7 @@ function autopilotCycleForm(status) {
   const allowed = ["not_configured", "expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"];
   const session = status.cycle_session;
   if (!allowed.includes(session?.status)) return "";
-  if (session.status === "not_configured" ?
-      (session.spec != null || (session.cycles != null &&
-        (!Array.isArray(session.cycles) || session.cycles.length !== 0))) :
-      !paperCycleHistoryValid(session)) return "";
+  if (session.status === "not_configured" ? !paperCycleEmptyEnvelope(session) : !paperCycleHistoryValid(session)) return "";
   return `<details data-autopilot-cycle-details><summary>Новая демо-сессия</summary>
     <form data-autopilot-cycle-form>
       <p class="muted">Сохранение не запускает автотрейд. Лимит считается по плановому стопу; при гэпе потери могут быть больше.</p>

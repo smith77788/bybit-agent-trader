@@ -30,6 +30,12 @@ async def check(width, transport, shape):
             # Positive prices and sizes, but the levels do not make a valid snapshot.
             bad = {**good, "bids": [["102", "827099"]]} if shape == "crossed" else {
                 **good, "asks": [["102", "827099"], ["101", "1"]]}
+            if shape == "crossed-ulp":
+                bad = {**good, "bids": [["100.00010000000000000002", "827099"]],
+                       "asks": [["100.00010000000000000001", "1"]]}
+            elif shape == "misordered-ulp":
+                bad = {**good, "asks": [["101.00000000000000000002", "827099"],
+                                         ["101.00000000000000000001", "1"]]}
             first_read = True
 
             def stream(socket):
@@ -83,6 +89,41 @@ async def check(width, transport, shape):
                 # A locked book with zero spread is not treated as crossed.
                 socket.send(json.dumps({**good, "bids": [["101", "827020"]], "type": "book", "symbol": "BTCUSDT"}))
                 await panel.get_by_text("827020", exact=True).wait_for()
+                if shape.endswith("-ulp"):
+                    assert await page.evaluate("""() =>
+                        bookDepthConsistent({bids: [[1e20, 1]], asks: [[1e21, 1]]})
+                        && bookDepthConsistent({bids: [["0.00000000000000000001", 1]], asks: [[2e-20, 1]]})
+                        && !bookDepthConsistent({bids: [[2e-20, 1]], asks: [["0.00000000000000000001", 1]]})
+                    """)
+                    socket.send(json.dumps({**good, "ts": 12, "server_ts": 13,
+                        "bids": [["100.00010000000000000001", "827030"]],
+                        "asks": [["100.00010000000000000002", "1"]],
+                        "type": "book", "symbol": "BTCUSDT"}))
+                    await panel.get_by_text("827030", exact=True).wait_for()
+                    await panel.get_by_text("Спред 0.00000000000000000001", exact=True).wait_for()
+                    socket.send(json.dumps({**good, "ts": 14, "server_ts": 15,
+                        "bids": [["0.00000000000000000001", "827040"]],
+                        "asks": [[2e-20, "1"]],
+                        "type": "book", "symbol": "BTCUSDT"}))
+                    await panel.get_by_text("827040", exact=True).wait_for()
+                    await panel.get_by_text("2e-20", exact=True).wait_for()
+                    socket.send(json.dumps({**good, "ts": 16, "server_ts": 17,
+                        "bids": [["100", 1e308]], "asks": [["101", 1e307]],
+                        "type": "book", "symbol": "BTCUSDT"}))
+                    row = panel.locator(".bookrow").first
+                    await row.get_by_text("1e+308", exact=True).wait_for()
+                    bid, ask = await row.locator("div").evaluate_all(
+                        "(cells) => cells.map(c => parseFloat(c.style.getPropertyValue('--depth')))")
+                    assert bid == 100 and ask == pytest.approx(10)
+                    socket.send(json.dumps({**good, "ts": 18, "server_ts": 19,
+                        "bids": [["0.00000000000000000001", "827050"]],
+                        "asks": [["99999999999999999999.99999999999999999999", "1"]],
+                        "type": "book", "symbol": "BTCUSDT"}))
+                    await panel.get_by_text("827050", exact=True).wait_for()
+                    summary = panel.get_by_text("Спред", exact=False)
+                    await summary.wait_for()
+                    assert await panel.evaluate("(el) => el.scrollWidth <= el.clientWidth")
+                    assert await summary.evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
                 assert not writes and not errors and not engine.ex.positions()
             finally:
@@ -93,6 +134,8 @@ async def check(width, transport, shape):
 @pytest.mark.parametrize(("width", "transport", "shape"), [
     (320, "ws", "crossed"), (390, "ws", "misordered"),
     (430, "rest", "crossed"), (1280, "rest", "misordered"),
+    (320, "ws", "crossed-ulp"), (390, "ws", "misordered-ulp"),
+    (430, "rest", "crossed-ulp"), (1280, "rest", "misordered-ulp"),
 ])
 def test_terminal_book_rejects_contradictory_snapshot(width, transport, shape):
     if not os.environ.get("CHROME_BIN"):

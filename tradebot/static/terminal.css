@@ -611,6 +611,11 @@ body > nav .selected svg {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.book-spread {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
 .bookrow div:before {
   content: "";
   position: absolute;

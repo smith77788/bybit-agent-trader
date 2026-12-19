@@ -1171,8 +1171,11 @@ function autopilotFixedCycleEnded(status) {
     ["expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"].includes(status.cycle_session?.status);
 }
 function paperCycleHistoryValid(session) {
-  const max = session?.spec?.max_cycles, rows = session?.cycles;
-  if (!Number.isInteger(max) || max < 1 || max > 100 || !Array.isArray(rows) || rows.length > max ||
+  const spec = session?.spec, max = spec?.max_cycles, rows = session?.cycles;
+  // Match the persisted Paper Session shape, not a display-only row count.
+  if (!spec || typeof spec.id !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(spec.id) ||
+      ![spec.deadline, spec.goal_profit, spec.loss_limit].every(n => Number.isFinite(n) && n > 0) ||
+      !Number.isInteger(max) || max < 1 || max > 100 || !Array.isArray(rows) || rows.length > max ||
       !rows.every((row, i) => row?.cycle === i + 1 &&
         (row.state === "closed" || (row.state === "open" && i === rows.length - 1)))) return false;
   // The ledger reports position_open before testing any terminal condition.
@@ -1482,8 +1485,8 @@ function bindAutopilotCycleForm(target, status) {
       const saved = receipt?.cycle_session;
       // A matching ID alone does not confirm Paper ownership or the saved terms.
       const confirmed = receipt?.paper_control === true && receipt.cycle_control === true &&
-        receipt.enabled === false && saved?.status === "ready" &&
-        Object.entries(cycle).every(([key, value]) => saved.spec?.[key] === value);
+        receipt.enabled === false && saved?.status === "ready" && paperCycleHistoryValid(saved) &&
+        Object.entries(cycle).every(([key, value]) => saved.spec[key] === value);
       if (current() && confirmed)
         toast("Демо-сессия сохранена. Автотрейд не запускался.");
       else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");

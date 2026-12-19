@@ -52,6 +52,8 @@ async def scenario(width, variant):
                             receipt["cycle_session"]["spec"]["loss_limit"] += 1
                         elif variant == "unverified":
                             receipt["cycle_session"]["status"] = "session_mismatch"
+                        elif variant == "impossible-history":
+                            receipt["cycle_session"]["cycles"] = [{"cycle": 1, "state": "open"}]
                         return await r.fulfill(response=response, json=receipt)
                     reads.append(bool(writes))
                 assert req.method == "GET"
@@ -83,7 +85,7 @@ async def scenario(width, variant):
 
 @pytest.mark.parametrize(("width", "variant"), [
     (320, "not-paper"), (390, "not-owner"), (430, "wrong-terms"),
-    (390, "unverified"), (1280, "valid"),
+    (390, "unverified"), (320, "impossible-history"), (1280, "valid"),
 ])
 def test_only_current_paper_cycle_receipt_proves_saved(width, variant):
     if not os.environ.get("CHROME_BIN"):

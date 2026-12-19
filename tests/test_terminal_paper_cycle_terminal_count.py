@@ -72,6 +72,22 @@ async def test_terminal_count_requires_matching_ledger(width, tmp_path: Path):
                 await expect(title).to_have_count(0)
                 await expect(page.locator("#autopilotToggle")).to_be_disabled()
                 await page.evaluate("oldCycleForm.dispatchEvent(new Event('submit',{cancelable:true}))")
+            confirmed = status_for(0)
+            assert confirmed["status"] == "ready"
+            for field, invalid in (
+                ("id", None), ("id", "invalid id"), ("id", "valid\n"),
+                ("deadline", "4000000000"), ("deadline", 0),
+                ("goal_profit", None), ("goal_profit", -1),
+                ("loss_limit", False), ("loss_limit", 0),
+            ):
+                receipt = {**confirmed, "spec": {**confirmed["spec"], field: invalid}}
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(tab).to_contain_text("История циклов не подтверждена.")
+                await expect(page.locator("#autopilotToggle")).to_be_disabled()
+            receipt = confirmed
+            await page.evaluate("loadAutopilotStatus()")
+            await expect(tab).to_contain_text("Готов к следующему циклу")
+            await expect(page.locator("#autopilotToggle")).to_be_enabled()
             receipt = status_for(2)
             await page.evaluate("loadAutopilotStatus()")
             await expect(tab).to_contain_text("Достигнут лимит циклов")

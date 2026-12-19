@@ -496,19 +496,24 @@ async function loadState() {
   }
 }
 async function loadMarkets() {
-  if (marketBusy) return;
+  const proof = tg?.initData;
+  if (marketBusy || !proof || terminalLocked) return;
+  // A delayed denial from a retired Telegram proof must not lock the new shell.
+  const current = () => proof === tg?.initData;
   marketBusy = true;
   try {
-    const data = await api("markets");
+    const data = await api("markets", undefined, {current});
+    if (!current() || terminalLocked) return;
     tickers = data.tickers;
     marketTime = data.time;
     marketError = tickers.length ? "" : "Котировки недоступны";
   } catch (e) {
+    if (!current() || terminalLocked) return;
     marketError = e.message;
     tickers = [];
   } finally {
     marketBusy = false;
-    warnings();
+    if (current() && !terminalLocked) warnings();
   }
   if (tab === "trade") {
     renderQuote();

@@ -495,25 +495,42 @@ async function loadState() {
     }
   }
 }
+const MARKET_READ_LIMIT = 2;
+let marketReadsInFlight = 0;
 async function loadMarkets() {
   const proof = tg?.initData;
-  if (marketBusy || !proof || terminalLocked) return;
-  // A delayed denial from a retired Telegram proof must not lock the new shell.
-  const current = () => proof === tg?.initData;
+  if (marketBusy || !proof || terminalLocked || marketReadsInFlight >= MARKET_READ_LIMIT) return;
+  const sameProof = () => proof === tg?.initData;
+  const controller = new AbortController();
+  let expired = false, timeout;
+  // A retired request cannot update quotes or lock the current shell, even
+  // when the WebView ignores abort. Keep a slot until the transport settles.
+  const current = () => sameProof() && !expired;
   marketBusy = true;
+  const deadline = new Promise((_, reject) => {
+    timeout = setTimeout(() => {
+      expired = true;
+      reject(Error("Котировки не ответили вовремя"));
+      controller.abort();
+    }, 20000);
+  });
   try {
-    const data = await api("markets", undefined, {current});
+    marketReadsInFlight++;
+    const transport = api("markets", undefined, {current, signal: controller.signal})
+      .finally(() => { marketReadsInFlight--; });
+    const data = await Promise.race([transport, deadline]);
     if (!current() || terminalLocked) return;
     tickers = data.tickers;
     marketTime = data.time;
     marketError = tickers.length ? "" : "Котировки недоступны";
   } catch (e) {
-    if (!current() || terminalLocked) return;
+    if (!sameProof() || terminalLocked) return;
     marketError = e.message;
     tickers = [];
   } finally {
+    clearTimeout(timeout);
     marketBusy = false;
-    if (current() && !terminalLocked) warnings();
+    if (sameProof() && !terminalLocked) warnings();
   }
   if (tab === "trade") {
     renderQuote();

@@ -2033,21 +2033,38 @@ async function submit(btn, fn) {
     btn.disabled = false;
   }
 }
-function confirmAction(title, text, path, body = {}) {
+function confirmAction(title, text, path, body = {}, ownsPaperClose) {
   modal(
     title,
     `<p>${esc(text)}</p><b>${modes[account.mode]} · ${account.personal_demo?"Личный счёт":"Общий счёт"}</b>
     <button class="danger" id="confirm">Подтвердить</button><button class="secondary" id="cancel">Отмена</button>`,
   );
   $("cancel").onclick = () => sheet.close();
-  $("confirm").onclick = (e) =>
-    submit(e.currentTarget, async (active) => {
-      const result = await api(path, body);
+  const issued = modalId, confirmButton = $("confirm");
+  confirmButton.onclick = (e) => {
+    if (ownsPaperClose && (issued !== modalId || !confirmButton.isConnected)) return;
+    return submit(e.currentTarget, async (active) => {
+      const current = () => active() && ownsPaperClose();
+      const retired = () => {
+        if (!ownsPaperClose || current()) return false;
+        if (active()) sheet.close();
+        return true;
+      };
+      if (retired()) return;
+      let result;
+      try {
+        result = await api(path, body, ownsPaperClose ? {current} : undefined);
+      } catch (e) {
+        if (retired()) return;
+        throw e;
+      }
+      if (retired()) return;
       if (!result.ok) throw Error("Действие не выполнено. Обновите состояние счёта.");
       if (active()) sheet.close();
       toast("Готово");
       await loadState();
     });
+  };
 }
 $("clearChat").onclick = () =>
   confirmAction(
@@ -2283,10 +2300,25 @@ document.addEventListener("click", (event) => {
     renderAccount();
   }
   if (d.order) ticket(d.order);
-  if (d.close)
-    confirmAction("Закрыть " + d.close + "?", "Позиция будет закрыта по рыночной цене.", "close", {
-      symbol: d.close,
-    });
+  if (d.close) {
+    const pair = d.close;
+    let ownsPaperClose;
+    if (account.mode === "paper") {
+      const proof = accountProof, personal = account.personal_demo === true;
+      const sourceTab = tab, sourcePanel = b.closest("#insight,#ledger");
+      // Keep the confirmation on the same signed Paper view. A position
+      // symbol alone is not a transferable confirmation across accounts.
+      ownsPaperClose = () => !!proof && accountProof === proof && proof === tg?.initData
+        && account?.mode === "paper" && personal === (account.personal_demo === true)
+        && sourceTab === tab && !autopilotPageSuspended && !document.hidden && $("gate").hidden
+        && ((tab === "trade" && tool === "positions" && sourcePanel === $("insight"))
+          || (tab === "account" && log === "positions" && sourcePanel === $("ledger")))
+        && account.positions?.some(p => p.symbol === pair);
+      if (!b.isConnected || !ownsPaperClose()) return;
+    }
+    confirmAction("Закрыть " + pair + "?", "Позиция будет закрыта по рыночной цене.", "close",
+      {symbol:pair}, ownsPaperClose);
+  }
   if (d.action === "stop")
     confirmAction("Завершить миссию?", "Все позиции этой миссии будут закрыты по рынку.", "mission/stop");
   if (d.mstart) {

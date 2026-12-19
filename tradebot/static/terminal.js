@@ -70,6 +70,7 @@ let stateError = "",
   bookPending = null;
 const mobile = matchMedia("(width < 950px)");
 const BOOK_MAX_AGE_MS = 8_000;
+const BOOK_STALE_MESSAGE = "Стакан устарел · ждём обновления";
 const BOOK_REST_LIMIT = 2;
 let bookRestInFlight = 0;
 let bookSocket, bookSocketProof, streamNext = 0, streamDelay = 1_000;
@@ -770,7 +771,7 @@ async function loadBook() {
 }
 function renderBook() {
   if (bookViewProof !== tg?.initData) return empty("Ожидаем свежий стакан…");
-  if (book && performance.now() >= bookDeadline) return empty("Стакан устарел · ждём обновления");
+  if (book && performance.now() >= bookDeadline) return empty(BOOK_STALE_MESSAGE);
   if (!book?.bids.length || !book.asks.length)
     return empty(bookError || (book ? "Нет уровней в стакане" : "Ожидаем свежий стакан…"));
   const max = Math.max(...book.bids.concat(book.asks).map((r) => Number(r[1])));
@@ -2400,7 +2401,12 @@ async function start() {
     }
     if (tick % 3 === 0 && (tab === "markets" || tab === "trade")) loadMarkets();
     if (tab === "trade" && tool === "book") {
-      if (book && performance.now() >= bookDeadline && $("insight").querySelector(".bookrow")) renderTool();
+      if (book && performance.now() >= bookDeadline) {
+        // An empty snapshot expires too; there may be no DOM rows to find.
+        book = null;
+        bookError = BOOK_STALE_MESSAGE;
+        renderTool();
+      }
       loadBook();
     }
     if (tab === "trade" && Date.now() / 1000 - marketTime >= 25) {

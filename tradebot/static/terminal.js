@@ -2408,6 +2408,13 @@ async function start() {
   }
   setInterval(refresh, 2000);
   const suspend = () => {
+    // The same Telegram proof can resume after positions have changed.
+    // Retire the signed fallback chart and any response from that visit.
+    if (legacyChartProof !== null) {
+      chartRequest++;
+      syncLegacyChartProof(null);
+      if (tab === "trade" && tool === "signal") renderTool();
+    }
     stopBookStream();
     // A background snapshot must not look fresh while the resumed read waits.
     book = null;

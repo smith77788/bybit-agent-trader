@@ -397,6 +397,17 @@ function choose(sym, target = "trade", preserveScroll = false) {
   navigation(target, preserveScroll);
 }
 
+function accountProjectionCurrent() {
+  return !!accountProof && accountProof === tg?.initData;
+}
+function retireStaleAccountProjection() {
+  if (!account || accountProjectionCurrent()) return;
+  renderAccount();
+  if (tool === "positions") renderTool();
+}
+function accountProjectionPlaceholder() {
+  return empty(stateError ? "Данные счёта недоступны" : "Обновляем данные счёта…");
+}
 const ACCOUNT_READ_LIMIT = 2;
 let accountReadInFlight = 0;
 function showAccountReadRetry() {
@@ -412,6 +423,7 @@ function retireAccountRead() {
 }
 async function loadState() {
   if (autopilotPageSuspended || terminalLocked) return;
+  retireStaleAccountProjection();
   const proof = tg?.initData || null;
   if (accountRequest && accountRequestProof !== proof) retireAccountRead();
   if (!proof || accountRequest) return;
@@ -481,6 +493,7 @@ async function loadState() {
       return;
     }
     if (tab === "account") renderAccount();
+    else if (tab === "trade" && tool === "positions") renderTool();
     else if (tab === "lab") loadAutopilotStatus();
   } finally {
     clearTimeout(timeout);
@@ -840,6 +853,7 @@ function renderTool() {
 }
 
 function positions() {
+  if (!accountProjectionCurrent()) return accountProjectionPlaceholder();
   if (stateError || account.account_error) return empty("Данные позиций недоступны");
   if (hiddenMoney) return empty("Показ сумм выключен во вкладке «Активы»");
   return (
@@ -884,6 +898,13 @@ function openPnl(positions) {
   return Number.isFinite(total) ? total : null;
 }
 function renderAccount() {
+  if (!accountProjectionCurrent()) {
+    $("balance").innerHTML = accountProjectionPlaceholder();
+    $("ledger").innerHTML = accountProjectionPlaceholder();
+    $("limits").replaceChildren();
+    $("resume").hidden = true;
+    return;
+  }
   const s = account,
     l = s.limits,
     perf = s.performance;
@@ -2378,6 +2399,7 @@ async function start() {
   let tick = 0;
   function refresh() {
     if (document.hidden || !$("gate").hidden) return;
+    retireStaleAccountProjection();
     if (legacyChartProof !== null && legacyChartProof !== tg?.initData) {
       syncLegacyChartProof(tg?.initData);
       if (legacyChartActive() && tool === "signal") renderTool();

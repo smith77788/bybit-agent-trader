@@ -2,6 +2,8 @@
 import asyncio
 import json
 import os
+import time
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,6 +11,13 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import Error, async_playwright, expect
 
 from test_terminal import header, terminal_app
+from tradebot.paper_cycles import Session
+
+
+def valid_paper_spec(session_id, max_cycles, deadline):
+    # The real ledger returns asdict(Session), including the risk and time terms.
+    return asdict(Session(id=session_id, deadline=deadline, goal_profit=5.0,
+                          loss_limit=10.0, max_cycles=max_cycles))
 
 
 async def check(width, outcome):
@@ -130,6 +139,8 @@ async def check_cycle_rows(width):
             writes, errors = [], []
             page.on("pageerror", lambda error: errors.append(str(error)))
 
+            deadline = time.time() + 3600
+
             async def route(r):
                 req = r.request
                 if req.url.startswith("https://telegram.org/"):
@@ -149,7 +160,7 @@ async def check_cycle_rows(width):
                     "enabled": True, "paper_control": True, "scan_top": 8,
                     "orders_today": 1, "max_orders_per_day": 6,
                     "cycle_control": True, "cycle_session": {
-                        "status": "position_open", "spec": {"id": session_id, "max_cycles": 3},
+                        "status": "position_open", "spec": valid_paper_spec(session_id, 3, deadline),
                         "cycles": [{"cycle": 1, "state": "open", "symbol": "BTCUSDT", "entry": entry}],
                     },
                 })
@@ -200,7 +211,7 @@ async def check_cycle_totals(width):
             proof = header()["X-Init-Data"]
             rows, writes, errors = [], [], []
             cycle_status, enabled = "ready", False
-            cycle_spec = {"id": "paper-fixture", "max_cycles": 5}
+            cycle_spec = valid_paper_spec("paper-fixture", 5, time.time() + 3600)
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             async def route(r):

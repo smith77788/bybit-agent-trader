@@ -637,7 +637,9 @@ async function loadChart() {
   // The fallback response includes signed position lines and trade markers.
   syncLegacyChartProof(proof);
   const id = ++chartRequest;
-  const current = () => id === chartRequest && proof === tg?.initData && legacyChartActive();
+  const wantedSymbol = symbol, wantedInterval = interval;
+  const current = () => id === chartRequest && proof === tg?.initData
+    && symbol === wantedSymbol && interval === wantedInterval && legacyChartActive();
   if (tool === "signal" && !candles) renderTool();
   select("data-iv", interval);
   if (!candles) {
@@ -646,11 +648,14 @@ async function loadChart() {
   }
   try {
     const data = await api(
-      `chart?symbol=${encodeURIComponent(symbol)}&interval=${interval}`,
+      `chart?symbol=${encodeURIComponent(wantedSymbol)}&interval=${wantedInterval}`,
       undefined,
       {current},
     );
     if (!current()) return;
+    if (data?.symbol !== wantedSymbol || data.interval !== wantedInterval) {
+      throw new Error("Ответ графика не соответствует паре или интервалу");
+    }
     if (!chart) chart = createMarketChart($("chart"), $("legend"));
     chart.draw(data);
     candles = data;

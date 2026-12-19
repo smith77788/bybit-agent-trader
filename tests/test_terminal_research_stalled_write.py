@@ -69,6 +69,7 @@ async def check(width, chromium):
                 await asyncio.wait_for(admitted.wait(), 2)
                 await expect(result).to_contain_text("Результат запуска неизвестен", timeout=1000)
                 await expect(run).to_be_disabled()
+                await expect(run).to_have_text("Запуск не подтверждён")
                 reopened = width in (390, 1280)
                 if reopened:
                     await section.click()
@@ -84,6 +85,7 @@ async def check(width, chromium):
                 await expect(result.get_by_role("heading")).to_contain_text("BTCUSDT")
                 await expect(result).to_contain_text("не подтверждает завершение")
                 await expect(run).to_be_enabled()
+                await expect(run).to_have_text("Запустить проверку")
                 assert calls == ["GET", "POST", "GET"] and not errors and not engine.ex.positions()
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             finally:

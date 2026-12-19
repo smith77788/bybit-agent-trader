@@ -1968,6 +1968,7 @@ $("experiment").onclick = async () => {
   const controller = new AbortController();
   const deadline = setTimeout(() => {
     labRunOverdue = true;
+    b.textContent = "Запуск не подтверждён";
     controller.abort();
     // Older WebViews may ignore abort. Show uncertainty at the deadline without
     // retiring the in-flight write or allowing a second run.

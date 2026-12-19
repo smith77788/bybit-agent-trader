@@ -73,6 +73,7 @@ const BOOK_MAX_AGE_MS = 8_000;
 const BOOK_STALE_MESSAGE = "Стакан устарел · ждём обновления";
 const BOOK_REST_LIMIT = 2;
 let bookRestInFlight = 0;
+let bookExpiryTimer = null;
 let bookSocket, bookSocketProof, streamNext = 0, streamDelay = 1_000;
 function onBookView() {
   return tab === "trade" && tool === "book" && !document.hidden && $("gate").hidden;
@@ -82,7 +83,27 @@ function retireBookRead() {
   bookPending = null;
   pending?.controller.abort();
 }
+function scheduleBookExpiry() {
+  clearTimeout(bookExpiryTimer);
+  const snapshot = book, cutoff = bookDeadline;
+  // Only the visible label/rows expire here. The normal refresh owns reads.
+  const expire = () => {
+    bookExpiryTimer = null;
+    if (book !== snapshot || bookDeadline !== cutoff || !onBookView()) return;
+    const remaining = cutoff - performance.now();
+    if (remaining > 0) {
+      bookExpiryTimer = setTimeout(expire, Math.ceil(remaining));
+      return;
+    }
+    book = null;
+    bookError = BOOK_STALE_MESSAGE;
+    renderTool();
+  };
+  bookExpiryTimer = setTimeout(expire, Math.max(0, Math.ceil(cutoff - performance.now())));
+}
 function stopBookStream() {
+  clearTimeout(bookExpiryTimer);
+  bookExpiryTimer = null;
   retireBookRead();
   const socket = bookSocket;
   bookSocket = null;
@@ -187,6 +208,7 @@ function connectBookStream() {
     book = {...next, source: "ws"};
     bookError = "";
     bookDeadline = performance.now() + BOOK_MAX_AGE_MS - Math.max(0, age);
+    scheduleBookExpiry();
     streamDelay = 1_000;
     renderTool();
   };
@@ -708,6 +730,7 @@ async function loadBook() {
   }
   // An obsolete credential must not occupy the REST slot until its timeout.
   if (bookPending && bookPending.proof !== proof) retireBookRead();
+  if (book && bookExpiryTimer === null) scheduleBookExpiry();
   connectBookStream();
   const freshStream = () => book?.source === "ws" && performance.now() < bookDeadline;
   if (bookPending !== null || freshStream()) return;
@@ -758,6 +781,7 @@ async function loadBook() {
       // This result came from HTTP; only a socket frame may mark depth as live.
       book = {...data, source:"rest"};
       bookError = "";
+      scheduleBookExpiry();
     }
   } catch (e) {
     if (!ownsRead() || freshStream()) return;

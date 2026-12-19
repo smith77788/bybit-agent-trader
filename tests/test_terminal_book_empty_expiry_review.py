@@ -12,7 +12,8 @@ from test_terminal import header, terminal_app
 
 
 @pytest.mark.parametrize("width", (320,390,430,1280))
-async def test_empty_book_loses_fresh_status_while_next_read_waits(tmp_path, width):
+@pytest.mark.parametrize("source", ("rest","ws"))
+async def test_book_loses_fresh_status_before_the_next_poll(tmp_path, width, source):
     app, engine, _ = terminal_app(tmp_path)
     proof = header()["X-Init-Data"]
     next_read, release = asyncio.Event(), asyncio.Event()
@@ -23,8 +24,12 @@ async def test_empty_book_loses_fresh_status_while_next_read_waits(tmp_path, wid
         try:
             page=await browser.new_page(viewport={"width":width,"height":720}, is_mobile=width<950)
             page.on("pageerror", lambda e: errors.append(str(e)))
+            if source == "rest":
+                await page.add_init_script("window.WebSocket=undefined")
+            sockets=asyncio.Queue()
+            await page.route_web_socket("**/market-stream", lambda ws: ws.on_message(
+                lambda _: sockets.put_nowait(ws)))
             await page.add_init_script("""(() => {
-                window.WebSocket=undefined;
                 const every=window.setInterval.bind(window), elapsed=performance.now.bind(performance);
                 let offset=0;
                 Object.defineProperty(performance,"now",{value:()=>elapsed()+offset});
@@ -52,7 +57,7 @@ async def test_empty_book_loses_fresh_status_while_next_read_waits(tmp_path, wid
                 assert response.ok and req.headers["x-init-data"]==proof
                 reads.append(path.query)
                 if len(reads)==1:
-                    return await r.fulfill(json={"ts":100,"server_ts":101,"bids":[],"asks":[]})
+                    return await r.fulfill(json={"ts":100,"server_ts":7500 if source=="rest" else 101,"bids":[],"asks":[]})
                 next_read.set()
                 await release.wait()
                 return await r.fulfill(json={"ts":102,"server_ts":103,"bids":[["100","7211"]],"asks":[["101","1"]]})
@@ -63,6 +68,13 @@ async def test_empty_book_loses_fresh_status_while_next_read_waits(tmp_path, wid
             await page.locator("[data-mobile-view=book]" if width<950 else "[data-tool=book]").click()
             panel=page.locator("#insight")
             await expect(panel).to_contain_text("Нет уровней в стакане")
+            if source=="ws":
+                ws=await asyncio.wait_for(sockets.get(),3)
+                ws.send(json.dumps({"type":"book","symbol":"BTCUSDT","ts":120,"server_ts":7520,
+                                    "bids":[["100","7210"]],"asks":[["101","1"]]}))
+                await expect(panel.get_by_text("7210",exact=True)).to_be_visible()
+            await expect(panel).to_contain_text("Стакан устарел · ждём обновления",timeout=1800)
+            assert not next_read.is_set(), "expiration must not start another request"
             await page.wait_for_function('typeof window.fixtureTick === "function"',timeout=4000)
             await page.evaluate("fixtureTick()")
             await asyncio.wait_for(next_read.wait(),4)

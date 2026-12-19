@@ -754,7 +754,8 @@ async function loadBook() {
       const deadline = started + BOOK_MAX_AGE_MS - Math.max(0, age);
       bookDeadline = data.ts === bookRestReceipt?.ts ? Math.min(bookRestReceipt.deadline, deadline) : deadline;
       bookRestReceipt = {ts: data.ts, deadline: bookDeadline};
-      book = data;
+      // This result came from HTTP; only a socket frame may mark depth as live.
+      book = {...data, source:"rest"};
       bookError = "";
     }
   } catch (e) {

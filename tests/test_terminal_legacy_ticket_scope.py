@@ -294,9 +294,10 @@ async def test_fallback_paper_ticket_retired_before_action(tmp_path, width, chan
                 await expect(page.locator("#gate")).to_be_hidden()
                 assert requests == [("/api/demo/preview", old)]
                 if change == "settled-mode":
-                    await page.evaluate(
-                        "proof => { account = {...account, mode:'paper'}; tg.initData = proof; }", new,
-                    )
+                    await page.evaluate("proof => { tg.initData = proof; }", new)
+            # A new ticket must use a successful signed account read, not the
+            # prior snapshot relabelled by the WebView's changed initData.
+            await page.evaluate("loadState()")
             await open_preview()
             await expect(page.locator("#execute")).to_be_enabled()
             assert requests == [("/api/demo/preview", old), ("/api/demo/preview", new)]

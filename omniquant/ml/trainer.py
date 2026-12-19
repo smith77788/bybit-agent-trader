@@ -15,7 +15,7 @@ import numpy as np
 from ..config import Settings
 from ..execution.store import Store
 from ..ops import logging as oqlog
-from .collector import load_micro_frames
+from .collector import HistoryNotAdmitted, load_micro_frames
 from .features import Dataset, build_fill_datasets, build_funding_dataset
 from .models import BinaryModel, WalkForwardReport, brier, promotion_gate, roc_auc, walk_forward
 from .registry import ADVERSE_MODEL, FEATURES, FILL_MODEL, FUNDING_MODEL, ModelRegistry
@@ -109,10 +109,15 @@ class Trainer:
         out.append(await self._train(FUNDING_MODEL, funding_ds))
 
         since = self.clock_ms() - 14 * 86_400_000
-        frames = await asyncio.to_thread(load_micro_frames, Path(self.s.data_dir), since)
-        fill_ds, adverse_ds = await asyncio.to_thread(build_fill_datasets, frames, 500)
-        out.append(await self._train(FILL_MODEL, fill_ds))
-        out.append(await self._train(ADVERSE_MODEL, adverse_ds))
+        try:
+            frames = await asyncio.to_thread(load_micro_frames, Path(self.s.data_dir), since)
+        except HistoryNotAdmitted as e:
+            log.warning("microstructure_training_deferred", reason=str(e))
+            out.extend(TrainOutcome(name, "skipped", str(e)) for name in (FILL_MODEL, ADVERSE_MODEL))
+        else:
+            fill_ds, adverse_ds = await asyncio.to_thread(build_fill_datasets, frames, 500)
+            out.append(await self._train(FILL_MODEL, fill_ds))
+            out.append(await self._train(ADVERSE_MODEL, adverse_ds))
         stamp = self.clock_ms()
         if all(r.status == "skipped" for r in out):
             stamp -= max(int(self.s.retrain_interval_h * 3_600_000) - DATA_RETRY_MS, 0)

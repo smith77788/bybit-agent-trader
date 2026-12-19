@@ -296,10 +296,31 @@ function pair(sym) {
 function ticker() {
   return tickers.find((t) => t.symbol === symbol);
 }
+const MARKET_QUOTE_MAX_AGE_MS = 25_000;
+let marketQuoteExpiryTimer = null;
 function marketQuoteIsFresh() {
-  const age = Date.now() / 1000 - marketTime;
+  const age = Date.now() - marketTime * 1000;
   return !marketError && Number.isSafeInteger(marketTime) && marketTime > 0 &&
-    Number.isFinite(age) && age >= -5 && age < 25;
+    Number.isFinite(age) && age >= -5000 && age < MARKET_QUOTE_MAX_AGE_MS;
+}
+function clearMarketQuoteExpiry() {
+  clearTimeout(marketQuoteExpiryTimer);
+  marketQuoteExpiryTimer = null;
+}
+function scheduleMarketQuoteExpiry() {
+  clearMarketQuoteExpiry();
+  if (tab !== "trade" || document.hidden || terminalLocked || !marketQuoteIsFresh()) return;
+  const stamp = marketTime;
+  marketQuoteExpiryTimer = setTimeout(() => {
+    marketQuoteExpiryTimer = null;
+    if (marketTime !== stamp || tab !== "trade" || document.hidden || terminalLocked) return;
+    if (marketQuoteIsFresh()) {
+      scheduleMarketQuoteExpiry();
+      return;
+    }
+    renderQuote();
+    if (tool === "context") renderTool();
+  }, Math.ceil(stamp * 1000 + MARKET_QUOTE_MAX_AGE_MS - Date.now()));
 }
 function quoteReady() {
   return (
@@ -328,7 +349,10 @@ function navigation(next, preserveScroll = false) {
   if (terminalLocked || !account) return;
   if (next === "agent" && !$("agent").classList.contains("ut-takeover")) next = "desk";
   if (tab === "desk" && next !== tab) deskVersion++;
-  if (next !== "trade") chartOpenedFromLab = false;
+  if (next !== "trade") {
+    chartOpenedFromLab = false;
+    clearMarketQuoteExpiry();
+  }
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
   if (next !== tab) {
@@ -539,6 +563,7 @@ async function loadMarkets() {
   if (tab === "markets") renderMarkets();
 }
 function renderQuote() {
+  scheduleMarketQuoteExpiry();
   $("pair").innerHTML = pair(symbol);
   $("favorite").setAttribute("aria-pressed", String(favorites.includes(symbol)));
   if (!marketQuoteIsFresh()) {
@@ -2435,6 +2460,7 @@ async function start() {
   }
   setInterval(refresh, 2000);
   const suspend = () => {
+    clearMarketQuoteExpiry();
     stopBookStream();
     // A background snapshot must not look fresh while the resumed read waits.
     book = null;
@@ -2450,6 +2476,7 @@ async function start() {
     autopilotPageSuspended = false;
     tick = 0;
     refresh();
+    scheduleMarketQuoteExpiry();
     if (wasSuspended && labReportVisible(symbol)) refreshLabReport();
   };
   window.addEventListener("pageshow", (event) => {

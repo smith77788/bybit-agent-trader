@@ -32,7 +32,7 @@ async def check(width, tmp_path: Path, chrome: str):
         page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 950)
         proof = header()["X-Init-Data"]
         held, release = asyncio.Event(), asyncio.Event()
-        writes, errors = [], []
+        writes, errors, market_reads = [], [], []
         mode = "future"
         page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -53,19 +53,28 @@ async def check(width, tmp_path: Path, chrome: str):
             if not req.url.endswith("/api/markets"):
                 return await r.continue_()
             assert req.headers["x-init-data"] == proof
+            market_reads.append(mode)
             if mode == "hold":
                 held.set()
                 await release.wait()
             offset = 30 if mode == "future" else 0
+            stamp = int(time.time()) + offset
+            if mode == "near":
+                await page.evaluate("""stamp => {
+                    window.fixtureMarketClock = [stamp * 1000 + 24200, performance.now()];
+                }""", stamp)
             return await r.fulfill(json={
-                "time": int(time.time()) + offset,
+                "time": stamp,
                 "tickers": [{"symbol": "BTCUSDT", "price": "61616", "change": "0.01",
                              "high": "61700", "low": "61500", "funding": "0.001"}],
             })
 
         await page.add_init_script("""(() => {
           const now = Date.now.bind(Date);
-          Date.now = () => now() + (window.fixtureClockOffset || 0);
+          Date.now = () => {
+            const [stamp, start] = window.fixtureMarketClock || [];
+            return stamp ? stamp + performance.now() - start : now() + (window.fixtureClockOffset || 0);
+          };
           const interval = window.setInterval.bind(window);
           window.setInterval = (fn, ms, ...args) => {
             if (fn.name === "refresh" && ms === 2000) { window.fixtureRefresh = fn; return 0; }
@@ -88,6 +97,33 @@ async def check(width, tmp_path: Path, chrome: str):
 
             mode = "fresh"
             await page.evaluate("loadMarkets()")
+            await expect(price).to_be_visible()
+            await expect(order).to_be_enabled()
+
+            # No periodic callback or new response at the 25-second boundary.
+            mode = "near"
+            await page.evaluate("loadMarkets()")
+            await expect(price).to_be_visible(timeout=500)
+            await expect(order).to_be_enabled(timeout=500)
+            reads_at_expiry = len(market_reads)
+            await expect(bad).to_be_visible(timeout=1700)
+            assert len(market_reads) == reads_at_expiry
+            await expect(order).to_be_disabled()
+            assert not await page.evaluate("!!quoteReady()")
+
+            await page.evaluate("window.fixtureMarketClock = null")
+            mode = "fresh"
+            await page.evaluate("loadMarkets()")
+            await expect(price).to_be_visible()
+            await expect(order).to_be_enabled()
+
+            # A newer quote replaces the previous expiry, without inheriting it.
+            mode = "near"
+            await page.evaluate("loadMarkets()")
+            await page.evaluate("window.fixtureMarketClock = null")
+            mode = "fresh"
+            await page.evaluate("loadMarkets()")
+            await page.wait_for_timeout(950)
             await expect(price).to_be_visible()
             await expect(order).to_be_enabled()
 

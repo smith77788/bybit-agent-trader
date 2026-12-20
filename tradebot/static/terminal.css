@@ -596,7 +596,7 @@ body > nav .selected svg {
 }
 .bookrow {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   font-size: 12px;
   margin: 2px 0;
@@ -606,6 +606,15 @@ body > nav .selected svg {
   display: flex;
   justify-content: space-between;
   position: relative;
+}
+.bookrow div > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.book-spread {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .bookrow div:before {
   content: "";

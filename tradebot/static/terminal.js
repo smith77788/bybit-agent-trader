@@ -126,11 +126,28 @@ function validStreamBookSide(side) {
   return Array.isArray(side) && side.length > 0 && side.every(row => Array.isArray(row)
     && positiveBookNumber(row[0]) && positiveBookNumber(row[1]));
 }
+// Parsed only after the book's positive-value shape check. For decimal strings
+// use the quoted digits, not Number(), which can collapse neighboring levels.
+// JSON numeric quotes retain their own represented value, including e-notation.
+function bookQuoteParts(value) {
+  const m = /^([0-9]{1,21})(?:\.([0-9]{1,25}))?(?:e([+-]?[0-9]{1,3}))?$/.exec(String(value));
+  if (!m) return null;
+  const fraction = m[2] || "";
+  return {units: BigInt(m[1] + fraction), power: Number(m[3] || 0) - fraction.length};
+}
+function bookQuoteDelta(a, b) {
+  const x = bookQuoteParts(a), y = bookQuoteParts(b);
+  if (!x || !y) return null;
+  const power = Math.min(x.power, y.power);
+  const scaled = (q) => q.units * 10n ** BigInt(q.power - power);
+  return {units: scaled(x) - scaled(y), power};
+}
 // The first level represents the best quote only if both sides are sorted.
 function bookDepthConsistent({bids, asks}) {
-  return bids.every((row, i) => !i || Number(row?.[0]) <= Number(bids[i - 1]?.[0]))
-    && asks.every((row, i) => !i || Number(row?.[0]) >= Number(asks[i - 1]?.[0]))
-    && !(Number(bids[0]?.[0]) > Number(asks[0]?.[0]));
+  const le = (a, b) => (bookQuoteDelta(a, b)?.units ?? 1n) <= 0n;
+  return bids.every((row, i) => !i || le(row[0], bids[i - 1][0]))
+    && asks.every((row, i) => !i || le(asks[i - 1][0], row[0]))
+    && (!bids.length || !asks.length || le(bids[0][0], asks[0][0]));
 }
 function connectBookStream() {
   if (!onBookView()) return;
@@ -807,6 +824,34 @@ async function loadBook() {
   }
   if (onBookView()) renderTool();
 }
+function bookQuotePrice(value) {
+  const raw = String(value);
+  const parts = /^([0-9]{1,21})(?:\.([0-9]{1,25}))?$/.exec(raw);
+  if (!parts) return typeof value === "number" && positiveBookNumber(value) ? raw : px(value);
+  // Preserve quoted decimal digits; rounding separate levels may make them look identical.
+  const whole = parts[1].replace(/^0+(?=\d)/, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const fractional = (parts[2] || "").replace(/0+$/, "").padEnd(prec(value), "0");
+  return whole + "." + fractional;
+}
+function bookSpread(ask, bid) {
+  const delta = bookQuoteDelta(ask, bid);
+  if (!delta || delta.units < 0n) return "—";
+  if (delta.units === 0n) return bookQuotePrice("0");
+  const digits = delta.units.toString();
+  const point = digits.length + delta.power;
+  if (point > 20 || delta.power < -20) {
+    // Numeric quotes can use small or large exponents. Bound the display
+    // length rather than letting a nonzero spread appear as zero.
+    const sig = digits.replace(/0+$/, "");
+    const rest = sig.slice(1, 8);
+    return (sig.length > 8 ? "≈ " : "") + sig[0] +
+      (rest ? "." + rest : "") + "e" + (point - 1);
+  }
+  const plain = point <= 0 ? "0." + "0".repeat(-point) + digits
+    : point >= digits.length ? digits + "0".repeat(point - digits.length)
+    : digits.slice(0, point) + "." + digits.slice(point);
+  return bookQuotePrice(plain);
+}
 function renderBook() {
   if (bookViewProof !== tg?.initData) return empty("Ожидаем свежий стакан…");
   if (book && performance.now() >= bookDeadline) return empty(BOOK_STALE_MESSAGE);
@@ -815,12 +860,12 @@ function renderBook() {
   const max = Math.max(...book.bids.concat(book.asks).map((r) => Number(r[1])));
   const cell = (row, bid) => {
     if (!row) return "<div></div>";
-    const p = `<span class="${bid ? "green" : "red"}">${px(row[0])}</span>`;
+    const p = `<span class="${bid ? "green" : "red"}">${bookQuotePrice(row[0])}</span>`;
     const size = `<span>${esc(row[1])}</span>`;
-    return `<div style="--depth:${(100 * row[1]) / max}%">${bid ? size + p : p + size}</div>`;
+    return `<div style="--depth:${100 * (Number(row[1]) / max)}%">${bid ? size + p : p + size}</div>`;
   };
   return (
-    `<p class="book-status">${book.source === "ws" ? "WebSocket Bybit" : "Снимок Bybit · резерв"} · ${esc(symbol)}</p><div class="row muted"><span>Покупка</span><span>Спред ${px(+book.asks[0][0] - book.bids[0][0])}</span><span>Продажа</span></div>` +
+    `<p class="book-status">${book.source === "ws" ? "WebSocket Bybit" : "Снимок Bybit · резерв"} · ${esc(symbol)}</p><div class="row muted"><span>Покупка</span><span class="book-spread">Спред ${bookSpread(book.asks[0][0], book.bids[0][0])}</span><span>Продажа</span></div>` +
     Array.from({length: Math.max(book.bids.length, book.asks.length)}, (_, i) =>
       `<div class="bookrow">${cell(book.bids[i], true)}${cell(book.asks[i], false)}</div>`)
       .join("")

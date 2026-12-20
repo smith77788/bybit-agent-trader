@@ -2071,6 +2071,8 @@ $("autopilotToggle").onclick = () => {
 
 
 const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
+const LAB_REPORT_READ_LIMIT = 2;
+let labReportReadsInFlight = 0;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
 let labReportProof, labRunOverdue = false;
 const LAB_STALLED_RUN = "Результат запуска неизвестен. Новый запуск недоступен, пока предыдущий запрос не завершится.";
@@ -2210,6 +2212,13 @@ async function lastExperiment(restoreFocus) {
   abortLabRead();
   labReportProof = proof;
   if (!proof) { $("result").replaceChildren(); return; }
+  const target = $("result"), history = $("labHistory");
+  history.hidden = true;
+  history.replaceChildren();
+  if (labReportReadsInFlight >= LAB_REPORT_READ_LIMIT) {
+    labReadRetry(target, "Прежние запросы ещё не завершились.", "Повторить чтение", current, restoreFocus);
+    return;
+  }
   const controller = new AbortController();
   labRead = controller;
   // A transport can ignore AbortSignal (including while decoding a response).
@@ -2220,16 +2229,15 @@ async function lastExperiment(restoreFocus) {
     controller.signal.addEventListener("abort", onAbort, {once: true});
   });
   const deadline = setTimeout(() => controller.abort(), LAB_REPORT_TIMEOUT_MS);
-  const target = $("result");
-  const history = $("labHistory");
-  history.hidden = true;
-  history.replaceChildren();
   target.innerHTML = empty("Читаем сохранённый отчёт…");
   try {
+    // The UI deadline may fire long before transport settles. Only real
+    // settlement can free a slot, including after navigation or proof changes.
+    labReportReadsInFlight++;
     const request = api("lab", undefined, {
       current: () => !controller.signal.aborted && current(),
       signal: controller.signal, labSymbol: pair,
-    });
+    }).finally(() => { labReportReadsInFlight--; });
     const reading = await Promise.race([request, cancelled]);
     if (!current()) return;
     const emptyReading = emptyLabReport(reading);

@@ -64,3 +64,21 @@ jobs:
                 python "$script"
               done
             ' bash "${suite[@]}"
+      - name: Fetch the PR base so scripts/check.sh can find changed files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          REPO: ${{ github.repository }}
+        run: git fetch --no-tags --depth=1 "https://github.com/$REPO" "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+      - name: scripts/check.sh (same as the agents' Stop hook)
+        shell: bash
+        env:
+          CHECK_BASE: origin/${{ github.base_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          docker run --rm --init --network none --shm-size 1g \
+            --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+            --volume "$PWD:/app:ro" --workdir /app \
+            -e HOME=/tmp -e CI=1 -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/app \
+            -e CHROME_BIN=/usr/local/bin/chromium -e CHECK_BASE \
+            bitchange-paper-ci bash scripts/check.sh

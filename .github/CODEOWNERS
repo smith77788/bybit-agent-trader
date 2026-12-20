@@ -1,0 +1,16 @@
+# Files that decide what passes, and the riskiest paths.
+/.github/                     @smith77788
+/.claude/                     @smith77788
+/scripts/check.sh             @smith77788
+/CLAUDE.md                    @smith77788
+/REVIEW.md                    @smith77788
+/Dockerfile                   @smith77788
+/railway.json                 @smith77788
+/requirements.txt             @smith77788
+/tradebot/config.py           @smith77788
+/tradebot/risk.py             @smith77788
+/tradebot/engine.py           @smith77788
+/tradebot/exchange.py         @smith77788
+/tradebot/vault.py            @smith77788
+/omniquant/execution/         @smith77788
+/omniquant/risk/              @smith77788

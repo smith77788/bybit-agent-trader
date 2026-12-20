@@ -381,6 +381,7 @@ function scheduleMarketQuoteExpiry() {
 }
 function quoteReady() {
   return (
+    !!accountProof && accountProof === tg?.initData &&
     ticker() &&
     marketQuoteIsFresh() &&
     !stateError &&
@@ -512,6 +513,7 @@ async function loadState() {
   if (autopilotPageSuspended || terminalLocked) return;
   retireStaleAccountProjection();
   const proof = tg?.initData || null;
+  if (account && accountProof !== proof) warnings();
   if (accountRequest && accountRequestProof !== proof) retireAccountRead();
   if (!proof || accountRequest) return;
   // Some WebViews ignore cancellation. Re-enable Retry without letting
@@ -2359,7 +2361,7 @@ $("settings").onclick = async () => {
 };
 let legacyTicketView;
 function legacyTicketReceiptCurrent(view) {
-  return !!view.proof && view.proof === tg?.initData && account?.mode === "paper" &&
+  return !!view.proof && view.proof === tg?.initData && view.proof === accountProof && account?.mode === "paper" &&
     view.personal === (account.personal_demo === true);
 }
 function legacyTicketActive(view) {

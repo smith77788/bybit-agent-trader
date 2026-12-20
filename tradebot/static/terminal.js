@@ -449,7 +449,7 @@ function navigation(next, preserveScroll = false) {
   if (tab === "desk") showDesk(deskTab);
   if (tab === "lab") {
     $("labSymbol").innerHTML = pair(symbol);
-    $("labInterval").textContent = period(account.interval) + " · до 5000 свечей";
+    updateLabIntervalLabel(account.interval);
     if ($("labResearch").open) refreshLabReport();
     else if (account.personal_demo) $("labResearch").open=true;
     $("autopilotData").replaceChildren();
@@ -584,6 +584,12 @@ async function loadState() {
     if (tab === "account") renderAccount();
     if (tab === "desk" && deskTab === "chat" && !sending) renderAgent();
     if (tab === "lab") {
+      if (updateLabIntervalLabel(account.interval)) {
+        // The saved-report route filters against the server timeframe.
+        // An older response (or its denial) must not survive this change.
+        retireLabReport();
+        refreshLabReport();
+      }
       if (personalChanged || !autopilotWasReady || !autopilotAccountReady()) loadAutopilotStatus();
       else updateAutopilotAvailability();
     }
@@ -2078,6 +2084,15 @@ function labReportVisible(pair) {
 }
 // Intervals emitted by the history experiment (engine.INTERVAL_MIN).
 const LAB_INTERVALS = new Set(["1", "3", "5", "15", "30", "60", "120", "240", "360", "720", "D"]);
+function updateLabIntervalLabel(interval) {
+  // Do not replace the read scope of a submitted or not yet reconciled
+  // research run. A later signed account refresh can catch up after it settles.
+  if (labRunningPair !== null || labNeedsRead !== null || !LAB_INTERVALS.has(interval)) return false;
+  const label = $("labInterval"), text = period(interval) + " · до 5000 свечей";
+  if (label.textContent === text) return false;
+  label.textContent = text;
+  return true;
+}
 function validLabReport(reading) {
   const r = reading?.report;
   const nonnegative = (n) => Number.isFinite(n) && n >= 0;

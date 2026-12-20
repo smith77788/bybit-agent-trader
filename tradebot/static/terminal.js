@@ -1592,11 +1592,16 @@ function autopilotDraftScope(status) {
   const {status: phase, spec} = status?.cycle_session || {};
   return JSON.stringify([phase, spec?.id, spec?.deadline, spec?.goal_profit, spec?.loss_limit, spec?.max_cycles]);
 }
+function hasEditedAutopilotDraft(details) {
+  return details && [...details.querySelectorAll("input[name]")].some(input => input.value !== input.defaultValue);
+}
 function rememberAutopilotDraft(target, proof) {
-  // Only preserve unsubmitted text. No hidden form or action survives a failed read.
-  const form = target.querySelector("[data-autopilot-cycle-details][open] form");
-  if (!form || !proof || autopilotStatusProof !== proof || cycleCreatePending || autopilotSaving) return;
-  autopilotCycleDraft = {proof, scope: autopilotDraftScope(autopilotStatus),
+  // Keep only unsent values; the controls themselves disappear while status is unknown.
+  const details = target.querySelector("[data-autopilot-cycle-details]");
+  const form = details?.querySelector("form");
+  if (!form || !(details.open || hasEditedAutopilotDraft(details)) ||
+      !proof || autopilotStatusProof !== proof || cycleCreatePending || autopilotSaving) return;
+  autopilotCycleDraft = {proof, scope: autopilotDraftScope(autopilotStatus), open: details.open,
     values: Object.fromEntries(new FormData(form))};
 }
 function restoreAutopilotDraft(details, status, proof) {
@@ -1605,7 +1610,7 @@ function restoreAutopilotDraft(details, status, proof) {
   if (!draft || !details || draft.proof !== proof || draft.scope !== autopilotDraftScope(status)) return;
   for (const input of details.querySelectorAll("input[name]"))
     if (Object.prototype.hasOwnProperty.call(draft.values, input.name)) input.value = draft.values[input.name];
-  details.open = true;
+  details.open = draft.open;
 }
 function invalidateAutopilotStatus(keepStop = false, keepReading = false) {
   autopilotView++;
@@ -1862,7 +1867,7 @@ async function loadAutopilotStatus(manual = false) {
       sessionId !== "" && autopilotStatus?.cycle_session?.spec?.id === sessionId;
     const previousCycle = autopilotStatus?.cycle_session;
     const sameCycleDraftScope = autopilotStatusProof === proof &&
-      previousCycle?.status === status.cycle_session?.status &&
+      autopilotDraftScope(autopilotStatus) === autopilotDraftScope(status) &&
       (sameCycleSession || (status.cycle_session?.status === "not_configured" &&
         sessionId == null && previousCycle?.spec?.id == null));
     const openCycles = new Set(sameCycleSession
@@ -1889,7 +1894,8 @@ async function loadAutopilotStatus(manual = false) {
     // The 10-second status poll must not wipe a demo-session form the user is filling in:
     // keep that node (open state, typed values, focus, mobile keyboard) and refresh everything around it.
     const editing = target.querySelector(":scope > details[data-autopilot-cycle-details]");
-    const hasDraft = editing && (editing.open || editing.contains(document.activeElement));
+    const hasDraft = editing && (editing.open || editing.contains(document.activeElement) ||
+      hasEditedAutopilotDraft(editing));
     const keepForm = hasDraft && sameCycleDraftScope ? editing : null;
     const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],

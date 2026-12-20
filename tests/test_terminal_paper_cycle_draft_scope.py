@@ -130,6 +130,7 @@ if __name__ == "__main__":
 
 @pytest.mark.parametrize("width,mode", [
     (320, "temporary"), (390, "manual"), (430, "changed"), (1280, "changed_terms"), (390, "changed_proof"),
+    (320, "automatic_changed_terms"), (390, "collapsed"), (430, "collapsed_poll"),
 ])
 def test_open_cycle_draft_recovers_only_after_matching_status(width, mode):
     chrome = os.environ.get("CHROME_BIN")
@@ -198,6 +199,25 @@ def test_open_cycle_draft_recovers_only_after_matching_status(width, mode):
                     await goal.fill("12.75")
                     await risk.fill("3.25")
                     await page.evaluate("window.retiredDraft = document.querySelector('[data-autopilot-cycle-form]')")
+                    if mode == "automatic_changed_terms":
+                        phase = "changed_terms"
+                        await page.evaluate("loadAutopilotStatus()")
+                        assert not await page.evaluate("retiredDraft.isConnected"), "changed terms left old form active"
+                        await page.evaluate("retiredDraft.dispatchEvent(new Event('submit', {cancelable:true}))")
+                        assert not posted and not engine.ex.positions()
+                        assert await details.get_attribute("open") is None
+                        await details.locator("summary").click()
+                        await expect(goal).to_have_value("")
+                        await expect(risk).to_have_value("")
+                        return
+                    if mode in ("collapsed", "collapsed_poll"):
+                        await details.locator("summary").click()
+                        if mode == "collapsed_poll":
+                            await page.evaluate("document.activeElement.blur()")
+                        await page.evaluate("loadAutopilotStatus()")
+                        assert await details.get_attribute("open") is None
+                        assert await goal.input_value() == "12.75"
+                        await page.evaluate("window.retiredDraft = document.querySelector('[data-autopilot-cycle-form]')")
                     if mode == "manual":
                         phase = "held"
                         await page.locator("#autopilotRefresh").click()
@@ -226,6 +246,9 @@ def test_open_cycle_draft_recovers_only_after_matching_status(width, mode):
                         await expect(goal).to_have_value("")
                         await expect(risk).to_have_value("")
                     else:
+                        if mode in ("collapsed", "collapsed_poll"):
+                            assert await details.get_attribute("open") is None
+                            await details.locator("summary").click()
                         await expect(details).to_have_attribute("open", "")
                         await expect(goal).to_have_value("12.75")
                         await expect(risk).to_have_value("3.25")

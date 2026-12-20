@@ -50,7 +50,8 @@ let tickers = [],
   chartError = "",
   bookError = "",
   bookDeadline = 0,
-  bookViewProof;
+  bookViewProof,
+  bookRestReceipt = null;
 let sending = false,
   pendingText = "",
   hiddenMoney = false,
@@ -69,8 +70,10 @@ let stateError = "",
   bookPending = null;
 const mobile = matchMedia("(width < 950px)");
 const BOOK_MAX_AGE_MS = 8_000;
+const BOOK_STALE_MESSAGE = "Стакан устарел · ждём обновления";
 const BOOK_REST_LIMIT = 2;
 let bookRestInFlight = 0;
+let bookExpiryTimer = null;
 let bookSocket, bookSocketProof, streamNext = 0, streamDelay = 1_000;
 let bookStreamReceipt = null;
 function onBookView() {
@@ -81,7 +84,27 @@ function retireBookRead() {
   bookPending = null;
   pending?.controller.abort();
 }
+function scheduleBookExpiry() {
+  clearTimeout(bookExpiryTimer);
+  const snapshot = book, cutoff = bookDeadline;
+  // Only the visible label/rows expire here. The normal refresh owns reads.
+  const expire = () => {
+    bookExpiryTimer = null;
+    if (book !== snapshot || bookDeadline !== cutoff || !onBookView()) return;
+    const remaining = cutoff - performance.now();
+    if (remaining > 0) {
+      bookExpiryTimer = setTimeout(expire, Math.ceil(remaining));
+      return;
+    }
+    book = null;
+    bookError = BOOK_STALE_MESSAGE;
+    renderTool();
+  };
+  bookExpiryTimer = setTimeout(expire, Math.max(0, Math.ceil(cutoff - performance.now())));
+}
 function stopBookStream() {
+  clearTimeout(bookExpiryTimer);
+  bookExpiryTimer = null;
   retireBookRead();
   const socket = bookSocket;
   bookSocket = null;
@@ -198,6 +221,7 @@ function connectBookStream() {
     book = {...next, source: "ws"};
     bookError = "";
     bookDeadline = receipt.deadline;
+    scheduleBookExpiry();
     streamDelay = 1_000;
     renderTool();
   };
@@ -399,6 +423,7 @@ function choose(sym, target = "trade", preserveScroll = false) {
     retireLabReport();
     stopBookStream();
     symbol = sym;
+    bookRestReceipt = null;
     book = null;
     bookDeadline = 0;
     candles = null;
@@ -710,6 +735,7 @@ async function loadBook() {
   // fallback-only WebViews where there may never have been a socket.
   if (bookViewProof !== proof) {
     bookViewProof = proof;
+    bookRestReceipt = null;
     book = null;
     bookError = "";
     bookDeadline = 0;
@@ -717,6 +743,7 @@ async function loadBook() {
   }
   // An obsolete credential must not occupy the REST slot until its timeout.
   if (bookPending && bookPending.proof !== proof) retireBookRead();
+  if (book && bookExpiryTimer === null) scheduleBookExpiry();
   connectBookStream();
   const freshStream = () => book?.source === "ws" && performance.now() < bookDeadline;
   if (bookPending !== null || freshStream()) return;
@@ -757,10 +784,17 @@ async function loadBook() {
       book = null;
       bookError = "Свежесть стакана не подтверждена";
     } else {
-      book = data;
+      // A new HTTP response may still hold an older cached market snapshot.
+      // This watermark is REST-only; do not compare independent stream clocks.
+      if (bookRestReceipt && data.ts < bookRestReceipt.ts) return;
       // Use server time and subtract request duration conservatively; phone clock is irrelevant.
-      bookDeadline = started + BOOK_MAX_AGE_MS - Math.max(0, age);
+      const deadline = started + BOOK_MAX_AGE_MS - Math.max(0, age);
+      bookDeadline = data.ts === bookRestReceipt?.ts ? Math.min(bookRestReceipt.deadline, deadline) : deadline;
+      bookRestReceipt = {ts: data.ts, deadline: bookDeadline};
+      // This result came from HTTP; only a socket frame may mark depth as live.
+      book = {...data, source:"rest"};
       bookError = "";
+      scheduleBookExpiry();
     }
   } catch (e) {
     if (!ownsRead() || freshStream()) return;
@@ -774,7 +808,7 @@ async function loadBook() {
 }
 function renderBook() {
   if (bookViewProof !== tg?.initData) return empty("Ожидаем свежий стакан…");
-  if (book && performance.now() >= bookDeadline) return empty("Стакан устарел · ждём обновления");
+  if (book && performance.now() >= bookDeadline) return empty(BOOK_STALE_MESSAGE);
   if (!book?.bids.length || !book.asks.length)
     return empty(bookError || (book ? "Нет уровней в стакане" : "Ожидаем свежий стакан…"));
   const max = Math.max(...book.bids.concat(book.asks).map((r) => Number(r[1])));
@@ -2404,7 +2438,12 @@ async function start() {
     }
     if (tick % 3 === 0 && (tab === "markets" || tab === "trade")) loadMarkets();
     if (tab === "trade" && tool === "book") {
-      if (book && performance.now() >= bookDeadline && $("insight").querySelector(".bookrow")) renderTool();
+      if (book && performance.now() >= bookDeadline) {
+        // An empty snapshot expires too; there may be no DOM rows to find.
+        book = null;
+        bookError = BOOK_STALE_MESSAGE;
+        renderTool();
+      }
       loadBook();
     }
     if (tab === "trade" && Date.now() / 1000 - marketTime >= 25) {
@@ -2417,6 +2456,7 @@ async function start() {
   const suspend = () => {
     stopBookStream();
     // A background snapshot must not look fresh while the resumed read waits.
+    bookRestReceipt = null;
     book = null;
     bookError = "";
     bookDeadline = 0;

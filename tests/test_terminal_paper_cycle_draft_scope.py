@@ -126,3 +126,113 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+
+@pytest.mark.parametrize("width,mode", [
+    (320, "temporary"), (390, "manual"), (430, "changed"), (1280, "changed_terms"), (390, "changed_proof"),
+])
+def test_open_cycle_draft_recovers_only_after_matching_status(width, mode):
+    chrome = os.environ.get("CHROME_BIN")
+    if not chrome:
+        pytest.skip("provide the configured Chromium executable")
+
+    async def scenario():
+        with TemporaryDirectory() as root:
+            app, engine, _ = terminal_app(Path(root))
+            async with TestServer(app) as server, async_playwright() as pw:
+                base = str(server.make_url("/"))
+                proof = header()["X-Init-Data"]
+                browser = await pw.chromium.launch(executable_path=chrome)
+                page = await browser.new_page(viewport={"width": width, "height": 820},
+                                              is_mobile=width < 600, has_touch=width < 600)
+                page.set_default_timeout(3500)
+                phase = "first"
+                next_proof = header(43)["X-Init-Data"]
+                touched, release = asyncio.Event(), asyncio.Event()
+                posted = []
+
+                async def route(r):
+                    req = r.request
+                    if req.url.startswith("https://telegram.org/"):
+                        return await r.fulfill(content_type="application/javascript", body=
+                            "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(proof) + "}}")
+                    if not req.url.startswith(base):
+                        return await r.abort()
+                    if req.method != "GET":
+                        posted.append(req.method)
+                        return await r.abort()
+                    if not req.url.endswith("/api/autopilot"):
+                        return await r.continue_()
+                    expected = next_proof if phase == "changed_proof" else proof
+                    assert (await req.all_headers())["x-init-data"] == expected
+                    if phase == "held":
+                        touched.set()
+                        await release.wait()
+                    if phase == "offline":
+                        return await r.fulfill(status=503, json={"error": "fixture unavailable"})
+                    spec = Session("synthetic-A", 1_000_000_000, 10, 2, 3)
+                    if phase == "changed":
+                        spec = Session("synthetic-B", 1_000_000_000, 10, 2, 3)
+                    if phase == "changed_terms":
+                        spec = Session("synthetic-A", 1_000_000_000, 10, 3, 3)
+                    return await r.fulfill(json={
+                        "enabled": False, "paper_control": True, "cycle_control": True,
+                        "cycle_setup": "available",
+                        "cycle_session": {"status": "expired", "spec": asdict(spec), "cycles": []},
+                        "scan_top": 8, "orders_today": 0, "max_orders_per_day": 15,
+                    })
+
+                await page.add_init_script("""
+                    const set = window.setInterval.bind(window);
+                    window.setInterval = (fn, ms, ...a) => ms === 2000 ? 0 : set(fn, ms, ...a);
+                """)
+                await page.route("**/*", route)
+                try:
+                    await page.goto(base)
+                    await page.locator('body > nav [data-go="lab"]').click()
+                    details = page.locator("[data-autopilot-cycle-details]")
+                    form = details.locator("form")
+                    goal = form.locator('[name="goal_profit"]')
+                    risk = form.locator('[name="loss_limit"]')
+                    await details.locator("summary").click()
+                    await goal.fill("12.75")
+                    await risk.fill("3.25")
+                    await page.evaluate("window.retiredDraft = document.querySelector('[data-autopilot-cycle-form]')")
+                    if mode == "manual":
+                        phase = "held"
+                        await page.locator("#autopilotRefresh").click()
+                        await asyncio.wait_for(touched.wait(), 2)
+                    else:
+                        phase = "offline"
+                        await page.evaluate("loadAutopilotStatus()")
+                        await expect(page.locator("#autopilotData")).to_contain_text("Статус недоступен")
+                    await expect(form).to_have_count(0)
+                    await page.evaluate("retiredDraft.dispatchEvent(new Event('submit', {cancelable:true}))")
+                    assert not posted
+
+                    changed = mode.startswith("changed")
+                    phase = mode if changed else "matched"
+                    if mode == "changed_proof":
+                        await page.evaluate("proof => { Telegram.WebApp.initData = proof }", next_proof)
+                        await page.evaluate("loadState()")
+                    if mode == "manual":
+                        release.set()
+                    else:
+                        await page.locator("#autopilotRefresh").click()
+                    await expect(details).to_have_count(1)
+                    if changed:
+                        assert await details.get_attribute("open") is None
+                        await details.locator("summary").click()
+                        await expect(goal).to_have_value("")
+                        await expect(risk).to_have_value("")
+                    else:
+                        await expect(details).to_have_attribute("open", "")
+                        await expect(goal).to_have_value("12.75")
+                        await expect(risk).to_have_value("3.25")
+                    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    assert not posted and not engine.ex.positions()
+                finally:
+                    release.set()
+                    await browser.close()
+
+    asyncio.run(scenario())

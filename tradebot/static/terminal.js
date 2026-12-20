@@ -1368,7 +1368,7 @@ let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilo
 let autopilotWriteOverdue = false;
 let autopilotPageSuspended = false;
 let autopilotStatusProof = null, autopilotStopProof = null;
-let autopilotCycleReading = null;
+let autopilotCycleReading = null, autopilotCycleDraft = null;
 function autopilotControlIntent() {
   if (!paperAutopilotControlView() || !tg?.initData) return null;
   if (autopilotStatusProof === tg.initData && autopilotStatus?.paper_control === true)
@@ -1588,12 +1588,31 @@ function rememberOpenPaperCycles(target, proof) {
       .map(row => row.dataset.paperCycleRow)}
     : null;
 }
+function autopilotDraftScope(status) {
+  const {status: phase, spec} = status?.cycle_session || {};
+  return JSON.stringify([phase, spec?.id, spec?.deadline, spec?.goal_profit, spec?.loss_limit, spec?.max_cycles]);
+}
+function rememberAutopilotDraft(target, proof) {
+  // Only preserve unsubmitted text. No hidden form or action survives a failed read.
+  const form = target.querySelector("[data-autopilot-cycle-details][open] form");
+  if (!form || !proof || autopilotStatusProof !== proof || cycleCreatePending || autopilotSaving) return;
+  autopilotCycleDraft = {proof, scope: autopilotDraftScope(autopilotStatus),
+    values: Object.fromEntries(new FormData(form))};
+}
+function restoreAutopilotDraft(details, status, proof) {
+  const draft = autopilotCycleDraft;
+  autopilotCycleDraft = null;
+  if (!draft || !details || draft.proof !== proof || draft.scope !== autopilotDraftScope(status)) return;
+  for (const input of details.querySelectorAll("input[name]"))
+    if (Object.prototype.hasOwnProperty.call(draft.values, input.name)) input.value = draft.values[input.name];
+  details.open = true;
+}
 function invalidateAutopilotStatus(keepStop = false, keepReading = false) {
   autopilotView++;
   abortAutopilotRead();
   autopilotStatus = autopilotStatusProof = null;
   if (!keepStop) autopilotStopProof = null;
-  if (!keepReading) autopilotCycleReading = null;
+  if (!keepReading) autopilotCycleReading = autopilotCycleDraft = null;
   renderAutopilotDetails(null);
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
@@ -1773,14 +1792,16 @@ async function loadAutopilotStatus(manual = false) {
   if ((autopilotRequest && autopilotRequest.proof !== proof) ||
       (autopilotStatusProof && autopilotStatusProof !== proof) ||
       (autopilotStopProof && autopilotStopProof !== proof) ||
-      (autopilotCycleReading && autopilotCycleReading.proof !== proof)) {
+      (autopilotCycleReading && autopilotCycleReading.proof !== proof) ||
+      (autopilotCycleDraft && autopilotCycleDraft.proof !== proof)) {
     invalidateAutopilotStatus();
     view = autopilotView;
     target.replaceChildren();
   }
   if (account?.mode !== "paper") {
     target.textContent = "Сводка доступна только на демосчёте.";
-    if (autopilotRequest || autopilotStatus || autopilotStopProof || autopilotCycleReading) invalidateAutopilotStatus();
+    if (autopilotRequest || autopilotStatus || autopilotStopProof || autopilotCycleReading || autopilotCycleDraft)
+      invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
@@ -1795,6 +1816,7 @@ async function loadAutopilotStatus(manual = false) {
   }
   if (manual) {
     rememberOpenPaperCycles(target, proof);
+    rememberAutopilotDraft(target, proof);
     invalidateAutopilotStatus(true, true);
     view = autopilotView;
   }
@@ -1900,6 +1922,7 @@ async function loadAutopilotStatus(manual = false) {
       if (row.dataset.paperCycleRow === focusedCycle)
         row.querySelector("summary").focus({preventScroll:true});
     }
+    restoreAutopilotDraft(fresh, status, proof);
     bindAutopilotCycleForm(target, status);
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
       const pair = button.dataset.autopilotPair;
@@ -1919,7 +1942,10 @@ async function loadAutopilotStatus(manual = false) {
   } catch (error) {
     if (autopilotRequest === request && present()) {
       const temporary = error?.temporaryReadFailure === true;
-      if (temporary) rememberOpenPaperCycles(target, proof);
+      if (temporary) {
+        rememberOpenPaperCycles(target, proof);
+        rememberAutopilotDraft(target, proof);
+      }
       invalidateAutopilotStatus(temporary, temporary);
       view = autopilotView;
       target.textContent = autopilotControlIntent() === "stop"

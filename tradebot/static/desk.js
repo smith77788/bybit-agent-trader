@@ -93,16 +93,32 @@ function askReview(ref,version){
 
 const benches={base:"Базовая",filtered:"Отбор режимов",trend:"Тренд MA50"};
 function walkReport(w){
-  if(!w||!Array.isArray(w.windows))return "";
-  if(!w.windows.length)return `<div class="panel"><b>Короткая история</b><p>Для трёх проверочных периодов нужно от ${esc(w.required)} свечей. Ниже доступна оценка на одном периоде.</p></div>`;
+  if(w==null)return ""; // Older saved reports need not include the optional block.
+  const unavailable=()=>empty("Данные по периодам неполные");
+  const count=n=>Number.isSafeInteger(n)&&n>=0;
+  const stamp=n=>count(n)&&n<=8.64e15;
+  const windows=w.windows;
+  if(!Array.isArray(windows))return unavailable();
+  if(!windows.length){
+    if(!count(w.required)||w.required===0)return unavailable();
+    return `<div class="panel"><b>Короткая история</b><p>Для трёх проверочных периодов нужно от ${esc(w.required)} свечей. Ниже доступна оценка на одном периоде.</p></div>`;
+  }
   const keys=Object.keys(benches);
   const stats=[...keys,"stress","trend_stress"];
-  if(w.windows.length!==3||!Array.isArray(w.passes)||!w.passes.every(k=>keys.includes(k))||
-      ![w.calls,w.hits,w.horizon,w.embargo].every(Number.isSafeInteger)||
-      !stats.every(k=>[w.totals?.[k]?.ret_pct,w.totals?.[k]?.max_window_dd].every(Number.isFinite)&&
-        [w.totals[k].trades,w.totals[k].profitable].every(Number.isSafeInteger))||
-      !w.windows.every(f=>Number.isFinite(f?.start)&&Number.isFinite(f.end)&&stats.every(k=>
-        Number.isFinite(f[k]?.ret_pct)&&Number.isSafeInteger(f[k]?.trades))))return empty("Данные по периодам неполные");
+  // Match desk/evaluation.py: only alternative strategies can qualify, the
+  // sampled periods are ordered and disjoint, and a hit requires a forecast.
+  const forecast=w.calls===0?w.brier===null:Number.isFinite(w.brier)&&w.brier>=0&&w.brier<=1;
+  if(windows.length!==3||!Array.isArray(w.passes)||w.passes.length>2||
+      !w.passes.every(k=>k==="filtered"||k==="trend")||new Set(w.passes).size!==w.passes.length||
+      ![w.calls,w.hits,w.horizon,w.embargo].every(count)||w.hits>w.calls||w.horizon===0||!forecast||
+      !stats.every(k=>{
+        const t=w.totals?.[k];
+        return Number.isFinite(t?.ret_pct)&&Number.isFinite(t.max_window_dd)&&t.max_window_dd>=0&&
+          count(t.trades)&&count(t.profitable)&&t.profitable<=windows.length;
+      })||
+      !windows.every((f,i)=>stamp(f?.start)&&stamp(f.end)&&f.start<=f.end&&
+        (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades))))
+    return unavailable();
 
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";
   const scale=Math.max(.01,...w.windows.flatMap(f=>keys.map(k=>Math.abs(f[k].ret_pct))));

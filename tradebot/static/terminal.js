@@ -2212,9 +2212,18 @@ async function lastExperiment(restoreFocus) {
     });
     const reading = await Promise.race([request, cancelled]);
     if (!current()) return;
-    if (!emptyLabReport(reading) && !validLabReport(reading)) throw Error("Некорректный отчёт");
-    showLabReport(reading, pair);
+    const emptyReading = emptyLabReport(reading);
+    if (!emptyReading && !validLabReport(reading)) throw Error("Некорректный отчёт");
     const pending = labNeedsRead;
+    // This endpoint follows the server's current timeframe; an empty reply
+    // carries no timeframe at all. Neither can acknowledge a different run.
+    if (pending?.proof === proof && pending.pair === pair &&
+        (emptyReading || (reading.symbol === pair && reading.report.interval !== pending.interval))) {
+      labReadRetry(target, "Нет сохранённого отчёта за исходный таймфрейм. Исход запуска неизвестен.",
+        "Повторить чтение", current, restoreFocus);
+      return;
+    }
+    showLabReport(reading, pair);
     if (pending && pending.proof === proof && (pending.pair !== pair ||
         (!emptyLabReport(reading) && reading.symbol !== pair))) {
       const note = document.createElement("p");
@@ -2257,6 +2266,7 @@ async function lastExperiment(restoreFocus) {
 $("experiment").onclick = async () => {
   const b = $("experiment"), pair = symbol, proof = tg?.initData;
   if (syncLabReportProof() || !proof || labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
+  const interval = LAB_INTERVALS.has(account?.interval) ? account.interval : null;
   $("labHistory").hidden=true;
   labReportProof = proof;
   labRunningPair = pair;
@@ -2292,7 +2302,7 @@ $("experiment").onclick = async () => {
     // A transport, gateway or invalid reply does not prove the calculation failed.
     // Keep the next user action read-only until a meaningful response is received.
     if (!terminalLocked) {
-      labNeedsRead = {pair, proof};
+      labNeedsRead = {pair, proof, interval};
       if (current()) labReadRetry($("result"), "Результат запуска неизвестен. Расчёт мог продолжиться.",
         "Прочитать сохранённый отчёт", current);
     }

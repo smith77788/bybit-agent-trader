@@ -14,8 +14,9 @@ from tradebot import autopilot, mission_api, services_api
 
 
 def reading(symbol):
+    # Match the default timeframe of terminal_app; interval-specific tests override it.
     return {"symbol": symbol, "ts": 1760000000, "report": {
-        "interval": "15", "holdout_ts": 1760000000000, "last_ts": 1760003600000,
+        "interval": "60", "holdout_ts": 1760000000000, "last_ts": 1760003600000,
         "baseline": {"ret_pct": 0.5, "trades": 2}, "summary": "fixture\nfinished\n",
         "trials": [], "min_trades": 1, "max_dd": 10, "bars": 1000,
         "assumptions": {"fee_bps": 1, "slip_bps": 1},

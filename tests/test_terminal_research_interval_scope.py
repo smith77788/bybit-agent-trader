@@ -216,3 +216,86 @@ async def test_interval_refresh_waits_for_original_research_reservation(tmp_path
         finally:
             release.set()
             await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [False, True])
+async def test_later_timeframe_cannot_resolve_uncertain_history(tmp_path, empty):
+    pw_api = pytest.importorskip("playwright.async_api")
+    chrome = os.getenv("CHROME_BIN") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("Chromium is unavailable")
+    app, engine, _ = terminal_app(tmp_path)
+    proof = header()["X-Init-Data"]
+    async with TestServer(app) as server, pw_api.async_playwright() as pw:
+        base = str(server.make_url("/"))
+        browser = await pw.chromium.launch(executable_path=chrome)
+        page = await browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        dispatched, release = asyncio.Event(), asyncio.Event()
+        interval, reads, writes, errors = "15", [], [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        await page.add_init_script("""
+            const schedule = window.setInterval.bind(window);
+            window.setInterval = (fn, ms, ...a) => ms === 2000 ? 0 : schedule(fn, ms, ...a);
+        """)
+
+        def report(timeframe, marker):
+            body = reading("BTCUSDT")
+            body["report"].update(interval=timeframe, summary=f"fixture\n{marker}\n")
+            return body
+
+        async def route(r):
+            req = r.request
+            if req.url.startswith("https://telegram.org/"):
+                return await r.fulfill(content_type="application/javascript", body=
+                    "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(proof) + "}}")
+            if not req.url.startswith(base):
+                return await r.abort()
+            if req.url.endswith("/api/lab"):
+                headers = await req.all_headers()
+                assert headers["x-init-data"] == proof
+                if req.method == "POST":
+                    writes.append(req.post_data_json)
+                    dispatched.set()
+                    await release.wait()
+                    return await r.fulfill(status=503, json={"error": "fixture unknown result"})
+                assert req.method == "GET" and headers["x-lab-symbol"] == "BTCUSDT"
+                reads.append(interval)
+                if interval == "60" and empty:
+                    return await r.fulfill(json={})
+                return await r.fulfill(json=report(interval, "CURRENT_SAVED" if interval == "60" else "ORIGINAL_SAVED"))
+            assert req.method == "GET"
+            if req.url.endswith("/api/state"):
+                response = await r.fetch()
+                return await r.fulfill(response=response, json={**await response.json(), "interval": interval})
+            if req.url.endswith("/api/autopilot"):
+                return await r.fulfill(json={"enabled": False, "paper_control": True,
+                                              "scan_top": 8, "orders_today": 0, "max_orders_per_day": 6})
+            return await r.continue_()
+
+        await page.route("**/*", route)
+        try:
+            await page.goto(base)
+            await page.locator('body > nav [data-go="lab"]').tap()
+            await page.locator("#labResearch > summary").tap()
+            target = page.locator("#result")
+            await pw_api.expect(target).to_contain_text("ORIGINAL_SAVED")
+            await page.locator("#experiment").tap()
+            await asyncio.wait_for(dispatched.wait(), 3)
+            interval = "60"
+            for _ in range(2):
+                await page.evaluate("loadState()")
+                await pw_api.expect(page.locator("#labInterval")).to_contain_text("15м")
+                await pw_api.expect(page.locator("#experiment")).to_be_disabled()
+                assert reads == ["15"] and len(writes) == 1
+            release.set()
+            retry = target.get_by_role("button", name="Прочитать сохранённый отчёт")
+            await pw_api.expect(retry).to_be_visible()
+            await retry.tap()
+            await page.wait_for_function("labRead === null")
+            assert reads == ["15", "60"]
+            assert await page.locator("#experiment").is_disabled()
+            assert writes == [{"symbol": "BTCUSDT"}] and not errors and not engine.ex.positions()
+        finally:
+            release.set()
+            await browser.close()

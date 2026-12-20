@@ -2082,7 +2082,7 @@ const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
 const LAB_REPORT_READ_LIMIT = 2;
 let labReportReadsInFlight = 0;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
-let labReportProof, labRunOverdue = false;
+let labReportProof, labRunningProof, labRunOverdue = false;
 const LAB_STALLED_RUN = "Результат запуска неизвестен. Новый запуск недоступен, пока предыдущий запрос не завершится.";
 function abortLabRead() {
   labRead?.abort();
@@ -2109,6 +2109,7 @@ function retireStaleLabReportProjection(proof) {
     abortLabRead();
   }
   clearLabReportProjection();
+  if (labRunningPair !== null && labRunningProof !== proof) renderLabRunWait();
   // Keep the prior marker for the existing signed refresh sequence.
 }
 function syncLabReportProof() {
@@ -2186,12 +2187,22 @@ function showLabReport(reading, pair) {
   }
   showExperiments(reading);
 }
+function renderLabRunWait() {
+  // Keep the shared in-flight reservation, but not the previous session's
+  // pair or timeout presentation. This function never issues a request.
+  const sameProof = labRunningProof === tg?.initData;
+  $("experiment").textContent = !sameProof ? "Проверка занята"
+    : labRunOverdue ? "Запуск не подтверждён" : "Проверяю " + labRunningPair + "…";
+  if (!labReportVisible(symbol)) return;
+  $("result").innerHTML = empty(!sameProof ? "Дождитесь завершения текущего запроса."
+    : labRunOverdue ? LAB_STALLED_RUN : (labRunningPair === symbol
+      ? "Загружаю историю и сравниваю варианты…"
+      : "Выполняется проверка другой пары. Дождитесь её завершения."));
+}
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
   if (labRunningPair !== null) {
-    $("result").innerHTML = empty(labRunOverdue ? LAB_STALLED_RUN : (labRunningPair === symbol
-      ? "Загружаю историю и сравниваю варианты…"
-      : "Выполняется проверка другой пары. Дождитесь её завершения."));
+    renderLabRunWait();
     return;
   }
   void lastExperiment(restoreFocus);
@@ -2321,6 +2332,7 @@ $("experiment").onclick = async () => {
   $("labHistory").hidden=true;
   labReportProof = proof;
   labRunningPair = pair;
+  labRunningProof = proof;
   b.disabled = true;
   const id = ++labRequest;
   abortLabRead();
@@ -2330,11 +2342,10 @@ $("experiment").onclick = async () => {
   const controller = new AbortController();
   const deadline = setTimeout(() => {
     labRunOverdue = true;
-    b.textContent = "Запуск не подтверждён";
     controller.abort();
-    // Older WebViews may ignore abort. Show uncertainty at the deadline without
-    // retiring the in-flight write or allowing a second run.
-    if (labReportVisible(symbol)) $("result").innerHTML = empty(LAB_STALLED_RUN);
+    // Older WebViews may ignore abort. Keep the reserved transport and
+    // show uncertainty only to the proof that started the calculation.
+    renderLabRunWait();
   }, LAB_RUN_TIMEOUT_MS);
   try {
     const reading = await api("lab", {symbol: pair}, {
@@ -2360,6 +2371,7 @@ $("experiment").onclick = async () => {
   } finally {
     clearTimeout(deadline);
     labRunningPair = null;
+    labRunningProof = undefined;
     labRunOverdue = false;
     b.disabled = labNeedsRead !== null;
     b.textContent = "Запустить проверку";

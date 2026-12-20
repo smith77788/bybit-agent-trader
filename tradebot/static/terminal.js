@@ -2177,6 +2177,9 @@ async function lastExperiment(restoreFocus) {
   });
   const deadline = setTimeout(() => controller.abort(), LAB_REPORT_TIMEOUT_MS);
   const target = $("result");
+  const history = $("labHistory");
+  history.hidden = true;
+  history.replaceChildren();
   target.innerHTML = empty("Читаем сохранённый отчёт…");
   try {
     const request = api("lab", undefined, {

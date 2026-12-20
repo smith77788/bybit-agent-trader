@@ -503,6 +503,14 @@ function retireStaleAccountProjection() {
   if (!account || accountProjectionCurrent()) return;
   renderAccount();
   if (tool === "positions") renderTool();
+  if (tab === "lab") retireStaleLabReportProjection(tg?.initData || null);
+  const statusProof = autopilotStatusProof || autopilotStopProof;
+  if (tab === "lab" && statusProof && statusProof !== tg?.initData) {
+    // Do not leave prior signed status or cycle history visible while the
+    // replacement account snapshot is still in flight.
+    invalidateAutopilotStatus();
+    $("autopilotData").replaceChildren();
+  }
 }
 function accountProjectionPlaceholder() {
   return empty(stateError ? "Данные счёта недоступны" : "Обновляем данные счёта…");
@@ -2078,14 +2086,28 @@ function abortLabRead() {
   labRead?.abort();
   labRead = null;
 }
-function retireLabReport() {
-  labRequest++;
-  abortLabRead();
+function clearLabReportProjection() {
   const history = $("labHistory");
   history.hidden = true;
   history.replaceChildren();
   $("result").replaceChildren();
+}
+function retireLabReport() {
+  labRequest++;
+  abortLabRead();
+  clearLabReportProjection();
   labReportProof = undefined;
+}
+function retireStaleLabReportProjection(proof) {
+  if (labReportProof === undefined || labReportProof === proof) return;
+  // Retire this read before abort; its finally cannot start a replacement.
+  // A submitted calculation has no labRead, and keeps its write generation.
+  if (labRead) {
+    labRequest++;
+    abortLabRead();
+  }
+  clearLabReportProjection();
+  // Keep the prior marker for the existing signed refresh sequence.
 }
 function syncLabReportProof() {
   const proof = tg?.initData || null;

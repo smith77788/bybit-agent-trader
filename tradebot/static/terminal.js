@@ -503,6 +503,13 @@ function retireStaleAccountProjection() {
   if (!account || accountProjectionCurrent()) return;
   renderAccount();
   if (tool === "positions") renderTool();
+  const statusProof = autopilotStatusProof || autopilotStopProof;
+  if (tab === "lab" && statusProof && statusProof !== tg?.initData) {
+    // Do not leave prior signed status or cycle history visible while the
+    // replacement account snapshot is still in flight.
+    invalidateAutopilotStatus();
+    $("autopilotData").replaceChildren();
+  }
 }
 function accountProjectionPlaceholder() {
   return empty(stateError ? "Данные счёта недоступны" : "Обновляем данные счёта…");

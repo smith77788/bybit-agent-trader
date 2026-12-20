@@ -353,13 +353,38 @@ function pair(sym) {
 function ticker() {
   return tickers.find((t) => t.symbol === symbol);
 }
+const MARKET_QUOTE_MAX_AGE_MS = 25_000;
+let marketQuoteExpiryTimer = null;
+function marketQuoteIsFresh() {
+  const age = Date.now() - marketTime * 1000;
+  return !marketError && Number.isSafeInteger(marketTime) && marketTime > 0 &&
+    Number.isFinite(age) && age >= -5000 && age < MARKET_QUOTE_MAX_AGE_MS;
+}
+function clearMarketQuoteExpiry() {
+  clearTimeout(marketQuoteExpiryTimer);
+  marketQuoteExpiryTimer = null;
+}
+function scheduleMarketQuoteExpiry() {
+  clearMarketQuoteExpiry();
+  if (tab !== "trade" || document.hidden || terminalLocked || !marketQuoteIsFresh()) return;
+  const stamp = marketTime;
+  marketQuoteExpiryTimer = setTimeout(() => {
+    marketQuoteExpiryTimer = null;
+    if (marketTime !== stamp || tab !== "trade" || document.hidden || terminalLocked) return;
+    if (marketQuoteIsFresh()) {
+      scheduleMarketQuoteExpiry();
+      return;
+    }
+    renderQuote();
+    if (tool === "context") renderTool();
+  }, Math.ceil(stamp * 1000 + MARKET_QUOTE_MAX_AGE_MS - Date.now()));
+}
 function quoteReady() {
   return (
     ticker() &&
-    !marketError &&
+    marketQuoteIsFresh() &&
     !stateError &&
     !account?.account_error &&
-    Date.now() / 1000 - marketTime < 25 &&
     Date.now() - lastState < 30000
   );
 }
@@ -381,7 +406,10 @@ function navigation(next, preserveScroll = false) {
   if (terminalLocked || !account) return;
   if (next === "agent" && !$("agent").classList.contains("ut-takeover")) next = "desk";
   if (tab === "desk" && next !== tab) deskVersion++;
-  if (next !== "trade") chartOpenedFromLab = false;
+  if (next !== "trade") {
+    chartOpenedFromLab = false;
+    clearMarketQuoteExpiry();
+  }
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
   if (next !== tab) {
@@ -550,20 +578,42 @@ async function loadState() {
     }
   }
 }
+const MARKET_READ_LIMIT = 2;
+let marketReadsInFlight = 0;
 async function loadMarkets() {
-  if (marketBusy) return;
+  const proof = tg?.initData;
+  if (marketBusy || !proof || terminalLocked || marketReadsInFlight >= MARKET_READ_LIMIT) return;
+  const sameProof = () => proof === tg?.initData;
+  const controller = new AbortController();
+  let expired = false, timeout;
+  // A retired request cannot update quotes or lock the current shell, even
+  // when the WebView ignores abort. Keep a slot until the transport settles.
+  const current = () => sameProof() && !expired;
   marketBusy = true;
+  const deadline = new Promise((_, reject) => {
+    timeout = setTimeout(() => {
+      expired = true;
+      reject(Error("Котировки не ответили вовремя"));
+      controller.abort();
+    }, 20000);
+  });
   try {
-    const data = await api("markets");
+    marketReadsInFlight++;
+    const transport = api("markets", undefined, {current, signal: controller.signal})
+      .finally(() => { marketReadsInFlight--; });
+    const data = await Promise.race([transport, deadline]);
+    if (!current() || terminalLocked) return;
     tickers = data.tickers;
     marketTime = data.time;
     marketError = tickers.length ? "" : "Котировки недоступны";
   } catch (e) {
+    if (!sameProof() || terminalLocked) return;
     marketError = e.message;
     tickers = [];
   } finally {
+    clearTimeout(timeout);
     marketBusy = false;
-    warnings();
+    if (sameProof() && !terminalLocked) warnings();
   }
   if (tab === "trade") {
     renderQuote();
@@ -572,8 +622,15 @@ async function loadMarkets() {
   if (tab === "markets") renderMarkets();
 }
 function renderQuote() {
+  scheduleMarketQuoteExpiry();
   $("pair").innerHTML = pair(symbol);
   $("favorite").setAttribute("aria-pressed", String(favorites.includes(symbol)));
+  if (!marketQuoteIsFresh()) {
+    $("quote").innerHTML = empty("Нет свежих котировок");
+    renderMarketRail();
+    warnings();
+    return;
+  }
   const q = ticker();
   const change = missing(q?.change) ? null : q.change * 100;
   const stats = [
@@ -2579,7 +2636,8 @@ async function start() {
       }
       loadBook();
     }
-    if (tab === "trade" && Date.now() / 1000 - marketTime >= 25) {
+    if (tab === "trade" && !marketQuoteIsFresh()) {
+      if ($("quote").querySelector(".price")) renderQuote();
       if (tool === "context" && $("insight").querySelector(".market-context")) renderTool();
       if ($("railPairs").querySelector(".rail-pair")) renderMarketRail();
     }
@@ -2595,6 +2653,7 @@ async function start() {
       syncLegacyChartProof(null);
       if (tab === "trade" && tool === "signal") renderTool();
     }
+    clearMarketQuoteExpiry();
     stopBookStream();
     // A background snapshot must not look fresh while the resumed read waits.
     bookRestReceipt = null;
@@ -2611,6 +2670,7 @@ async function start() {
     autopilotPageSuspended = false;
     tick = 0;
     refresh();
+    scheduleMarketQuoteExpiry();
     if (wasSuspended && labReportVisible(symbol)) refreshLabReport();
   };
   window.addEventListener("pageshow", (event) => {

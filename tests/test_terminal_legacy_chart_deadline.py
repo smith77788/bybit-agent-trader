@@ -35,8 +35,31 @@ async def test_fallback_chart_times_out_even_if_webview_ignores_abort(tmp_path, 
                 const after = window.setTimeout.bind(window);
                 window.setInterval = (fn, ms, ...args) =>
                     ms === 2000 && fn.name === 'refresh' ? 0 : every(fn, ms, ...args);
-                window.setTimeout = (fn, ms, ...args) =>
-                    after(fn, ms === 8000 ? 180 : ms, ...args);
+                // Only stalled chart reads use a controlled deadline. A healthy
+                // load must not race an artificially shortened CI wall clock.
+                const cancel = window.clearTimeout.bind(window);
+                const chartTimers = new Map();
+                window.holdChartDeadline = false;
+                window.setTimeout = (fn, ms, ...args) => {
+                    if (!window.holdChartDeadline || ms !== 8000)
+                        return after(fn, ms, ...args);
+                    const id = after(() => {
+                        chartTimers.delete(id);
+                        fn(...args);
+                    }, ms);
+                    chartTimers.set(id, () => fn(...args));
+                    return id;
+                };
+                window.clearTimeout = (id) => {
+                    chartTimers.delete(id);
+                    cancel(id);
+                };
+                window.expireHeldChart = () => {
+                    if (chartTimers.size !== 1) throw new Error('Expected one chart deadline');
+                    const [id, run] = chartTimers.entries().next().value;
+                    window.clearTimeout(id);
+                    run();
+                };
                 const fetchBase = window.fetch.bind(window);
                 window.fetch = (url, options) => {
                     if (typeof url === 'string' && url.startsWith('/api/chart?')) {
@@ -69,6 +92,9 @@ async def test_fallback_chart_times_out_even_if_webview_ignores_abort(tmp_path, 
                     held.set()
                     await release.wait()
                     return await r.fulfill(status=403, json={"error": "Устаревший отказ"})
+                if phase == "ready" and width == 390:
+                    # Exceeds the old harness timer, not the product deadline.
+                    await asyncio.sleep(0.35)
                 response = await r.fetch()
                 assert response.ok
                 data = await response.json()
@@ -82,16 +108,20 @@ async def test_fallback_chart_times_out_even_if_webview_ignores_abort(tmp_path, 
             await expect(page.locator("#legend")).to_contain_text("EMA")
             assert await page.evaluate("candles.position.entry") == 33
             phase = "stall"
-            await page.evaluate("loadChart(); loadChart(); void 0")
+            await page.evaluate("window.holdChartDeadline = true; loadChart(); loadChart(); void 0")
             await asyncio.wait_for(held.wait(), 4)
+            await page.evaluate("window.expireHeldChart()")
             await expect(page.locator("#chartError")).to_have_text("График не ответил вовремя", timeout=1500)
             await expect(page.locator("#legend")).to_be_empty()
             assert await page.evaluate("candles === null")
             assert stalled_reads == 1
 
             if check_limit:
-                await page.evaluate("loadChart()")
+                held.clear()
+                await page.evaluate("loadChart(); void 0")
+                await asyncio.wait_for(held.wait(), 4)
                 assert stalled_reads == 2
+                await page.evaluate("window.expireHeldChart()")
                 await expect(page.locator("#chartError")).to_have_text("График не ответил вовремя")
                 await page.evaluate("loadChart()")
                 assert stalled_reads == 2
@@ -100,7 +130,7 @@ async def test_fallback_chart_times_out_even_if_webview_ignores_abort(tmp_path, 
                 await page.wait_for_function("legacyChartInFlight === 0")
 
             phase = "fresh"
-            await page.evaluate("loadChart()")
+            await page.evaluate("window.holdChartDeadline = false; loadChart()")
             await expect(page.locator("#legend")).to_contain_text("EMA")
             assert await page.evaluate("candles.position.entry") == 41
             if not check_limit:

@@ -28,7 +28,12 @@ async def check(playwright, corruption):
                          ([["100", "1"]], [["101", 0]]),
                          ([["100", "1"]], [["Infinity", "1"]])]
             levels = ([["100", "777777"]], [["101", "1"]])
-            bad = ([(bids, asks, 10000, 10001) for bids, asks in malformed] if corruption == "levels" else
+            if corruption == "decimal":
+                malformed = [([["0x64", "2"]], [["101", "1"]]),
+                             ([["100", "0b10"]], [["101", "1"]]),
+                             ([["100", "2"]], [["1.01e2", "1"]]),
+                             ([["100", "2"]], [["101", " 1 "]])]
+            bad = ([(bids, asks, 10000, 10001) for bids, asks in malformed] if corruption != "clock" else
                    [(*levels, ts, server_ts) for ts, server_ts in
                     ((10, None), ("10000", "10001"), (True, 2), (2**53, 2**53))])
             for width, (bids, asks, ts, server_ts) in zip((320, 390, 430, 1280), bad, strict=True):
@@ -80,7 +85,7 @@ async def check(playwright, corruption):
             await browser.close()
 
 
-@pytest.mark.parametrize("corruption", ["levels", "clock"])
+@pytest.mark.parametrize("corruption", ["levels", "clock", "decimal"])
 def test_terminal_book_payload_is_validated_before_render(corruption):
     if os.environ.get("CHROME_BIN"):
         import playwright.async_api as playwright

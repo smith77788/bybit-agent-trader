@@ -1771,14 +1771,17 @@ function bindAutopilotCycleForm(target, status) {
     } finally {
       clearTimeout(deadline);
       const refresh = paperAutopilotControlView();
-      // A status observed while the write was pending cannot admit Start.
-      // Keep a currently proven Stop available while confirming fresh state.
-      if (refresh) {
-        invalidateAutopilotStatus(true);
-        target.replaceChildren();
-      }
+      // The old transport settled. New controls still require a fresh signed
+      // read, but the currently verified *other* proof may have unsent edits.
       cycleCreatePending = null;
-      if (refresh) void loadAutopilotStatus();
+      if (refresh) {
+        const currentProof = tg?.initData;
+        const differentProof = !!currentProof && currentProof !== proof;
+        if (differentProof) rememberAutopilotDraft(target, currentProof);
+        invalidateAutopilotStatus(true, differentProof);
+        target.replaceChildren();
+        void loadAutopilotStatus();
+      }
     }
   };
 }

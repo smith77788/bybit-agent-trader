@@ -259,3 +259,104 @@ def test_open_cycle_draft_recovers_only_after_matching_status(width, mode):
                     await browser.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("width,changed", [(320, False), (390, False), (430, True)])
+def test_late_previous_proof_write_keeps_only_matching_current_draft(width, changed):
+    chrome = os.environ.get("CHROME_BIN")
+    if not chrome:
+        pytest.skip("provide the configured Chromium executable")
+
+    async def scenario():
+        with TemporaryDirectory() as root:
+            app, engine, _ = terminal_app(Path(root))
+            async with TestServer(app) as server, async_playwright() as pw:
+                base = str(server.make_url("/"))
+                first, second = (header(uid)["X-Init-Data"] for uid in (42, 43))
+                browser = await pw.chromium.launch(executable_path=chrome)
+                page = await browser.new_page(viewport={"width": width, "height": 820},
+                                              is_mobile=True, has_touch=True)
+                page.set_default_timeout(5000)
+                post_started, finish_post, fresh_started, finish_fresh = [asyncio.Event() for _ in range(4)]
+                posted = []
+
+                async def route(r):
+                    req = r.request
+                    if req.url.startswith("https://telegram.org/"):
+                        return await r.fulfill(content_type="application/javascript", body=
+                            "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(first) + "}}")
+                    if not req.url.startswith(base):
+                        return await r.abort()
+                    if not req.url.endswith("/api/autopilot"):
+                        assert req.method == "GET"
+                        return await r.continue_()
+                    proof = (await req.all_headers())["x-init-data"]
+                    if req.method == "POST":
+                        posted.append((proof, req.post_data_json))
+                        post_started.set()
+                        await finish_post.wait()
+                        return await r.fulfill(status=403, json={"error": "old proof"})
+                    session = {"status": "not_configured"}
+                    if proof == second and finish_post.is_set():
+                        fresh_started.set()
+                        await finish_fresh.wait()
+                        if changed:
+                            spec = Session("unrelated-new-terms", 1_000_000_000, 15, 3, 4)
+                            session = {"status": "expired", "spec": asdict(spec), "cycles": []}
+                    return await r.fulfill(json={
+                        "enabled": False, "paper_control": True, "cycle_control": True,
+                        "cycle_setup": "available", "cycle_session": session,
+                        "scan_top": 8, "orders_today": 0, "max_orders_per_day": 15,
+                    })
+
+                await page.add_init_script("""
+                    const orig = window.setInterval.bind(window);
+                    window.setInterval = (fn, ms, ...rest) => ms === 2000 ? 0 : orig(fn, ms, ...rest);
+                """)
+                await page.route("**/*", route)
+                try:
+                    await page.goto(base)
+                    await page.locator('body > nav [data-go="lab"]').click()
+                    details = page.locator("[data-autopilot-cycle-details]")
+                    form = details.locator("form")
+                    goal, risk = form.locator('[name="goal_profit"]'), form.locator('[name="loss_limit"]')
+                    await details.locator("summary").click()
+                    await goal.fill("10")
+                    await risk.fill("2")
+                    await form.get_by_role("button", name="Сохранить демо-сессию").click()
+                    await asyncio.wait_for(post_started.wait(), 3)
+                    await page.evaluate("proof => { Telegram.WebApp.initData = proof }", second)
+                    await page.evaluate("loadState()")
+                    await page.evaluate("loadAutopilotStatus()")
+                    await expect(details).to_have_count(1)
+                    if await details.get_attribute("open") is None:
+                        await details.locator("summary").click()
+                    await expect(goal).to_have_value("")
+                    await goal.fill("22.5")
+                    await risk.fill("4.25")
+                    await expect(form.locator("button")).to_be_disabled()
+                    await form.evaluate("el => el.dispatchEvent(new Event('submit',{cancelable:true}))")
+                    assert len(posted) == 1
+                    finish_post.set()
+                    await asyncio.wait_for(fresh_started.wait(), 3)
+                    await expect(form).to_have_count(0)
+                    await expect(page.locator("#autopilotToggle")).to_be_disabled()
+                    finish_fresh.set()
+                    await expect(details).to_have_count(1)
+                    if changed:
+                        assert await details.get_attribute("open") is None
+                        await details.locator("summary").click()
+                        await expect(goal).to_have_value("")
+                        await expect(risk).to_have_value("")
+                    else:
+                        assert await goal.input_value() == "22.5", "old write settlement erased the current unrelated draft"
+                        assert await risk.input_value() == "4.25"
+                        assert await details.get_attribute("open") is not None
+                    await expect(page.locator("#gate")).to_be_hidden()
+                    assert len(posted) == 1 and posted[0][0] == first and not engine.ex.positions()
+                finally:
+                    finish_post.set()
+                    finish_fresh.set()
+                    await browser.close()
+
+    asyncio.run(scenario())

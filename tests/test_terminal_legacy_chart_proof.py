@@ -66,6 +66,8 @@ async def test_legacy_chart_does_not_reuse_signed_chart_after_proof_change(tmp_p
                 held_old.set()
                 await release_old.wait()
                 return await r.fulfill(status=403, json={"error": "Обновите старый сеанс"})
+            if phase == "current-refresh-failed":
+                return await r.fulfill(status=503, json={"error": "График временно недоступен"})
             if phase == "current-denial":
                 return await r.fulfill(status=403, json={"error": "Доступ к текущему сеансу отозван"})
             if proof == reopened and phase == "reopen":
@@ -90,6 +92,14 @@ async def test_legacy_chart_does_not_reuse_signed_chart_after_proof_change(tmp_p
             await page.wait_for_selector("#home:not([hidden])")
             await page.locator('body > nav [data-go="trade"]').click()
             insight = page.locator("#insight")
+            await expect(insight).to_contain_text("Снимок первого сеанса")
+            await expect(page.locator("#legend")).to_contain_text("EMA")
+            phase = "current-refresh-failed"
+            await page.evaluate("loadChart()")
+            await expect(page.locator("#legend")).to_be_empty(timeout=1200)
+            assert await page.evaluate("candles === null")
+            phase = "baseline"
+            await page.evaluate("loadChart()")
             await expect(insight).to_contain_text("Снимок первого сеанса")
             await expect(page.locator("#legend")).to_contain_text("EMA")
             if delay_obsolete_denial:

@@ -50,7 +50,8 @@ let tickers = [],
   chartError = "",
   bookError = "",
   bookDeadline = 0,
-  bookViewProof;
+  bookViewProof,
+  bookRestReceipt = null;
 let sending = false,
   pendingText = "",
   hiddenMoney = false,
@@ -63,15 +64,21 @@ let stateError = "",
   accountRequest = null,
   accountRequestProof = null,
   accountProof = null,
+  paperCloseAttemptProof = null,
+  paperCloseAttempts = new Set(),
   marketBusy = false,
   chartRequest = 0,
   legacyChartProof = null,
   bookPending = null;
 const mobile = matchMedia("(width < 950px)");
 const BOOK_MAX_AGE_MS = 8_000;
+const BOOK_STALE_MESSAGE = "Стакан устарел · ждём обновления";
 const BOOK_REST_LIMIT = 2;
 let bookRestInFlight = 0;
-let bookSocket, bookSocketProof, streamNext = 0, streamDelay = 1_000;
+const BOOK_STREAM_SILENCE_MS = 24_000;
+let bookExpiryTimer = null;
+let bookSocket, bookSocketProof, bookSocketTimer, streamNext = 0, streamDelay = 1_000;
+let bookStreamReceipt = null;
 function onBookView() {
   return tab === "trade" && tool === "book" && !document.hidden && $("gate").hidden;
 }
@@ -80,29 +87,71 @@ function retireBookRead() {
   bookPending = null;
   pending?.controller.abort();
 }
+function scheduleBookExpiry() {
+  clearTimeout(bookExpiryTimer);
+  const snapshot = book, cutoff = bookDeadline;
+  // Only the visible label/rows expire here. The normal refresh owns reads.
+  const expire = () => {
+    bookExpiryTimer = null;
+    if (book !== snapshot || bookDeadline !== cutoff || !onBookView()) return;
+    const remaining = cutoff - performance.now();
+    if (remaining > 0) {
+      bookExpiryTimer = setTimeout(expire, Math.ceil(remaining));
+      return;
+    }
+    book = null;
+    bookError = BOOK_STALE_MESSAGE;
+    renderTool();
+  };
+  bookExpiryTimer = setTimeout(expire, Math.max(0, Math.ceil(cutoff - performance.now())));
+}
 function stopBookStream() {
+  clearTimeout(bookExpiryTimer);
+  bookExpiryTimer = null;
   retireBookRead();
   const socket = bookSocket;
+  clearTimeout(bookSocketTimer);
   bookSocket = null;
   bookSocketProof = undefined;
+  bookStreamReceipt = null;
   streamNext = 0;
   streamDelay = 1_000;
   if (socket) socket.close();
   if (book?.source === "ws") book = null;
 }
+function positiveBookNumber(value) {
+  const n = typeof value === "number" ? value
+    : typeof value === "string" && /^[0-9]{1,20}(?:\.[0-9]{1,20})?$/.test(value) ? Number(value) : NaN;
+  return Number.isFinite(n) && n > 0;
+}
 function validStreamBookSide(side) {
-  const positive = (n) => (typeof n === "number" || typeof n === "string")
-    && Number.isFinite(Number(n)) && Number(n) > 0;
   // The stream contract only emits snapshots with both sides present.
   // An empty side must not displace REST or extend the WS freshness timer.
   return Array.isArray(side) && side.length > 0 && side.every(row => Array.isArray(row)
-    && positive(row[0]) && positive(row[1]));
+    && positiveBookNumber(row[0]) && positiveBookNumber(row[1]));
+}
+// Parsed only after the book's positive-value shape check. For decimal strings
+// use the quoted digits, not Number(), which can collapse neighboring levels.
+// JSON numeric quotes retain their own represented value, including e-notation.
+function bookQuoteParts(value) {
+  const m = /^([0-9]{1,21})(?:\.([0-9]{1,25}))?(?:e([+-]?[0-9]{1,3}))?$/.exec(String(value));
+  if (!m) return null;
+  const fraction = m[2] || "";
+  return {units: BigInt(m[1] + fraction), power: Number(m[3] || 0) - fraction.length};
+}
+function bookQuoteDelta(a, b) {
+  const x = bookQuoteParts(a), y = bookQuoteParts(b);
+  if (!x || !y) return null;
+  const power = Math.min(x.power, y.power);
+  const scaled = (q) => q.units * 10n ** BigInt(q.power - power);
+  return {units: scaled(x) - scaled(y), power};
 }
 // The first level represents the best quote only if both sides are sorted.
 function bookDepthConsistent({bids, asks}) {
-  return bids.every((row, i) => !i || Number(row?.[0]) <= Number(bids[i - 1]?.[0]))
-    && asks.every((row, i) => !i || Number(row?.[0]) >= Number(asks[i - 1]?.[0]))
-    && !(Number(bids[0]?.[0]) > Number(asks[0]?.[0]));
+  const le = (a, b) => (bookQuoteDelta(a, b)?.units ?? 1n) <= 0n;
+  return bids.every((row, i) => !i || le(row[0], bids[i - 1][0]))
+    && asks.every((row, i) => !i || le(asks[i - 1][0], row[0]))
+    && (!bids.length || !asks.length || le(bids[0][0], asks[0][0]));
 }
 function connectBookStream() {
   if (!onBookView()) return;
@@ -113,9 +162,16 @@ function connectBookStream() {
   }
   if (!proof || bookSocket || performance.now() < streamNext || !window.WebSocket) return;
   const sym = symbol;
+  // A dropped connection retires the rows, not the timestamp floor for
+  // this open book. Intentional view/proof changes own a new receipt.
+  if (bookStreamReceipt?.proof !== proof || bookStreamReceipt?.symbol !== sym) {
+    bookStreamReceipt = {proof, symbol: sym, ts: 0, deadline: 0};
+  }
+  const receipt = bookStreamReceipt;
   let socket;
   function lost() {
     if (bookSocket !== socket) return;
+    clearTimeout(bookSocketTimer);
     bookSocket = null;
     bookSocketProof = undefined;
     streamNext = performance.now() + streamDelay;
@@ -136,22 +192,26 @@ function connectBookStream() {
     streamNext = performance.now() + 30_000;
     return;
   }
-  const connectTimeout = setTimeout(() => {
-    if (bookSocket === socket && socket.readyState === WebSocket.CONNECTING) {
+  function expectFrame(ms) {
+    clearTimeout(bookSocketTimer);
+    bookSocketTimer = setTimeout(() => {
+      if (bookSocket !== socket) return;
       lost();
       socket.close();
-    }
-  }, 8_000);
+    }, ms);
+  }
+  expectFrame(8_000);
   socket.onopen = () => {
-    clearTimeout(connectTimeout);
     if (bookSocket !== socket) return;
     if (tg?.initData !== proof || !onBookView()) {
       socket.close();
       return;
     }
+    // TCP/WebSocket open isn't proof that the subscription can deliver.
+    expectFrame(BOOK_STREAM_SILENCE_MS);
     socket.send(JSON.stringify({init: proof, symbol: sym}));
   };
-  socket.onclose = () => { clearTimeout(connectTimeout); lost(); };
+  socket.onclose = lost;
   socket.onerror = () => socket.close();
   socket.onmessage = ({data}) => {
     if (bookSocket !== socket || proof !== tg?.initData || sym !== symbol || !onBookView()) return;
@@ -159,6 +219,7 @@ function connectBookStream() {
     try { next = JSON.parse(data); } catch { socket.close(); return; }
     if (next?.symbol !== sym) return;
     if (next.type === "unavailable") {
+      expectFrame(BOOK_STREAM_SILENCE_MS);
       if (book?.source === "ws") {
         book = null;
         renderTool();
@@ -172,7 +233,7 @@ function connectBookStream() {
     const validClock = Number.isSafeInteger(next.ts) && next.ts > 0
       && Number.isSafeInteger(next.server_ts) && next.server_ts > 0;
     const age = validClock ? next.server_ts - next.ts : NaN;
-    if (validClock && (age < -1000 || age >= BOOK_MAX_AGE_MS)) return;
+    if (validClock && (next.ts < receipt.ts || age < -1000 || age >= BOOK_MAX_AGE_MS)) return;
     if (!validClock || !validStreamBookSide(next.bids) || !validStreamBookSide(next.asks)
       || !bookDepthConsistent(next)) {
       if (book?.source === "ws") {
@@ -182,9 +243,16 @@ function connectBookStream() {
       loadBook();
       return;
     }
+    // Redelivery of the same exchange instant cannot make the depth younger.
+    const deadline = performance.now() + BOOK_MAX_AGE_MS - Math.max(0, age);
+    receipt.deadline = next.ts === receipt.ts ? Math.min(receipt.deadline, deadline) : deadline;
+    receipt.ts = next.ts;
+    if (performance.now() >= receipt.deadline) return;
+    expectFrame(BOOK_STREAM_SILENCE_MS);
     book = {...next, source: "ws"};
     bookError = "";
-    bookDeadline = performance.now() + BOOK_MAX_AGE_MS - Math.max(0, age);
+    bookDeadline = receipt.deadline;
+    scheduleBookExpiry();
     streamDelay = 1_000;
     renderTool();
   };
@@ -296,13 +364,39 @@ function pair(sym) {
 function ticker() {
   return tickers.find((t) => t.symbol === symbol);
 }
+const MARKET_QUOTE_MAX_AGE_MS = 25_000;
+let marketQuoteExpiryTimer = null;
+function marketQuoteIsFresh() {
+  const age = Date.now() - marketTime * 1000;
+  return !marketError && Number.isSafeInteger(marketTime) && marketTime > 0 &&
+    Number.isFinite(age) && age >= -5000 && age < MARKET_QUOTE_MAX_AGE_MS;
+}
+function clearMarketQuoteExpiry() {
+  clearTimeout(marketQuoteExpiryTimer);
+  marketQuoteExpiryTimer = null;
+}
+function scheduleMarketQuoteExpiry() {
+  clearMarketQuoteExpiry();
+  if (tab !== "trade" || document.hidden || terminalLocked || !marketQuoteIsFresh()) return;
+  const stamp = marketTime;
+  marketQuoteExpiryTimer = setTimeout(() => {
+    marketQuoteExpiryTimer = null;
+    if (marketTime !== stamp || tab !== "trade" || document.hidden || terminalLocked) return;
+    if (marketQuoteIsFresh()) {
+      scheduleMarketQuoteExpiry();
+      return;
+    }
+    renderQuote();
+    if (tool === "context") renderTool();
+  }, Math.ceil(stamp * 1000 + MARKET_QUOTE_MAX_AGE_MS - Date.now()));
+}
 function quoteReady() {
   return (
+    !!accountProof && accountProof === tg?.initData &&
     ticker() &&
-    !marketError &&
+    marketQuoteIsFresh() &&
     !stateError &&
     !account?.account_error &&
-    Date.now() / 1000 - marketTime < 25 &&
     Date.now() - lastState < 30000
   );
 }
@@ -324,7 +418,10 @@ function navigation(next, preserveScroll = false) {
   if (terminalLocked || !account) return;
   if (next === "agent" && !$("agent").classList.contains("ut-takeover")) next = "desk";
   if (tab === "desk" && next !== tab) deskVersion++;
-  if (next !== "trade") chartOpenedFromLab = false;
+  if (next !== "trade") {
+    chartOpenedFromLab = false;
+    clearMarketQuoteExpiry();
+  }
   if (next === "markets" && tab !== "markets") pageBeforeMarkets = tab;
   if (next !== "trade" && document.body.classList.contains("wide")) $("wide").click();
   if (next !== tab) {
@@ -332,6 +429,7 @@ function navigation(next, preserveScroll = false) {
     if (tab === "lab") retireLabReport();
   }
   tab = next;
+  if (tab !== "trade") retireLegacyChartRead();
   if (legacyTicketView) legacyTicketActive(legacyTicketView);
   if (!onBookView()) stopBookStream();
   all("main>section").forEach((el) => (el.hidden = el.id !== tab));
@@ -386,6 +484,7 @@ function choose(sym, target = "trade", preserveScroll = false) {
     retireLabReport();
     stopBookStream();
     symbol = sym;
+    bookRestReceipt = null;
     book = null;
     bookDeadline = 0;
     candles = null;
@@ -397,6 +496,17 @@ function choose(sym, target = "trade", preserveScroll = false) {
   navigation(target, preserveScroll);
 }
 
+function accountProjectionCurrent() {
+  return !!accountProof && accountProof === tg?.initData;
+}
+function retireStaleAccountProjection() {
+  if (!account || accountProjectionCurrent()) return;
+  renderAccount();
+  if (tool === "positions") renderTool();
+}
+function accountProjectionPlaceholder() {
+  return empty(stateError ? "Данные счёта недоступны" : "Обновляем данные счёта…");
+}
 const ACCOUNT_READ_LIMIT = 2;
 let accountReadInFlight = 0;
 function showAccountReadRetry() {
@@ -412,7 +522,9 @@ function retireAccountRead() {
 }
 async function loadState() {
   if (autopilotPageSuspended || terminalLocked) return;
+  retireStaleAccountProjection();
   const proof = tg?.initData || null;
+  if (account && accountProof !== proof) warnings();
   if (accountRequest && accountRequestProof !== proof) retireAccountRead();
   if (!proof || accountRequest) return;
   // Some WebViews ignore cancellation. Re-enable Retry without letting
@@ -446,6 +558,10 @@ async function loadState() {
       throw Error("Не получено состояние счёта");
     account = snapshot;
     accountProof = proof;
+    if (paperCloseAttemptProof !== proof) {
+      paperCloseAttemptProof = proof;
+      paperCloseAttempts = new Set();
+    }
     lastState = Date.now();
     stateError = "";
     $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
@@ -481,6 +597,7 @@ async function loadState() {
       return;
     }
     if (tab === "account") renderAccount();
+    else if (tab === "trade" && tool === "positions") renderTool();
     else if (tab === "lab") loadAutopilotStatus();
   } finally {
     clearTimeout(timeout);
@@ -491,20 +608,42 @@ async function loadState() {
     }
   }
 }
+const MARKET_READ_LIMIT = 2;
+let marketReadsInFlight = 0;
 async function loadMarkets() {
-  if (marketBusy) return;
+  const proof = tg?.initData;
+  if (marketBusy || !proof || terminalLocked || marketReadsInFlight >= MARKET_READ_LIMIT) return;
+  const sameProof = () => proof === tg?.initData;
+  const controller = new AbortController();
+  let expired = false, timeout;
+  // A retired request cannot update quotes or lock the current shell, even
+  // when the WebView ignores abort. Keep a slot until the transport settles.
+  const current = () => sameProof() && !expired;
   marketBusy = true;
+  const deadline = new Promise((_, reject) => {
+    timeout = setTimeout(() => {
+      expired = true;
+      reject(Error("Котировки не ответили вовремя"));
+      controller.abort();
+    }, 20000);
+  });
   try {
-    const data = await api("markets");
+    marketReadsInFlight++;
+    const transport = api("markets", undefined, {current, signal: controller.signal})
+      .finally(() => { marketReadsInFlight--; });
+    const data = await Promise.race([transport, deadline]);
+    if (!current() || terminalLocked) return;
     tickers = data.tickers;
     marketTime = data.time;
     marketError = tickers.length ? "" : "Котировки недоступны";
   } catch (e) {
+    if (!sameProof() || terminalLocked) return;
     marketError = e.message;
     tickers = [];
   } finally {
+    clearTimeout(timeout);
     marketBusy = false;
-    warnings();
+    if (sameProof() && !terminalLocked) warnings();
   }
   if (tab === "trade") {
     renderQuote();
@@ -513,8 +652,15 @@ async function loadMarkets() {
   if (tab === "markets") renderMarkets();
 }
 function renderQuote() {
+  scheduleMarketQuoteExpiry();
   $("pair").innerHTML = pair(symbol);
   $("favorite").setAttribute("aria-pressed", String(favorites.includes(symbol)));
+  if (!marketQuoteIsFresh()) {
+    $("quote").innerHTML = empty("Нет свежих котировок");
+    renderMarketRail();
+    warnings();
+    return;
+  }
   const q = ticker();
   const change = missing(q?.change) ? null : q.change * 100;
   const stats = [
@@ -631,46 +777,90 @@ function currentLegacyChartAnalysis() {
   if (legacyChartProof !== null) syncLegacyChartProof(tg?.initData);
   return candles?.analysis;
 }
+const LEGACY_CHART_READ_MS = 8_000;
+const LEGACY_CHART_READ_LIMIT = 2;
+let legacyChartRead = null, legacyChartInFlight = 0;
+function retireLegacyChartRead() {
+  const pending = legacyChartRead;
+  legacyChartRead = null;
+  pending?.controller.abort();
+}
+function failLegacyChart(message) {
+  candles = null;
+  chart?.reset();
+  chartError = message;
+  $("chartError").textContent = message;
+  $("chartError").hidden = false;
+  if (tool === "signal") renderTool();
+}
 async function loadChart() {
   if (!legacyChartActive()) return;
   const proof = tg?.initData;
   // The fallback response includes signed position lines and trade markers.
   syncLegacyChartProof(proof);
+  if (legacyChartRead?.current()) return;
+  retireLegacyChartRead();
+  // A WebView that ignores abort must not let refreshes pile up forever.
+  if (legacyChartInFlight >= LEGACY_CHART_READ_LIMIT) {
+    failLegacyChart("Обновление графика задерживается");
+    return;
+  }
   const id = ++chartRequest;
-  const current = () => id === chartRequest && proof === tg?.initData && legacyChartActive();
+  const wantedSymbol = symbol, wantedInterval = interval;
+  const controller = new AbortController();
+  let expired = false, timer;
+  const owns = () => legacyChartRead === request && id === chartRequest && proof === tg?.initData
+    && symbol === wantedSymbol && interval === wantedInterval && legacyChartActive();
+  const current = () => !expired && owns();
+  const request = {controller, current};
+  legacyChartRead = request;
   if (tool === "signal" && !candles) renderTool();
   select("data-iv", interval);
   if (!candles) {
     $("chartError").textContent = "Загрузка свечей…";
     $("chartError").hidden = false;
   }
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(Error("График не ответил вовремя"));
+      controller.abort();
+    }, LEGACY_CHART_READ_MS);
+  });
   try {
-    const data = await api(
-      `chart?symbol=${encodeURIComponent(symbol)}&interval=${interval}`,
+    legacyChartInFlight++;
+    const transport = api(
+      `chart?symbol=${encodeURIComponent(wantedSymbol)}&interval=${wantedInterval}`,
       undefined,
-      {current},
-    );
+      {current, signal:controller.signal},
+    ).finally(() => { legacyChartInFlight--; });
+    const data = await Promise.race([transport, deadline]);
     if (!current()) return;
+    if (data?.symbol !== wantedSymbol || data.interval !== wantedInterval) {
+      throw new Error("Ответ графика не соответствует паре или интервалу");
+    }
     if (!chart) chart = createMarketChart($("chart"), $("legend"));
     chart.draw(data);
     candles = data;
     chartError = "";
     $("chartError").hidden = true;
   } catch (e) {
-    if (!current()) {
+    if (!owns()) {
       if (id === chartRequest && legacyChartActive() && proof !== tg?.initData) {
         syncLegacyChartProof(tg?.initData);
         if (tool === "signal") renderTool();
       }
       return;
     }
-    candles = null;
-    chartError = e.message;
-    $("chartError").textContent = e.message;
-    $("chartError").hidden = false;
+    failLegacyChart(e.message);
+    return;
+  } finally {
+    clearTimeout(timer);
+    if (legacyChartRead === request) legacyChartRead = null;
   }
   if (tool === "signal") renderTool();
 }
+
 $("wide").onclick = () => {
   const wide = document.body.classList.toggle("wide");
   $("wide").innerHTML = icon(wide ? "close" : "expand");
@@ -685,10 +875,8 @@ $("indicator").onclick = () => {
 // The fallback may contain a partial or corrupt upstream snapshot. Reject
 // the entire pair of sides rather than calculating depth from broken levels.
 function validFallbackBookSide(side) {
-  const positive = (n) => (typeof n === "number" || typeof n === "string")
-    && Number.isFinite(Number(n)) && Number(n) > 0;
   return Array.isArray(side) && side.every((row) =>
-    Array.isArray(row) && positive(row[0]) && positive(row[1]));
+    Array.isArray(row) && positiveBookNumber(row[0]) && positiveBookNumber(row[1]));
 }
 async function loadBook() {
   if (!onBookView()) return;
@@ -697,6 +885,7 @@ async function loadBook() {
   // fallback-only WebViews where there may never have been a socket.
   if (bookViewProof !== proof) {
     bookViewProof = proof;
+    bookRestReceipt = null;
     book = null;
     bookError = "";
     bookDeadline = 0;
@@ -704,6 +893,7 @@ async function loadBook() {
   }
   // An obsolete credential must not occupy the REST slot until its timeout.
   if (bookPending && bookPending.proof !== proof) retireBookRead();
+  if (book && bookExpiryTimer === null) scheduleBookExpiry();
   connectBookStream();
   const freshStream = () => book?.source === "ws" && performance.now() < bookDeadline;
   if (bookPending !== null || freshStream()) return;
@@ -744,10 +934,17 @@ async function loadBook() {
       book = null;
       bookError = "Свежесть стакана не подтверждена";
     } else {
-      book = data;
+      // A new HTTP response may still hold an older cached market snapshot.
+      // This watermark is REST-only; do not compare independent stream clocks.
+      if (bookRestReceipt && data.ts < bookRestReceipt.ts) return;
       // Use server time and subtract request duration conservatively; phone clock is irrelevant.
-      bookDeadline = started + BOOK_MAX_AGE_MS - Math.max(0, age);
+      const deadline = started + BOOK_MAX_AGE_MS - Math.max(0, age);
+      bookDeadline = data.ts === bookRestReceipt?.ts ? Math.min(bookRestReceipt.deadline, deadline) : deadline;
+      bookRestReceipt = {ts: data.ts, deadline: bookDeadline};
+      // This result came from HTTP; only a socket frame may mark depth as live.
+      book = {...data, source:"rest"};
       bookError = "";
+      scheduleBookExpiry();
     }
   } catch (e) {
     if (!ownsRead() || freshStream()) return;
@@ -759,20 +956,48 @@ async function loadBook() {
   }
   if (onBookView()) renderTool();
 }
+function bookQuotePrice(value) {
+  const raw = String(value);
+  const parts = /^([0-9]{1,21})(?:\.([0-9]{1,25}))?$/.exec(raw);
+  if (!parts) return typeof value === "number" && positiveBookNumber(value) ? raw : px(value);
+  // Preserve quoted decimal digits; rounding separate levels may make them look identical.
+  const whole = parts[1].replace(/^0+(?=\d)/, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const fractional = (parts[2] || "").replace(/0+$/, "").padEnd(prec(value), "0");
+  return whole + "." + fractional;
+}
+function bookSpread(ask, bid) {
+  const delta = bookQuoteDelta(ask, bid);
+  if (!delta || delta.units < 0n) return "—";
+  if (delta.units === 0n) return bookQuotePrice("0");
+  const digits = delta.units.toString();
+  const point = digits.length + delta.power;
+  if (point > 20 || delta.power < -20) {
+    // Numeric quotes can use small or large exponents. Bound the display
+    // length rather than letting a nonzero spread appear as zero.
+    const sig = digits.replace(/0+$/, "");
+    const rest = sig.slice(1, 8);
+    return (sig.length > 8 ? "≈ " : "") + sig[0] +
+      (rest ? "." + rest : "") + "e" + (point - 1);
+  }
+  const plain = point <= 0 ? "0." + "0".repeat(-point) + digits
+    : point >= digits.length ? digits + "0".repeat(point - digits.length)
+    : digits.slice(0, point) + "." + digits.slice(point);
+  return bookQuotePrice(plain);
+}
 function renderBook() {
   if (bookViewProof !== tg?.initData) return empty("Ожидаем свежий стакан…");
-  if (book && performance.now() >= bookDeadline) return empty("Стакан устарел · ждём обновления");
+  if (book && performance.now() >= bookDeadline) return empty(BOOK_STALE_MESSAGE);
   if (!book?.bids.length || !book.asks.length)
     return empty(bookError || (book ? "Нет уровней в стакане" : "Ожидаем свежий стакан…"));
   const max = Math.max(...book.bids.concat(book.asks).map((r) => Number(r[1])));
   const cell = (row, bid) => {
     if (!row) return "<div></div>";
-    const p = `<span class="${bid ? "green" : "red"}">${px(row[0])}</span>`;
+    const p = `<span class="${bid ? "green" : "red"}">${bookQuotePrice(row[0])}</span>`;
     const size = `<span>${esc(row[1])}</span>`;
-    return `<div style="--depth:${(100 * row[1]) / max}%">${bid ? size + p : p + size}</div>`;
+    return `<div style="--depth:${100 * (Number(row[1]) / max)}%">${bid ? size + p : p + size}</div>`;
   };
   return (
-    `<p class="book-status">${book.source === "ws" ? "WebSocket Bybit" : "Снимок Bybit · резерв"} · ${esc(symbol)}</p><div class="row muted"><span>Покупка</span><span>Спред ${px(+book.asks[0][0] - book.bids[0][0])}</span><span>Продажа</span></div>` +
+    `<p class="book-status">${book.source === "ws" ? "WebSocket Bybit" : "Снимок Bybit · резерв"} · ${esc(symbol)}</p><div class="row muted"><span>Покупка</span><span class="book-spread">Спред ${bookSpread(book.asks[0][0], book.bids[0][0])}</span><span>Продажа</span></div>` +
     Array.from({length: Math.max(book.bids.length, book.asks.length)}, (_, i) =>
       `<div class="bookrow">${cell(book.bids[i], true)}${cell(book.asks[i], false)}</div>`)
       .join("")
@@ -839,7 +1064,21 @@ function renderTool() {
   $("insight").innerHTML = html;
 }
 
+const PAPER_CLOSE_VIEW_LIMIT = 256;
+function paperCloseKey(pair, opened) {
+  return JSON.stringify([account.personal_demo === true, pair, opened]);
+}
+function paperCloseReadOnly(pair, opened) {
+  return paperCloseAttemptProof === accountProof &&
+    (paperCloseAttempts.size >= PAPER_CLOSE_VIEW_LIMIT || paperCloseAttempts.has(paperCloseKey(pair, opened)));
+}
+function refreshPaperClosePanel() {
+  if (tab === "trade" && tool === "positions") renderTool();
+  if (tab === "account" && log === "positions") renderAccount();
+}
+
 function positions() {
+  if (!accountProjectionCurrent()) return accountProjectionPlaceholder();
   if (stateError || account.account_error) return empty("Данные позиций недоступны");
   if (hiddenMoney) return empty("Показ сумм выключен во вкладке «Активы»");
   return (
@@ -855,7 +1094,13 @@ function positions() {
       ["Стоп", px(p.stop)],
       ["Цель", p.take_profit ? px(p.take_profit) : "—"],
     ])}
-    <button class="secondary" data-close="${esc(p.symbol)}">Закрыть по рынку</button>
+    <button class="secondary" data-close="${esc(p.symbol)}"${account.mode === "paper"
+      ? (Number.isSafeInteger(p.opened) && p.opened >= 0
+        ? (paperCloseReadOnly(p.symbol, p.opened) ? ' disabled' : ' data-paper-opened="' + p.opened + '"')
+        : ' disabled title="Обновите позиции"')
+      : ""}>Закрыть по рынку</button>
+    ${account.mode === "paper" && Number.isSafeInteger(p.opened) && paperCloseReadOnly(p.symbol, p.opened)
+      ? '<p class="muted">Повтор закрытия недоступен. Проверьте позиции и историю.</p>' : ""}
   </div>`,
       )
       .join("") || empty("Нет открытых позиций")
@@ -884,6 +1129,13 @@ function openPnl(positions) {
   return Number.isFinite(total) ? total : null;
 }
 function renderAccount() {
+  if (!accountProjectionCurrent()) {
+    $("balance").innerHTML = accountProjectionPlaceholder();
+    $("ledger").innerHTML = accountProjectionPlaceholder();
+    $("limits").replaceChildren();
+    $("resume").hidden = true;
+    return;
+  }
   const s = account,
     l = s.limits,
     perf = s.performance;
@@ -1170,9 +1422,35 @@ function autopilotFixedCycleEnded(status) {
   return status?.cycle_setup === "fixed_session" &&
     ["expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"].includes(status.cycle_session?.status);
 }
+function paperCycleHistoryValid(session) {
+  const spec = session?.spec, max = spec?.max_cycles, rows = session?.cycles;
+  // Match the persisted Paper Session shape, not a display-only row count.
+  if (!spec || typeof spec.id !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(spec.id) ||
+      ![spec.deadline, spec.goal_profit, spec.loss_limit].every(n => Number.isFinite(n) && n > 0) ||
+      !Number.isInteger(max) || max < 1 || max > 100 || !Array.isArray(rows) || rows.length > max ||
+      !rows.every((row, i) => row?.cycle === i + 1 &&
+        (row.state === "closed" || (row.state === "open" && i === rows.length - 1)))) return false;
+  // The ledger reports position_open before testing any terminal condition.
+  // A mismatched configuration may still carry the previous ledger's rows.
+  const open = rows[rows.length - 1]?.state === "open";
+  if (session.status === "session_mismatch") return true;
+  if (session.status === "position_open") return open;
+  if (session.status === "ready") return !open && rows.length < max;
+  // The server cannot consume the cycle limit before every planned cycle
+  // closes, or reach a strictly positive profit target without a closed row.
+  if (session.status === "cycle_limit") return !open && rows.length === max;
+  if (session.status === "goal_reached") return !open && rows.length > 0;
+  return !open && ["loss_limit", "risk_exhausted", "expired"].includes(session.status);
+}
+function autopilotCycleHistoryBlocked(status) {
+  const session = status?.cycle_session;
+  return (status?.cycle_control === true || status?.cycle_setup === "fixed_session") &&
+    session?.status !== "not_configured" && !paperCycleHistoryValid(session);
+}
 function autopilotCycleStartBlocked(status) {
   return ["single_owner_required", "owner_only", "broker_unavailable", "invalid_config"].includes(status?.cycle_setup)
     || status?.cycle_session?.status === "session_mismatch" || autopilotFixedCycleEnded(status)
+    || autopilotCycleHistoryBlocked(status)
     || (status?.cycle_control === true && status.cycle_session?.status !== "ready");
 }
 function autopilotCycleSetupNote(status) {
@@ -1202,6 +1480,8 @@ function autopilotReadinessText() {
     return "Некорректные настройки демо-автотрейда. Обновите статус перед запуском.";
   if (status?.enabled === false && status.cycle_session?.status === "session_mismatch")
     return "Настройки и сохранённая демо-сессия не совпадают. Запуск заблокирован.";
+  if (status?.enabled === false && autopilotCycleHistoryBlocked(status))
+    return "История демо-циклов не подтверждена. Обновите статус перед запуском.";
   if (status?.enabled === false && autopilotFixedCycleEnded(status))
     return "Фиксированная демо-сессия завершена. Запуск заблокирован.";
   if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
@@ -1340,6 +1620,10 @@ function showAutopilotSaving() {
   if (target.textContent !== text) target.textContent = text;
   $("autopilotRefresh").disabled = true;
 }
+function paperCycleEmptyEnvelope(session) {
+  return session.spec == null && (session.cycles == null ||
+    (Array.isArray(session.cycles) && session.cycles.length === 0));
+}
 function autopilotCycleSummary(session) {
   if (!session || typeof session !== "object") return "";
   const labels = new Map([
@@ -1350,17 +1634,12 @@ function autopilotCycleSummary(session) {
     ["invalid_config", "Сессия не настроена"], ["not_configured", "Сессия ещё не создана"],
   ]);
   const label = labels.get(session.status) || "Состояние не подтверждено";
-  if (!session.spec) return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
-  const maxCycles = session.spec.max_cycles;
-  const good = session.cycles;
-  // The Paper ledger returns one consecutive row per cycle; only its last
-  // row may still be open. A malformed snapshot cannot prove a count or P&L.
-  if (!Number.isInteger(maxCycles) || maxCycles < 1 || maxCycles > 100 ||
-      !Array.isArray(good) || good.length > maxCycles ||
-      !good.every((row, i) => row?.cycle === i + 1 &&
-        (row.state === "closed" || (row.state === "open" && i === good.length - 1))))
-    return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
-      <p class="muted">История циклов не подтверждена.</p></section>`;
+  if (["not_configured", "invalid_config"].includes(session.status) && paperCycleEmptyEnvelope(session))
+    return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
+  if (!paperCycleHistoryValid(session))
+    return '<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · Состояние не подтверждено</p>' +
+      '<p class="muted">История циклов не подтверждена.</p></section>';
+  const maxCycles = session.spec.max_cycles, good = session.cycles;
   const closed = good.filter(c => c.state === "closed");
   const recorded = closed.filter(c => Number.isFinite(c.pnl));
   const total = recorded.reduce((sum, c) => sum + c.pnl, 0);
@@ -1380,8 +1659,10 @@ function autopilotCycleSummary(session) {
       <p class="muted">${esc(state)} · Вход ${esc(fmt(c.entry))} → Выход ${esc(fmt(c.exit))}</p></details>`;
   }).join("");
   const hidden = good.length > 12 ? "<p class=\"muted\">Показаны 12 последних циклов.</p>" : "";
+  const previous = session.status === "session_mismatch"
+    ? '<p class="muted">Журнал предыдущей сессии</p>' : "";
   return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
-    <p class="muted">Закрыто: ${closed.length} / ${maxCycles} · ${esc(pnlSummary)}</p>
+    ${previous}<p class="muted">Закрыто: ${closed.length} / ${maxCycles} · ${esc(pnlSummary)}</p>
     ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
 }
 
@@ -1389,7 +1670,9 @@ let cycleCreatePending = null;
 function autopilotCycleForm(status) {
   if (status.cycle_control !== true || status.enabled !== false) return "";
   const allowed = ["not_configured", "expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"];
-  if (!allowed.includes(status.cycle_session?.status)) return "";
+  const session = status.cycle_session;
+  if (!allowed.includes(session?.status)) return "";
+  if (session.status === "not_configured" ? !paperCycleEmptyEnvelope(session) : !paperCycleHistoryValid(session)) return "";
   return `<details data-autopilot-cycle-details><summary>Новая демо-сессия</summary>
     <form data-autopilot-cycle-form>
       <p class="muted">Сохранение не запускает автотрейд. Лимит считается по плановому стопу; при гэпе потери могут быть больше.</p>
@@ -1454,8 +1737,8 @@ function bindAutopilotCycleForm(target, status) {
       const saved = receipt?.cycle_session;
       // A matching ID alone does not confirm Paper ownership or the saved terms.
       const confirmed = receipt?.paper_control === true && receipt.cycle_control === true &&
-        receipt.enabled === false && saved?.status === "ready" &&
-        Object.entries(cycle).every(([key, value]) => saved.spec?.[key] === value);
+        receipt.enabled === false && saved?.status === "ready" && paperCycleHistoryValid(saved) &&
+        Object.entries(cycle).every(([key, value]) => saved.spec[key] === value);
       if (current() && confirmed)
         toast("Демо-сессия сохранена. Автотрейд не запускался.");
       else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");
@@ -1763,7 +2046,8 @@ $("autopilotToggle").onclick = () => {
 
 const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
-let labReportProof;
+let labReportProof, labRunOverdue = false;
+const LAB_STALLED_RUN = "Результат запуска неизвестен. Новый запуск недоступен, пока предыдущий запрос не завершится.";
 function abortLabRead() {
   labRead?.abort();
   labRead = null;
@@ -1846,9 +2130,9 @@ function showLabReport(reading, pair) {
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
   if (labRunningPair !== null) {
-    $("result").innerHTML = empty(labRunningPair === symbol
+    $("result").innerHTML = empty(labRunOverdue ? LAB_STALLED_RUN : (labRunningPair === symbol
       ? "Загружаю историю и сравниваю варианты…"
-      : "Выполняется проверка другой пары. Дождитесь её завершения.");
+      : "Выполняется проверка другой пары. Дождитесь её завершения."));
     return;
   }
   void lastExperiment(restoreFocus);
@@ -1902,6 +2186,9 @@ async function lastExperiment(restoreFocus) {
   });
   const deadline = setTimeout(() => controller.abort(), LAB_REPORT_TIMEOUT_MS);
   const target = $("result");
+  const history = $("labHistory");
+  history.hidden = true;
+  history.replaceChildren();
   target.innerHTML = empty("Читаем сохранённый отчёт…");
   try {
     const request = api("lab", undefined, {
@@ -1965,9 +2252,18 @@ $("experiment").onclick = async () => {
   b.textContent = "Проверяю " + pair + "…";
   $("result").innerHTML = empty("Загружаю историю и сравниваю варианты…");
   const controller = new AbortController();
-  const deadline = setTimeout(() => controller.abort(), LAB_RUN_TIMEOUT_MS);
+  const deadline = setTimeout(() => {
+    labRunOverdue = true;
+    b.textContent = "Запуск не подтверждён";
+    controller.abort();
+    // Older WebViews may ignore abort. Show uncertainty at the deadline without
+    // retiring the in-flight write or allowing a second run.
+    if (labReportVisible(symbol)) $("result").innerHTML = empty(LAB_STALLED_RUN);
+  }, LAB_RUN_TIMEOUT_MS);
   try {
-    const reading = await api("lab", {symbol: pair}, {current, signal: controller.signal});
+    const reading = await api("lab", {symbol: pair}, {
+      current: () => !labRunOverdue && current(), signal: controller.signal,
+    });
     if (!validLabReport(reading) || reading.symbol !== pair) throw Error("Некорректный отчёт");
     if (current()) showLabReport(reading, pair);
   } catch (error) {
@@ -1988,6 +2284,7 @@ $("experiment").onclick = async () => {
   } finally {
     clearTimeout(deadline);
     labRunningPair = null;
+    labRunOverdue = false;
     b.disabled = labNeedsRead !== null;
     b.textContent = "Запустить проверку";
     // The admitted calculation was not repeated or canceled. A different
@@ -2033,21 +2330,85 @@ async function submit(btn, fn) {
     btn.disabled = false;
   }
 }
-function confirmAction(title, text, path, body = {}) {
+const PAPER_CLOSE_TIMEOUT_MS = 20_000;
+function confirmAction(title, text, path, body = {}, ownsPaperClose) {
   modal(
     title,
     `<p>${esc(text)}</p><b>${modes[account.mode]} · ${account.personal_demo?"Личный счёт":"Общий счёт"}</b>
     <button class="danger" id="confirm">Подтвердить</button><button class="secondary" id="cancel">Отмена</button>`,
   );
   $("cancel").onclick = () => sheet.close();
-  $("confirm").onclick = (e) =>
-    submit(e.currentTarget, async (active) => {
-      const result = await api(path, body);
+  const issued = modalId, confirmButton = $("confirm");
+  let consentSpent = false;
+  const spendPaperCloseConsent = () => {
+    consentSpent = true;
+    confirmButton.hidden = true;
+    $("cancel").textContent = "Закрыть";
+  };
+  const unknownPaperClose = () => {
+    spendPaperCloseConsent();
+    throw Error("Закрытие не подтверждено. Проверьте позиции и историю. Не повторяйте запрос вслепую.");
+  };
+  confirmButton.onclick = (e) => {
+    if (ownsPaperClose && (consentSpent || issued !== modalId || !confirmButton.isConnected)) return;
+    return submit(e.currentTarget, async (active) => {
+      let overdue = false, timer;
+      const current = () => !overdue && active() && ownsPaperClose(true);
+      const retired = (forReceipt = false) => {
+        if (!ownsPaperClose || (active() && ownsPaperClose(forReceipt))) return false;
+        if (active()) sheet.close();
+        return true;
+      };
+      if (retired()) return;
+      if (ownsPaperClose) {
+        // Keep the admission outside the dialog. Closing or reopening a sheet
+        // doesn't give a pending or unconfirmed Paper write a second attempt.
+        if (paperCloseReadOnly(body.symbol, body.opened)) return unknownPaperClose();
+        paperCloseAttempts.add(paperCloseKey(body.symbol, body.opened));
+        refreshPaperClosePanel();
+      }
+      let result;
+      try {
+        if (!ownsPaperClose) {
+          result = await api(path, body);
+        } else {
+          const controller = new AbortController();
+          const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              // Abort may not stop a received write or unblock an older WebView.
+              // Retire its authority before any late response can lock the terminal.
+              overdue = true;
+              reject(Error("Не получено подтверждение закрытия"));
+              controller.abort();
+            }, PAPER_CLOSE_TIMEOUT_MS);
+          });
+          result = await Promise.race([api(path, body, {current, signal: controller.signal}), deadline]);
+        }
+      } catch (e) {
+        if (retired(true)) return;
+        if (ownsPaperClose) {
+          if (!(e.httpStatus >= 400 && e.httpStatus < 500 && e.apiError)) return unknownPaperClose();
+          spendPaperCloseConsent();
+        }
+        throw e;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (retired(true)) return;
+      if (ownsPaperClose && result.ok !== true) return unknownPaperClose();
       if (!result.ok) throw Error("Действие не выполнено. Обновите состояние счёта.");
+      let notice = "Готово";
+      if (ownsPaperClose) {
+        const fill = result.receipt;
+        if (result.status !== "filled" || fill?.symbol !== body.symbol || !Number.isFinite(fill.pnl))
+          return unknownPaperClose();
+        notice = "Демо-позиция закрыта · P&L: " + signed(fill.pnl) + " USDT";
+      }
       if (active()) sheet.close();
-      toast("Готово");
+      toast(notice);
       await loadState();
     });
+  };
 }
 $("clearChat").onclick = () =>
   confirmAction(
@@ -2101,7 +2462,7 @@ $("settings").onclick = async () => {
 };
 let legacyTicketView;
 function legacyTicketReceiptCurrent(view) {
-  return !!view.proof && view.proof === tg?.initData && account?.mode === "paper" &&
+  return !!view.proof && view.proof === tg?.initData && view.proof === accountProof && account?.mode === "paper" &&
     view.personal === (account.personal_demo === true);
 }
 function legacyTicketActive(view) {
@@ -2283,10 +2644,33 @@ document.addEventListener("click", (event) => {
     renderAccount();
   }
   if (d.order) ticket(d.order);
-  if (d.close)
-    confirmAction("Закрыть " + d.close + "?", "Позиция будет закрыта по рыночной цене.", "close", {
-      symbol: d.close,
-    });
+  if (d.close) {
+    const pair = d.close, closeBody = {symbol: pair};
+    let ownsPaperClose;
+    if (account.mode === "paper") {
+      const marker = b.dataset.paperOpened;
+      const opened = marker && /^\d+$/.test(marker) ? Number(marker) : NaN;
+      if (!Number.isSafeInteger(opened)) return;
+      closeBody.opened = opened;
+      const proof = accountProof, personal = account.personal_demo === true;
+      const sourceTab = tab, sourcePanel = b.closest("#insight,#ledger");
+      // Keep the confirmation on the same signed Paper view. A position
+      // symbol alone is not a transferable confirmation across accounts.
+      // An observed disappearance can precede its own fill receipt. It only
+      // admits that receipt, not a new close or a receipt beside a replacement.
+      ownsPaperClose = forReceipt => !!proof && accountProof === proof && proof === tg?.initData
+        && account?.mode === "paper" && personal === (account.personal_demo === true)
+        && sourceTab === tab && !autopilotPageSuspended && !document.hidden && $("gate").hidden
+        && ((tab === "trade" && tool === "positions" && sourcePanel === $("insight"))
+          || (tab === "account" && log === "positions" && sourcePanel === $("ledger")))
+        && Array.isArray(account.positions)
+        && (account.positions.some(p => p.symbol === pair && p.opened === opened)
+            || (forReceipt && !account.positions.some(p => p.symbol === pair)));
+      if (!b.isConnected || !ownsPaperClose() || paperCloseReadOnly(pair, opened)) return;
+    }
+    confirmAction("Закрыть " + pair + "?", "Позиция будет закрыта по рыночной цене.", "close",
+      closeBody, ownsPaperClose);
+  }
   if (d.action === "stop")
     confirmAction("Завершить миссию?", "Все позиции этой миссии будут закрыты по рынку.", "mission/stop");
   if (d.mstart) {
@@ -2378,6 +2762,7 @@ async function start() {
   let tick = 0;
   function refresh() {
     if (document.hidden || !$("gate").hidden) return;
+    retireStaleAccountProjection();
     if (legacyChartProof !== null && legacyChartProof !== tg?.initData) {
       syncLegacyChartProof(tg?.initData);
       if (legacyChartActive() && tool === "signal") renderTool();
@@ -2391,10 +2776,16 @@ async function start() {
     }
     if (tick % 3 === 0 && (tab === "markets" || tab === "trade")) loadMarkets();
     if (tab === "trade" && tool === "book") {
-      if (book && performance.now() >= bookDeadline && $("insight").querySelector(".bookrow")) renderTool();
+      if (book && performance.now() >= bookDeadline) {
+        // An empty snapshot expires too; there may be no DOM rows to find.
+        book = null;
+        bookError = BOOK_STALE_MESSAGE;
+        renderTool();
+      }
       loadBook();
     }
-    if (tab === "trade" && Date.now() / 1000 - marketTime >= 25) {
+    if (tab === "trade" && !marketQuoteIsFresh()) {
+      if ($("quote").querySelector(".price")) renderQuote();
       if (tool === "context" && $("insight").querySelector(".market-context")) renderTool();
       if ($("railPairs").querySelector(".rail-pair")) renderMarketRail();
     }
@@ -2402,8 +2793,18 @@ async function start() {
   }
   setInterval(refresh, 2000);
   const suspend = () => {
+    // The same Telegram proof can resume after positions have changed.
+    // Retire the signed fallback chart and any response from that visit.
+    if (legacyChartProof !== null) {
+      retireLegacyChartRead();
+      chartRequest++;
+      syncLegacyChartProof(null);
+      if (tab === "trade" && tool === "signal") renderTool();
+    }
+    clearMarketQuoteExpiry();
     stopBookStream();
     // A background snapshot must not look fresh while the resumed read waits.
+    bookRestReceipt = null;
     book = null;
     bookError = "";
     bookDeadline = 0;
@@ -2417,6 +2818,7 @@ async function start() {
     autopilotPageSuspended = false;
     tick = 0;
     refresh();
+    scheduleMarketQuoteExpiry();
     if (wasSuspended && labReportVisible(symbol)) refreshLabReport();
   };
   window.addEventListener("pageshow", (event) => {

@@ -59,7 +59,7 @@ async def scenario(width, ignore_abort=False, manual_refresh=False):
                         reconciled.set()
                     if posted and committed:
                         body["cycle_session"] = {
-                            "status": "ready", "spec": {"id": posted[0]["create_cycle"]["id"]},
+                            "status": "ready", "spec": posted[0]["create_cycle"], "cycles": [],
                         }
                     return await r.fulfill(json=body)
                 assert req.method == "GET"

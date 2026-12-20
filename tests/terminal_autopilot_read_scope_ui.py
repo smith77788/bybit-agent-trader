@@ -2,6 +2,8 @@
 import asyncio
 import json
 import os
+import time
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,6 +11,13 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import Error, async_playwright, expect
 
 from test_terminal import header, terminal_app
+from tradebot.paper_cycles import Session
+
+
+def valid_paper_spec(session_id, max_cycles, deadline):
+    # The real ledger returns asdict(Session), including the risk and time terms.
+    return asdict(Session(id=session_id, deadline=deadline, goal_profit=5.0,
+                          loss_limit=10.0, max_cycles=max_cycles))
 
 
 async def check(width, outcome):
@@ -130,6 +139,8 @@ async def check_cycle_rows(width):
             writes, errors = [], []
             page.on("pageerror", lambda error: errors.append(str(error)))
 
+            deadline = time.time() + 3600
+
             async def route(r):
                 req = r.request
                 if req.url.startswith("https://telegram.org/"):
@@ -149,7 +160,7 @@ async def check_cycle_rows(width):
                     "enabled": True, "paper_control": True, "scan_top": 8,
                     "orders_today": 1, "max_orders_per_day": 6,
                     "cycle_control": True, "cycle_session": {
-                        "status": "position_open", "spec": {"id": session_id, "max_cycles": 3},
+                        "status": "position_open", "spec": valid_paper_spec(session_id, 3, deadline),
                         "cycles": [{"cycle": 1, "state": "open", "symbol": "BTCUSDT", "entry": entry}],
                     },
                 })
@@ -199,6 +210,8 @@ async def check_cycle_totals(width):
             page.set_default_timeout(3500)
             proof = header()["X-Init-Data"]
             rows, writes, errors = [], [], []
+            cycle_status, enabled = "ready", False
+            cycle_spec = valid_paper_spec("paper-fixture", 5, time.time() + 3600)
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             async def route(r):
@@ -214,9 +227,9 @@ async def check_cycle_totals(width):
                 if not req.url.endswith("/api/autopilot"):
                     return await r.continue_()
                 assert req.headers["x-init-data"] == proof
-                return await r.fulfill(json={"enabled": False, "paper_control": True, "scan_top": 8,
+                return await r.fulfill(json={"enabled": enabled, "paper_control": True, "scan_top": 8,
                     "orders_today": 0, "max_orders_per_day": 6, "cycle_control": True,
-                    "cycle_session": {"status": "ready", "spec": {"id": "paper-fixture", "max_cycles": 5},
+                    "cycle_session": {"status": cycle_status, "spec": cycle_spec,
                                       "cycles": rows}})
 
             await page.route("**/*", route)
@@ -236,6 +249,14 @@ async def check_cycle_totals(width):
                 await expect(region.get_by_text("P&L: не подтверждён", exact=False)).to_be_visible()
                 rows[0]["pnl"], rows[1]["pnl"] = -1.25, 1.25
                 rows.append({"cycle": 3, "state": "open", "symbol": "ETHUSDT", "entry": 50})
+                toggle = page.locator("#autopilotToggle")
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(toggle).to_be_disabled(timeout=850)
+                await expect(region.get_by_text("История циклов не подтверждена.", exact=True)).to_be_visible()
+                await expect(region.locator("summary")).to_have_count(0)
+                # The same ledger with an honest open-state label preserves the
+                # realized total and does not count its open last row.
+                cycle_status = "position_open"
                 await page.evaluate("loadAutopilotStatus()")
                 await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
                 valid = [dict(row) for row in rows]
@@ -253,9 +274,48 @@ async def check_cycle_totals(width):
                 rows[:] = valid
                 await page.evaluate("loadAutopilotStatus()")
                 await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
+                # A malformed snapshot cannot enable Start or suggest a new
+                # session, but explicit Stop is still available when enabled.
+                cycle_status = "goal_reached"
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("История циклов не подтверждена.", exact=True)).to_be_visible()
+                await expect(page.get_by_text("Новая демо-сессия", exact=True)).to_have_count(0)
+                await expect(toggle).to_be_disabled()
+                enabled = True
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(toggle).to_have_text("Остановить демо-автотрейд")
+                await expect(toggle).to_be_enabled()
+                enabled, cycle_status = False, "ready"
+                rows.pop()
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(toggle).to_have_text("Запустить демо-автотрейд")
+                await expect(toggle).to_be_enabled()
+
+                # A fixed config mismatch returns the previously stored spec
+                # and rows. They remain inspectable, but are not the current session.
+                cycle_status = "session_mismatch"
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("Журнал предыдущей сессии", exact=True)).to_be_visible()
+                await expect(region.get_by_text("Закрыто: 2 / 5 · P&L: 0.00 USDT", exact=True)).to_be_visible()
+                await expect(toggle).to_be_disabled()
+
+                # A bare ready envelope is not a receipt from the signed API.
+                cycle_status, cycle_spec = "ready", None
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(region.get_by_text("История циклов не подтверждена.", exact=True)).to_be_visible()
+                await expect(page.get_by_text("Готов к следующему циклу", exact=False)).to_have_count(0)
+                await expect(region.get_by_text("P&L:", exact=False)).to_have_count(0)
+                await expect(toggle).to_be_disabled()
+
+                # Empty not_configured is still an ordinary first-use state.
+                cycle_status = "not_configured"
+                rows.clear()
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(page.get_by_text("Демо-циклы: Сессия ещё не создана", exact=True)).to_be_visible()
+                await expect(page.get_by_text("Новая демо-сессия", exact=True)).to_be_visible()
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 assert not writes and not errors and not engine.ex.positions()
-                print(f"OK {width}px Paper cycles distinguish incomplete P&L from a confirmed zero")
+                print(f"OK {width}px Paper cycle states, P&L and disabled Start / available Stop")
             finally:
                 await browser.close()
 

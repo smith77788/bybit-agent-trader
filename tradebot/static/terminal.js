@@ -75,8 +75,9 @@ const BOOK_MAX_AGE_MS = 8_000;
 const BOOK_STALE_MESSAGE = "Стакан устарел · ждём обновления";
 const BOOK_REST_LIMIT = 2;
 let bookRestInFlight = 0;
+const BOOK_STREAM_SILENCE_MS = 24_000;
 let bookExpiryTimer = null;
-let bookSocket, bookSocketProof, streamNext = 0, streamDelay = 1_000;
+let bookSocket, bookSocketProof, bookSocketTimer, streamNext = 0, streamDelay = 1_000;
 let bookStreamReceipt = null;
 function onBookView() {
   return tab === "trade" && tool === "book" && !document.hidden && $("gate").hidden;
@@ -109,6 +110,7 @@ function stopBookStream() {
   bookExpiryTimer = null;
   retireBookRead();
   const socket = bookSocket;
+  clearTimeout(bookSocketTimer);
   bookSocket = null;
   bookSocketProof = undefined;
   bookStreamReceipt = null;
@@ -169,6 +171,7 @@ function connectBookStream() {
   let socket;
   function lost() {
     if (bookSocket !== socket) return;
+    clearTimeout(bookSocketTimer);
     bookSocket = null;
     bookSocketProof = undefined;
     streamNext = performance.now() + streamDelay;
@@ -189,22 +192,26 @@ function connectBookStream() {
     streamNext = performance.now() + 30_000;
     return;
   }
-  const connectTimeout = setTimeout(() => {
-    if (bookSocket === socket && socket.readyState === WebSocket.CONNECTING) {
+  function expectFrame(ms) {
+    clearTimeout(bookSocketTimer);
+    bookSocketTimer = setTimeout(() => {
+      if (bookSocket !== socket) return;
       lost();
       socket.close();
-    }
-  }, 8_000);
+    }, ms);
+  }
+  expectFrame(8_000);
   socket.onopen = () => {
-    clearTimeout(connectTimeout);
     if (bookSocket !== socket) return;
     if (tg?.initData !== proof || !onBookView()) {
       socket.close();
       return;
     }
+    // TCP/WebSocket open isn't proof that the subscription can deliver.
+    expectFrame(BOOK_STREAM_SILENCE_MS);
     socket.send(JSON.stringify({init: proof, symbol: sym}));
   };
-  socket.onclose = () => { clearTimeout(connectTimeout); lost(); };
+  socket.onclose = lost;
   socket.onerror = () => socket.close();
   socket.onmessage = ({data}) => {
     if (bookSocket !== socket || proof !== tg?.initData || sym !== symbol || !onBookView()) return;
@@ -212,6 +219,7 @@ function connectBookStream() {
     try { next = JSON.parse(data); } catch { socket.close(); return; }
     if (next?.symbol !== sym) return;
     if (next.type === "unavailable") {
+      expectFrame(BOOK_STREAM_SILENCE_MS);
       if (book?.source === "ws") {
         book = null;
         renderTool();
@@ -240,6 +248,7 @@ function connectBookStream() {
     receipt.deadline = next.ts === receipt.ts ? Math.min(receipt.deadline, deadline) : deadline;
     receipt.ts = next.ts;
     if (performance.now() >= receipt.deadline) return;
+    expectFrame(BOOK_STREAM_SILENCE_MS);
     book = {...next, source: "ws"};
     bookError = "";
     bookDeadline = receipt.deadline;

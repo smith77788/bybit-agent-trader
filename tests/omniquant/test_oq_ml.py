@@ -1,6 +1,8 @@
 """ML layer: leakage-free features, metrics, walk-forward, persistence, registry/rollback, trainer, allocator."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import math
 from decimal import Decimal
 from pathlib import Path
@@ -472,3 +474,36 @@ async def test_trainer_without_data_retries_within_the_hour(tmp_path):
     assert not await tr.due()
     now[0] += 31 * 60_000
     assert await tr.due()                       # an hour later, not a day later
+
+
+async def test_trainer_killed_mid_run_does_not_retrain_on_restart(tmp_path):
+    """A process killed during training (no exception, e.g. OOM) must not retrain on every restart."""
+    st = await _store(tmp_path)
+    s = _settings(tmp_path)
+    now = [T0]
+
+    async def alert(*a):
+        return None
+
+    reg = ModelRegistry(st, s.model_dir, HistoryStore(tmp_path / "market"), FundingSignals(FundingHistory(), 3),
+                        FillSignals(), 3, alert, clock_ms=lambda: now[0])
+    tr = Trainer(s, st, reg, clock_ms=lambda: now[0])
+    started = asyncio.Event()
+
+    async def killed_run_once():
+        started.set()
+        await asyncio.Event().wait()            # the process dies here; run_once never finishes
+
+    tr.run_once = killed_run_once
+    assert await tr.due()
+    loop = asyncio.create_task(tr.run(poll_s=3600))
+    await asyncio.wait_for(started.wait(), 5)
+    loop.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await loop
+
+    restarted = Trainer(s, st, reg, clock_ms=lambda: now[0])
+    now[0] += 60_000
+    assert not await restarted.due()            # the restart waits instead of crashing again
+    now[0] += int(s.retrain_interval_h * 3_600_000)
+    assert await restarted.due()

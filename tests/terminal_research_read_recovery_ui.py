@@ -28,9 +28,13 @@ async def main(ignore_abort=False):
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 await page.add_init_script("""
                     Object.defineProperty(AbortSignal, 'timeout', {value: undefined});
+                    // Shorten the read deadline only for the reads the test holds open.
+                    // Reads that must succeed keep their real deadline, so a slow CI
+                    // runner cannot time them out and show Retry instead of the result.
+                    window.shortenLabDeadline = false;
                     const realTimeout = window.setTimeout;
                     window.setTimeout = (fn, ms, ...args) =>
-                      realTimeout(fn, ms === 12000 ? 230 : ms, ...args);
+                      realTimeout(fn, window.shortenLabDeadline && ms === 12000 ? 230 : ms, ...args);
                 """)
 
                 if ignore_abort:
@@ -80,6 +84,7 @@ async def main(ignore_abort=False):
                     await page.goto(url)
                     await page.click("body > nav [data-go=lab]")
                     summary = page.locator("#labResearch > summary")
+                    await page.evaluate("window.shortenLabDeadline = true")
                     await summary.click()
                     await asyncio.wait_for(first.wait(), 2)
                     retry = page.get_by_role("button", name="Повторить чтение")
@@ -92,15 +97,18 @@ async def main(ignore_abort=False):
                         await page.wait_for_function("window.labLateDenialConsumed === true")
                         await expect(page.locator("#gate")).to_be_hidden()
                         await expect(retry).to_be_visible()
+                    await page.evaluate("window.shortenLabDeadline = false")
                     await retry.click()
                     await expect(page.get_by_text("Здесь появится результат первого исследования")).to_be_visible()
                     release.set()
                     await summary.click()
                     await expect(page.locator("#result")).to_be_empty()
+                    await page.evaluate("window.shortenLabDeadline = true")
                     await summary.click()
                     await asyncio.wait_for(late.wait(), 2)
                     await summary.click()
                     await expect(page.locator("#result")).to_be_empty()
+                    await page.evaluate("window.shortenLabDeadline = false")
                     await summary.click()
                     release_late.set()
                     await expect(page.get_by_text("Здесь появится результат первого исследования")).to_be_visible()

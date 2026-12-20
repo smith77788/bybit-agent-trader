@@ -59,10 +59,13 @@ async def check():
                     })()""")
 
                     if retirement in ("deadline", "cap"):
+                        # Shorten only the book read's 20s deadline. Startup reads use
+                        # the same delay; shortening them made #home miss on slow CI.
                         await page.add_init_script("""(() => {
+                            window.shortenReadDeadline = false;
                             const schedule = window.setTimeout.bind(window);
                             window.setTimeout = (fn, delay, ...args) =>
-                                schedule(fn, delay === 20000 ? 250 : delay, ...args);
+                                schedule(fn, window.shortenReadDeadline && delay === 20000 ? 250 : delay, ...args);
                         })()""")
 
                     if retirement == "cap":
@@ -96,6 +99,8 @@ async def check():
                         await page.route("**/*", route)
                         await page.goto(url)
                         await page.wait_for_selector("#home:not([hidden])")
+                        if retirement in ("deadline", "cap"):
+                            await page.evaluate("window.shortenReadDeadline = true")
                         await page.locator("nav [data-go=trade]").click()
                         await page.locator("[data-mobile-view=book]" if width < 950 else "[data-tool=book]").click()
                         await asyncio.wait_for(started.wait(), 4)

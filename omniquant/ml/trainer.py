@@ -126,6 +126,10 @@ class Trainer:
     async def run(self, on_result: Any = None, poll_s: float = 600.0) -> None:
         while True:
             if await self.due():
+                # Record the attempt before training starts. If the process is killed
+                # mid-run (e.g. out of memory), a restart must not retrain at once and
+                # die again; run_once() overwrites this stamp when it completes.
+                await self.store.set_state(LAST_TRAIN_KEY, self.clock_ms())
                 try:
                     results = await self.run_once()
                     if on_result is not None:

@@ -1901,7 +1901,8 @@ $("autopilotToggle").onclick = () => {
 
 const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
-let labReportProof;
+let labReportProof, labRunOverdue = false;
+const LAB_STALLED_RUN = "Результат запуска неизвестен. Новый запуск недоступен, пока предыдущий запрос не завершится.";
 function abortLabRead() {
   labRead?.abort();
   labRead = null;
@@ -1984,9 +1985,9 @@ function showLabReport(reading, pair) {
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
   if (labRunningPair !== null) {
-    $("result").innerHTML = empty(labRunningPair === symbol
+    $("result").innerHTML = empty(labRunOverdue ? LAB_STALLED_RUN : (labRunningPair === symbol
       ? "Загружаю историю и сравниваю варианты…"
-      : "Выполняется проверка другой пары. Дождитесь её завершения.");
+      : "Выполняется проверка другой пары. Дождитесь её завершения."));
     return;
   }
   void lastExperiment(restoreFocus);
@@ -2103,9 +2104,18 @@ $("experiment").onclick = async () => {
   b.textContent = "Проверяю " + pair + "…";
   $("result").innerHTML = empty("Загружаю историю и сравниваю варианты…");
   const controller = new AbortController();
-  const deadline = setTimeout(() => controller.abort(), LAB_RUN_TIMEOUT_MS);
+  const deadline = setTimeout(() => {
+    labRunOverdue = true;
+    b.textContent = "Запуск не подтверждён";
+    controller.abort();
+    // Older WebViews may ignore abort. Show uncertainty at the deadline without
+    // retiring the in-flight write or allowing a second run.
+    if (labReportVisible(symbol)) $("result").innerHTML = empty(LAB_STALLED_RUN);
+  }, LAB_RUN_TIMEOUT_MS);
   try {
-    const reading = await api("lab", {symbol: pair}, {current, signal: controller.signal});
+    const reading = await api("lab", {symbol: pair}, {
+      current: () => !labRunOverdue && current(), signal: controller.signal,
+    });
     if (!validLabReport(reading) || reading.symbol !== pair) throw Error("Некорректный отчёт");
     if (current()) showLabReport(reading, pair);
   } catch (error) {
@@ -2126,6 +2136,7 @@ $("experiment").onclick = async () => {
   } finally {
     clearTimeout(deadline);
     labRunningPair = null;
+    labRunOverdue = false;
     b.disabled = labNeedsRead !== null;
     b.textContent = "Запустить проверку";
     // The admitted calculation was not repeated or canceled. A different

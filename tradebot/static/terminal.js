@@ -1308,9 +1308,35 @@ function autopilotFixedCycleEnded(status) {
   return status?.cycle_setup === "fixed_session" &&
     ["expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"].includes(status.cycle_session?.status);
 }
+function paperCycleHistoryValid(session) {
+  const spec = session?.spec, max = spec?.max_cycles, rows = session?.cycles;
+  // Match the persisted Paper Session shape, not a display-only row count.
+  if (!spec || typeof spec.id !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(spec.id) ||
+      ![spec.deadline, spec.goal_profit, spec.loss_limit].every(n => Number.isFinite(n) && n > 0) ||
+      !Number.isInteger(max) || max < 1 || max > 100 || !Array.isArray(rows) || rows.length > max ||
+      !rows.every((row, i) => row?.cycle === i + 1 &&
+        (row.state === "closed" || (row.state === "open" && i === rows.length - 1)))) return false;
+  // The ledger reports position_open before testing any terminal condition.
+  // A mismatched configuration may still carry the previous ledger's rows.
+  const open = rows[rows.length - 1]?.state === "open";
+  if (session.status === "session_mismatch") return true;
+  if (session.status === "position_open") return open;
+  if (session.status === "ready") return !open && rows.length < max;
+  // The server cannot consume the cycle limit before every planned cycle
+  // closes, or reach a strictly positive profit target without a closed row.
+  if (session.status === "cycle_limit") return !open && rows.length === max;
+  if (session.status === "goal_reached") return !open && rows.length > 0;
+  return !open && ["loss_limit", "risk_exhausted", "expired"].includes(session.status);
+}
+function autopilotCycleHistoryBlocked(status) {
+  const session = status?.cycle_session;
+  return (status?.cycle_control === true || status?.cycle_setup === "fixed_session") &&
+    session?.status !== "not_configured" && !paperCycleHistoryValid(session);
+}
 function autopilotCycleStartBlocked(status) {
   return ["single_owner_required", "owner_only", "broker_unavailable", "invalid_config"].includes(status?.cycle_setup)
     || status?.cycle_session?.status === "session_mismatch" || autopilotFixedCycleEnded(status)
+    || autopilotCycleHistoryBlocked(status)
     || (status?.cycle_control === true && status.cycle_session?.status !== "ready");
 }
 function autopilotCycleSetupNote(status) {
@@ -1340,6 +1366,8 @@ function autopilotReadinessText() {
     return "Некорректные настройки демо-автотрейда. Обновите статус перед запуском.";
   if (status?.enabled === false && status.cycle_session?.status === "session_mismatch")
     return "Настройки и сохранённая демо-сессия не совпадают. Запуск заблокирован.";
+  if (status?.enabled === false && autopilotCycleHistoryBlocked(status))
+    return "История демо-циклов не подтверждена. Обновите статус перед запуском.";
   if (status?.enabled === false && autopilotFixedCycleEnded(status))
     return "Фиксированная демо-сессия завершена. Запуск заблокирован.";
   if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
@@ -1478,6 +1506,10 @@ function showAutopilotSaving() {
   if (target.textContent !== text) target.textContent = text;
   $("autopilotRefresh").disabled = true;
 }
+function paperCycleEmptyEnvelope(session) {
+  return session.spec == null && (session.cycles == null ||
+    (Array.isArray(session.cycles) && session.cycles.length === 0));
+}
 function autopilotCycleSummary(session) {
   if (!session || typeof session !== "object") return "";
   const labels = new Map([
@@ -1488,17 +1520,12 @@ function autopilotCycleSummary(session) {
     ["invalid_config", "Сессия не настроена"], ["not_configured", "Сессия ещё не создана"],
   ]);
   const label = labels.get(session.status) || "Состояние не подтверждено";
-  if (!session.spec) return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
-  const maxCycles = session.spec.max_cycles;
-  const good = session.cycles;
-  // The Paper ledger returns one consecutive row per cycle; only its last
-  // row may still be open. A malformed snapshot cannot prove a count or P&L.
-  if (!Number.isInteger(maxCycles) || maxCycles < 1 || maxCycles > 100 ||
-      !Array.isArray(good) || good.length > maxCycles ||
-      !good.every((row, i) => row?.cycle === i + 1 &&
-        (row.state === "closed" || (row.state === "open" && i === good.length - 1))))
-    return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
-      <p class="muted">История циклов не подтверждена.</p></section>`;
+  if (["not_configured", "invalid_config"].includes(session.status) && paperCycleEmptyEnvelope(session))
+    return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
+  if (!paperCycleHistoryValid(session))
+    return '<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · Состояние не подтверждено</p>' +
+      '<p class="muted">История циклов не подтверждена.</p></section>';
+  const maxCycles = session.spec.max_cycles, good = session.cycles;
   const closed = good.filter(c => c.state === "closed");
   const recorded = closed.filter(c => Number.isFinite(c.pnl));
   const total = recorded.reduce((sum, c) => sum + c.pnl, 0);
@@ -1518,8 +1545,10 @@ function autopilotCycleSummary(session) {
       <p class="muted">${esc(state)} · Вход ${esc(fmt(c.entry))} → Выход ${esc(fmt(c.exit))}</p></details>`;
   }).join("");
   const hidden = good.length > 12 ? "<p class=\"muted\">Показаны 12 последних циклов.</p>" : "";
+  const previous = session.status === "session_mismatch"
+    ? '<p class="muted">Журнал предыдущей сессии</p>' : "";
   return `<section aria-label="Демо-циклы"><p><b>Демо-циклы</b> · ${esc(label)}</p>
-    <p class="muted">Закрыто: ${closed.length} / ${maxCycles} · ${esc(pnlSummary)}</p>
+    ${previous}<p class="muted">Закрыто: ${closed.length} / ${maxCycles} · ${esc(pnlSummary)}</p>
     ${rows || '<p class="muted">Записанных циклов пока нет.</p>'}${hidden}</section>`;
 }
 
@@ -1527,7 +1556,9 @@ let cycleCreatePending = null;
 function autopilotCycleForm(status) {
   if (status.cycle_control !== true || status.enabled !== false) return "";
   const allowed = ["not_configured", "expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"];
-  if (!allowed.includes(status.cycle_session?.status)) return "";
+  const session = status.cycle_session;
+  if (!allowed.includes(session?.status)) return "";
+  if (session.status === "not_configured" ? !paperCycleEmptyEnvelope(session) : !paperCycleHistoryValid(session)) return "";
   return `<details data-autopilot-cycle-details><summary>Новая демо-сессия</summary>
     <form data-autopilot-cycle-form>
       <p class="muted">Сохранение не запускает автотрейд. Лимит считается по плановому стопу; при гэпе потери могут быть больше.</p>
@@ -1592,8 +1623,8 @@ function bindAutopilotCycleForm(target, status) {
       const saved = receipt?.cycle_session;
       // A matching ID alone does not confirm Paper ownership or the saved terms.
       const confirmed = receipt?.paper_control === true && receipt.cycle_control === true &&
-        receipt.enabled === false && saved?.status === "ready" &&
-        Object.entries(cycle).every(([key, value]) => saved.spec?.[key] === value);
+        receipt.enabled === false && saved?.status === "ready" && paperCycleHistoryValid(saved) &&
+        Object.entries(cycle).every(([key, value]) => saved.spec[key] === value);
       if (current() && confirmed)
         toast("Демо-сессия сохранена. Автотрейд не запускался.");
       else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");

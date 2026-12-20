@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,6 +12,7 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
 from test_terminal import header, terminal_app
+from tradebot.paper_cycles import Session, terms
 
 
 async def check(width):
@@ -23,7 +25,17 @@ async def check(width):
             page = await browser.new_page(viewport={"width": width, "height": 820}, is_mobile=width < 600)
             page.set_default_timeout(5000)
             posted, errors = [], []
-            state = {"status": "expired", "spec": {"id": "synthetic-A"}}
+            # The signed API returns the full spec and ledger for configured sessions.
+            def ended(status, session_id):
+                spec = Session(session_id, 1_000_000_000 if status == "expired" else 4_000_000_000, 10, 2, 5)
+                rows = [{"cycle": 1, "state": "closed", "symbol": "BTCUSDT",
+                         "entry": 100, "exit": 110, "pnl": 10}] if status == "goal_reached" else []
+                ledger = {"spec": asdict(spec), "cycles": rows}
+                observed = terms(ledger, spec, now=2_000_000_000)
+                assert observed == status
+                return {"status": observed, **ledger}
+
+            state = ended("expired", "synthetic-A")
             orders = 0
             page.on("pageerror", lambda err: errors.append(str(err)))
 
@@ -71,8 +83,8 @@ async def check(width):
             assert await page.evaluate("oldDraft.isConnected && document.activeElement.name === 'loss_limit'")
 
             for incoming in (
-                {"status": "expired", "spec": {"id": "synthetic-B"}},
-                {"status": "goal_reached", "spec": {"id": "synthetic-B"}},
+                ended("expired", "synthetic-B"),
+                ended("goal_reached", "synthetic-B"),
                 {"status": "not_configured"},
             ):
                 state = incoming

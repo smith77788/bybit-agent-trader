@@ -150,7 +150,10 @@ function walkReport(w){
     </details></div>`;
 }
 function showExperiments(data){
-  const items=[data,...(Array.isArray(data.previous)?data.previous.filter(x=>x?.symbol===data.symbol&&validLabReport(x)):[])], root=$("labHistory");
+  // Saved history is scoped to the pair and interval of the current report.
+  const previous=Array.isArray(data.previous)?data.previous.filter(x=>
+    data.report&&x?.symbol===data.symbol&&x?.report?.interval===data.report.interval&&validLabReport(x)):[];
+  const items=[data,...previous], root=$("labHistory");
   root.hidden=items.length<2;
   root.innerHTML=items.map((x,i)=>`<button class="tag" data-report="${i}">${i?date(x.ts):"Последний"}</button>`).join("");
   function show(i){select("data-report",String(i));report(items[i]);}

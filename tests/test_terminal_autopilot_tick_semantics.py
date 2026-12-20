@@ -67,6 +67,17 @@ async def test_zero_scan_receipts_and_confirmed_stop_are_independent(tmp_path: P
                 await display(outcome, 1, 0, "Нет подтверждённой записи")
                 await display(outcome, 0, 0, valid_label)
                 await display(outcome, 3, 2, "Нет подтверждённой записи")
+            # Candidate analysis and admission cannot fail after zero checks,
+            # and a rank-level data failure occurs before candidate counters.
+            for outcome, label in (
+                ("partial", "Часть проверок не завершилась"),
+                ("outcome_unknown", "Итог демо-действия неизвестен"),
+            ):
+                await display(outcome, 3, 0, "Нет подтверждённой записи")
+                await display(outcome, 3, 1, label)
+            await display("data_unavailable", 2, 1, "Нет подтверждённой записи")
+            await display("data_unavailable", 2, 0, "Нет подтверждённой записи")
+            await display("data_unavailable", 0, 0, "Данные для прохода недоступны")
             await display("position_limit", 4, 3, "Достигнут лимит позиций")
             await display("recorded_order", 4, 3, "Демо-заявка записана в журнал")
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")

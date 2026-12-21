@@ -96,6 +96,8 @@ async def test_saved_lab_history_retires_at_observed_account_proof_change(tmp_pa
             await page.locator("#labResearch > summary").tap()
             result, history = page.locator("#result"), page.locator("#labHistory")
             await pw_api.expect(result).to_contain_text("OLD_SAVED")
+            await pw_api.expect(page.locator("#labInterval")).not_to_be_empty()
+            await pw_api.expect(page.locator("#experiment")).to_be_enabled()
             await pw_api.expect(history.locator("button")).to_have_count(2)
             await history.locator("button").nth(1).tap()
             await pw_api.expect(result).to_contain_text("OLD_SELECTED_HISTORY")
@@ -106,11 +108,23 @@ async def test_saved_lab_history_retires_at_observed_account_proof_change(tmp_pa
                 await page.evaluate("window.labArmFixture = true; refreshLabReport()")
                 await asyncio.wait_for(old_held.wait(), 3)
             prior = list(reads)
-            await page.evaluate("proof => { Telegram.WebApp.initData = proof; void loadState(); }", p2)
+            await page.evaluate("proof => { Telegram.WebApp.initData = proof; }", p2)
+            if not late:
+                # The user may revisit Lab before the periodic account refresh
+                # has even started.
+                await page.locator('body > nav [data-go="lab"]').tap()
+                await pw_api.expect(result).to_be_empty(timeout=1700)
+                await pw_api.expect(history).to_be_hidden()
+            await page.evaluate("loadState()")
             await asyncio.wait_for(p2_held.wait(), 3)
             if late:
                 old_release.set()
                 await page.wait_for_function("window.oldLabFixtureConsumed === true")
+            # Revisiting Lab while the replacement account is pending must not
+            # re-enable the action or reuse the previous account's timeframe.
+            await page.locator('body > nav [data-go="lab"]').tap()
+            await pw_api.expect(page.locator("#experiment")).to_be_disabled(timeout=1700)
+            await pw_api.expect(page.locator("#labInterval")).to_be_empty(timeout=1700)
             await pw_api.expect(result).to_be_empty(timeout=1700)
             await pw_api.expect(history).to_be_hidden()
             await pw_api.expect(history.locator("button")).to_have_count(0)
@@ -118,6 +132,8 @@ async def test_saved_lab_history_retires_at_observed_account_proof_change(tmp_pa
             assert reads == prior and p2 not in reads
             p2_release.set()
             await pw_api.expect(result).to_contain_text("NEW_SAVED")
+            await pw_api.expect(page.locator("#labInterval")).not_to_be_empty()
+            await pw_api.expect(page.locator("#experiment")).to_be_enabled()
             await pw_api.expect(result).not_to_contain_text("OLD_")
             assert reads == prior + [p2] and not writes and not errors and not engine.ex.positions()
         finally:

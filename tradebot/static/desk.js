@@ -120,6 +120,11 @@ function walkReport(w){
         (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades))))
     return unavailable();
 
+  // evaluation.greater(return, 0) treats positive noise through 1e-10 as breakeven.
+  // A count inconsistent with the stored windows is not a verified breakdown.
+  if(!stats.every(k=>w.totals[k].profitable===windows.filter(f=>f[k].ret_pct>1e-10).length))
+    return unavailable();
+
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";
   const scale=Math.max(.01,...w.windows.flatMap(f=>keys.map(k=>Math.abs(f[k].ret_pct))));
   const visual=w.windows.map((f,i)=>`<div class="fold">

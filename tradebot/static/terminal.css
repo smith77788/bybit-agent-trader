@@ -1274,8 +1274,8 @@ body.wide #trade {
 #secondOpinion:empty{display:none}
 .range24{display:block;background:linear-gradient(90deg,#7a364d,#363c4e 50%,#1e624e);height:3px;width:68px;position:relative;margin:7px 2px 0 auto;border-radius:4px}
 .range24 i{position:absolute;margin-left:-1px;width:3px;height:7px;border-radius:2px;top:-2px;background:#becfed}
-#labHistory{gap:6px;overflow-x:auto;scrollbar-width:none}
-#labHistory button{white-space:nowrap;font-size:12px;padding:6px 12px}
+#labHistory{gap:6px;flex-wrap:wrap}
+#labHistory button{max-width:100%;white-space:normal;font-size:12px;padding:6px 12px}
 #labHistory .selected{background:#233b62;color:#b5d3ff}
 .walk{gap:10px}
 .walk>p{color:#ccdaef}

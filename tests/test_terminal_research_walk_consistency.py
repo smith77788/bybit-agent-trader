@@ -22,6 +22,9 @@ async def test_inconsistent_walk_report_keeps_core_and_renders_valid_recovery(tm
     if not chrome:
         pytest.skip("Chromium is unavailable")
     app, engine, _ = terminal_app(tmp_path)
+    # Match /api/state to the timeframe of the intercepted research payload;
+    # the inconsistency under test is its optional walk data, not its period.
+    engine.s.interval = "15"
     token = header()["X-Init-Data"]
     good = reading("BTCUSDT")
     good["report"] = research.run(Quotes().candles("BTCUSDT", "15", 1500), "BTCUSDT", "15",
@@ -78,6 +81,7 @@ async def test_inconsistent_walk_report_keeps_core_and_renders_valid_recovery(tm
             await press(tab)
             await press(page.locator("#labResearch > summary"))
             result = page.locator("#result")
+            await pw_api.expect(page.locator("#labInterval")).to_contain_text("15м")
             await pw_api.expect(result).to_contain_text("CORE_SAVED")
             await pw_api.expect(result).to_contain_text("Данные по периодам неполные", timeout=2000)
             await pw_api.expect(result.get_by_role("heading", name="Проверка по периодам")).to_have_count(0)

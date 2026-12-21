@@ -2082,7 +2082,7 @@ const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
 const LAB_REPORT_READ_LIMIT = 2;
 let labReportReadsInFlight = 0;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
-let labReportProof, labRunOverdue = false;
+let labReportProof, labRunOverdue = false, labDisplayedInterval = null;
 const LAB_STALLED_RUN = "Результат запуска неизвестен. Новый запуск недоступен, пока предыдущий запрос не завершится.";
 function abortLabRead() {
   labRead?.abort();
@@ -2132,6 +2132,7 @@ function updateLabIntervalLabel(interval) {
   // Do not replace the read scope of a submitted or not yet reconciled
   // research run. A later signed account refresh can catch up after it settles.
   if (labRunningPair !== null || labNeedsRead !== null || !LAB_INTERVALS.has(interval)) return false;
+  labDisplayedInterval = interval;
   const label = $("labInterval"), text = period(interval) + " · до 5000 свечей";
   if (label.textContent === text) return false;
   label.textContent = text;
@@ -2227,6 +2228,7 @@ function labReadRetry(target, message, label, current, restoreFocus = false) {
 }
 async function lastExperiment(restoreFocus) {
   const pair = symbol, proof = tg?.initData || null;
+  const requestedInterval = labDisplayedInterval;
   if (labReportProof !== undefined && labReportProof !== proof) retireLabReport();
   const id = ++labRequest;
   const sameVisit = () => id === labRequest && labReportVisible(pair);
@@ -2271,6 +2273,15 @@ async function lastExperiment(restoreFocus) {
     if (pending?.proof === proof && pending.pair === pair &&
         (emptyReading || (reading.symbol === pair && reading.report.interval !== pending.interval))) {
       labReadRetry(target, "Нет сохранённого отчёта за исходный таймфрейм. Исход запуска неизвестен.",
+        "Повторить чтение", current, restoreFocus);
+      return;
+    }
+    // The GET follows the server's current timeframe, which can change
+    // between the signed account read and this request. Don't project that
+    // report under the timeframe this view still shows.
+    if (!emptyReading && !pending && requestedInterval !== null &&
+        reading.symbol === pair && reading.report.interval !== requestedInterval) {
+      labReadRetry(target, "Сохранённый отчёт за другой таймфрейм. Обновите чтение.",
         "Повторить чтение", current, restoreFocus);
       return;
     }

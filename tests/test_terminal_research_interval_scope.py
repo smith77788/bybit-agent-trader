@@ -299,3 +299,70 @@ async def test_later_timeframe_cannot_resolve_uncertain_history(tmp_path, empty)
         finally:
             release.set()
             await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 390, 430, 1280])
+async def test_saved_read_does_not_present_new_server_interval_as_selected(tmp_path, width):
+    pw_api = pytest.importorskip("playwright.async_api")
+    chrome = os.getenv("CHROME_BIN") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("Chromium is unavailable")
+    app, engine, _ = terminal_app(tmp_path)
+    proof = header()["X-Init-Data"]
+    async with TestServer(app) as server, pw_api.async_playwright() as pw:
+        base = str(server.make_url("/"))
+        browser = await pw.chromium.launch(executable_path=chrome)
+        page = await browser.new_page(viewport={"width": width, "height": 844},
+                                      is_mobile=width < 600, has_touch=width < 600)
+        page.set_default_timeout(4500)
+        reads, writes, errors = [], [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        await page.add_init_script("""
+            const schedule = window.setInterval.bind(window);
+            window.setInterval = (fn, ms, ...a) => ms === 2000 ? 0 : schedule(fn, ms, ...a);
+        """)
+
+        async def route(r):
+            req = r.request
+            if req.url.startswith("https://telegram.org/"):
+                return await r.fulfill(content_type="application/javascript", body=
+                    "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(proof) + "}}")
+            if not req.url.startswith(base):
+                return await r.abort()
+            if req.method != "GET":
+                writes.append(req.method)
+                return await r.abort()
+            if req.url.endswith("/api/state"):
+                response = await r.fetch()
+                return await r.fulfill(response=response, json={**await response.json(), "interval": "15"})
+            if req.url.endswith("/api/autopilot"):
+                return await r.fulfill(json={"enabled": False, "paper_control": True,
+                                              "scan_top": 8, "orders_today": 0, "max_orders_per_day": 6})
+            if not req.url.endswith("/api/lab"):
+                return await r.continue_()
+            headers = await req.all_headers()
+            assert headers["x-init-data"] == proof and headers["x-lab-symbol"] == "BTCUSDT"
+            interval = "60" if not reads else "15"
+            reads.append(interval)
+            data = reading("BTCUSDT")
+            marker = "WRONG_SAVED_PERIOD" if interval == "60" else "MATCHING_SAVED_PERIOD"
+            data["report"].update(interval=interval, summary=f"fixture\n{marker}\n")
+            return await r.fulfill(json=data)
+
+        try:
+            await page.route("**/*", route)
+            await page.goto(base)
+            await page.locator('body > nav [data-go="lab"]').click()
+            await page.locator("#labResearch > summary").click()
+            target = page.locator("#result")
+            await pw_api.expect(page.locator("#labInterval")).to_contain_text("15м")
+            await pw_api.expect(target.get_by_role("button", name="Повторить чтение")).to_be_visible()
+            await pw_api.expect(target).not_to_contain_text("WRONG_SAVED_PERIOD")
+            await pw_api.expect(page.locator("#labHistory")).to_be_hidden()
+            await target.get_by_role("button", name="Повторить чтение").click()
+            await pw_api.expect(target).to_contain_text("MATCHING_SAVED_PERIOD")
+            assert reads == ["60", "15"] and not writes and not errors and not engine.ex.positions()
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        finally:
+            await browser.close()

@@ -132,6 +132,12 @@ function walkReport(w){
     return `<div class="strategyRow"><div><b><i class="${k}"></i>${benches[k]}</b><small>${x.trades} сделок · в плюс ${x.profitable} из 3</small></div>
       <span>${x.trades?num(x.max_window_dd)+"%":"—"}</span><b class="${tone(x.ret_pct)}">${x.trades?pct(x.ret_pct):"—"}</b></div>`;
   }).join("");
+  const totalsMatch=windows.every(({forecast:f})=>count(f?.calls)&&count(f?.hits)&&f.hits<=f.calls)&&
+    windows.reduce((n,f)=>n+f.forecast.calls,0)===w.calls&&
+    windows.reduce((n,f)=>n+f.forecast.hits,0)===w.hits;
+  const forecastDetail=!totalsMatch ? '<p>Итог по прогнозам не подтверждён данными периодов.</p>' :
+    !w.calls ? '<p>В этих периодах не было прогнозов.</p>' :
+      line("Достигли цели",w.hits+" из "+w.calls)+line("Оценка Брайера",num(w.brier,3));
   return `<div class="panel walk">
     <div class="row"><h3>Проверка по периодам</h3><small>3 окна</small></div>
     <p>${summary}</p>
@@ -145,7 +151,7 @@ function walkReport(w){
        <p>Перед каждым периодом фильтры отбираются заново. Пропускаем ${w.embargo} свечей между отбором и проверкой. Прогон начинается без позиций.</p>
     </details>
     <details><summary>Точность прогноза первой цели</summary>
-       ${line("Достигли цели",w.hits+" из "+w.calls)}${line("Оценка Брайера",num(w.brier,3))}
+       ${forecastDetail}
        <p>Как часто первая цель достигнута раньше стопа за ${w.horizon} свечи. Прогноз строится на частоте прошлых сигналов базовой стратегии. Чем ближе ошибка к нулю, тем лучше. Это отдельная проверка, прибыль сделок учитывается выше.</p>
     </details></div>`;
 }

@@ -22,6 +22,7 @@ async def test_forecast_counts_match_windows_without_hiding_core(tmp_path, width
     if not chrome:
         pytest.skip("Chromium is unavailable")
     app, engine, _ = terminal_app(tmp_path)
+    engine.s.interval = "15"  # The generated report below is for 15m.
     token = header()["X-Init-Data"]
     good = reading("BTCUSDT")
     good["report"] = research.run(Quotes().candles("BTCUSDT", "15", 1500), "BTCUSDT", "15",

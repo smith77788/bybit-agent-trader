@@ -117,7 +117,9 @@ function walkReport(w){
           count(t.trades)&&count(t.profitable)&&t.profitable<=windows.length;
       })||
       !windows.every((f,i)=>stamp(f?.start)&&stamp(f.end)&&f.start<=f.end&&
-        (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades))))
+        (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades)))||
+      // The backend counts completed simulated trades across these exact windows.
+      !stats.every(k=>windows.reduce((n,f)=>n+f[k].trades,0)===w.totals[k].trades))
     return unavailable();
 
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";

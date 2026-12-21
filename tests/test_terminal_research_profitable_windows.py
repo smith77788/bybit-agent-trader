@@ -1,5 +1,6 @@
-"""Saved Paper reports cannot contradict their own window counts."""
+"""Saved Paper reports cannot contradict their own window totals."""
 import json
+import math
 import os
 import shutil
 from copy import deepcopy
@@ -13,11 +14,11 @@ from tradebot import research
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["profitable", "trades"])
+@pytest.mark.parametrize("field", ["profitable", "trades", "ret_pct"])
 @pytest.mark.parametrize("width,strategy", [
     (320, "base"), (390, "filtered"), (430, "stress"), (1280, "trend_stress"),
 ])
-async def test_inconsistent_window_counts_hide_only_optional_breakdown(tmp_path, width, strategy, field):
+async def test_inconsistent_window_totals_hide_only_optional_breakdown(tmp_path, width, strategy, field):
     pw_api = pytest.importorskip("playwright.async_api")
     chrome = os.getenv("CHROME_BIN") or shutil.which("chromium")
     if not chrome:
@@ -34,7 +35,11 @@ async def test_inconsistent_window_counts_hide_only_optional_breakdown(tmp_path,
     total = walk["totals"][strategy]
     assert total["profitable"] == sum(window[strategy]["ret_pct"] > 1e-10 for window in walk["windows"])
     assert total["trades"] == sum(window[strategy]["trades"] for window in walk["windows"])
-    if field == "trades":
+    factors = [max(0, 1 + window[strategy]["ret_pct"] / 100) for window in walk["windows"]]
+    assert total["ret_pct"] == pytest.approx(100 * (math.prod(factors) - 1))
+    if field == "ret_pct":
+        total["ret_pct"] += 25  # Counts and shape agree, but the return does not.
+    elif field == "trades":
         total["trades"] += 1  # Shape remains valid.
     else:
         total["profitable"] = (total["profitable"] + 1) % 4

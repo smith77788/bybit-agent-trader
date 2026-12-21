@@ -121,9 +121,16 @@ function walkReport(w){
     return unavailable();
 
   // evaluation.greater(return, 0) treats positive noise through 1e-10 as breakeven.
-  // Both aggregate counts must agree with the stored windows.
-  if(!stats.every(k=>w.totals[k].profitable===windows.filter(f=>f[k].ret_pct>1e-10).length&&
-      w.totals[k].trades===windows.reduce((n,f)=>n+f[k].trades,0)))
+  // Counts and compounded return must agree with the stored windows.
+  if(!stats.every(k=>{
+    const total=w.totals[k];
+    // Match evaluation._aggregate: a wiped-out period cannot recover.
+    const factor=windows.reduce((n,f)=>n*Math.max(0,1+f[k].ret_pct/100),1);
+    const expected=100*(factor-1);
+    return total.profitable===windows.filter(f=>f[k].ret_pct>1e-10).length&&
+      total.trades===windows.reduce((n,f)=>n+f[k].trades,0)&&
+      Number.isFinite(expected)&&Math.abs(total.ret_pct-expected)<=Math.max(1e-8,Math.abs(expected)*1e-12);
+  }))
     return unavailable();
 
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";

@@ -135,9 +135,16 @@ function walkReport(w){
   const totalsMatch=windows.every(({forecast:f})=>count(f?.calls)&&count(f?.hits)&&f.hits<=f.calls)&&
     windows.reduce((n,f)=>n+f.forecast.calls,0)===w.calls&&
     windows.reduce((n,f)=>n+f.forecast.hits,0)===w.hits;
+  // The backend divides the sum of per-window squared errors by the number
+  // of forecasts. Allow only floating-point transport/summation noise.
+  const scoreMatches=totalsMatch&&w.calls>0&&windows.every(({forecast:f})=>
+    Number.isFinite(f.squared_error)&&f.squared_error>=0&&f.squared_error<=f.calls)&&
+    Math.abs(windows.reduce((n,f)=>n+f.forecast.squared_error,0)/w.calls-w.brier)<=1e-12;
   const forecastDetail=!totalsMatch ? '<p>Итог по прогнозам не подтверждён данными периодов.</p>' :
     !w.calls ? '<p>В этих периодах не было прогнозов.</p>' :
-      line("Достигли цели",w.hits+" из "+w.calls)+line("Оценка Брайера",num(w.brier,3));
+      line("Достигли цели",w.hits+" из "+w.calls)+
+      (scoreMatches ? line("Оценка Брайера",num(w.brier,3)) :
+        '<p>Оценка точности не подтверждена данными периодов.</p>');
   return `<div class="panel walk">
     <div class="row"><h3>Проверка по периодам</h3><small>3 окна</small></div>
     <p>${summary}</p>

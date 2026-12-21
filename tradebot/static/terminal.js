@@ -2336,11 +2336,16 @@ $("experiment").onclick = async () => {
     // retiring the in-flight write or allowing a second run.
     if (labReportVisible(symbol)) $("result").innerHTML = empty(LAB_STALLED_RUN);
   }, LAB_RUN_TIMEOUT_MS);
+  let wrongTimeframe = false;
   try {
     const reading = await api("lab", {symbol: pair}, {
       current: () => !labRunOverdue && current(), signal: controller.signal,
     });
     if (!validLabReport(reading) || reading.symbol !== pair) throw Error("Некорректный отчёт");
+    // The server chooses its current interval, which may change after the
+    // last account snapshot. A report for that interval is not the requested one.
+    wrongTimeframe = interval !== null && reading.report.interval !== interval;
+    if (wrongTimeframe) throw Error("Отчёт за другой таймфрейм");
     if (current()) showLabReport(reading, pair);
   } catch (error) {
     // The history lock rejects this exact conflict before dispatch. Any other
@@ -2354,7 +2359,9 @@ $("experiment").onclick = async () => {
     // Keep the next user action read-only until a meaningful response is received.
     if (!terminalLocked) {
       labNeedsRead = {pair, proof, interval};
-      if (current()) labReadRetry($("result"), "Результат запуска неизвестен. Расчёт мог продолжиться.",
+      if (current()) labReadRetry($("result"), wrongTimeframe
+        ? "Ответ относится к другому таймфрейму. Результат за исходный таймфрейм не подтверждён."
+        : "Результат запуска неизвестен. Расчёт мог продолжиться.",
         "Прочитать сохранённый отчёт", current);
     }
   } finally {

@@ -152,7 +152,14 @@ function walkReport(w){
 function showExperiments(data){
   const items=[data,...(Array.isArray(data.previous)?data.previous.filter(x=>x?.symbol===data.symbol&&validLabReport(x)):[])], root=$("labHistory");
   root.hidden=items.length<2;
-  root.innerHTML=items.map((x,i)=>`<button class="tag" data-report="${i}">${i?date(x.ts):"Последний"}</button>`).join("");
+  root.innerHTML=items.map((x,i)=>{
+    // More than one report can have the same timestamp; the ordinal stays unique.
+    const stamp=i?new Date(x.ts*1000).toLocaleString("ru-RU",{
+      day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"
+    }):"";
+    const label=i?`№${i+1} · ${stamp}`:"Последний";
+    return `<button class="tag" data-report="${i}">${esc(label)}</button>`;
+  }).join("");
   function show(i){select("data-report",String(i));report(items[i]);}
   root.querySelectorAll("button").forEach((b,i)=>b.onclick=()=>show(i));
   show(0);

@@ -18,6 +18,7 @@ async def test_history_keeps_pair_and_interval_scope(tmp_path: Path, width: int)
     from test_terminal import header, terminal_app
 
     app, engine, _ = terminal_app(tmp_path)
+    engine.s.interval = "15"
     def saved(pair, interval, token):
         item = reading(pair)
         item["report"].update(interval=interval, summary=f"fixture\n{token}\n")
@@ -65,6 +66,7 @@ async def test_history_keeps_pair_and_interval_scope(tmp_path: Path, width: int)
             await page.locator("#labResearch > summary").click()
             result = page.locator("#result")
             history = page.locator("#labHistory")
+            await playwright.expect(page.locator("#labInterval")).to_contain_text("15м")
             await playwright.expect(result).to_contain_text("HEAD_INTERVAL")
             await playwright.expect(history.get_by_role("button")).to_have_count(2)
             await history.get_by_role("button").nth(1).click()

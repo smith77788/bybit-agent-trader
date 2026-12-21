@@ -1082,9 +1082,13 @@ const PAPER_CLOSE_VIEW_LIMIT = 256;
 function paperCloseKey(pair, opened) {
   return JSON.stringify([account.personal_demo === true, pair, opened]);
 }
+function paperCloseReadOnlyReason(pair, opened) {
+  if (paperCloseAttemptProof !== accountProof) return "";
+  if (paperCloseAttempts.has(paperCloseKey(pair, opened))) return "attempted";
+  return paperCloseAttempts.size >= PAPER_CLOSE_VIEW_LIMIT ? "capacity" : "";
+}
 function paperCloseReadOnly(pair, opened) {
-  return paperCloseAttemptProof === accountProof &&
-    (paperCloseAttempts.size >= PAPER_CLOSE_VIEW_LIMIT || paperCloseAttempts.has(paperCloseKey(pair, opened)));
+  return Boolean(paperCloseReadOnlyReason(pair, opened));
 }
 function refreshPaperClosePanel() {
   if (tab === "trade" && tool === "positions") renderTool();
@@ -1113,8 +1117,13 @@ function positions() {
         ? (paperCloseReadOnly(p.symbol, p.opened) ? ' disabled' : ' data-paper-opened="' + p.opened + '"')
         : ' disabled title="Обновите позиции"')
       : ""}>Закрыть по рынку</button>
-    ${account.mode === "paper" && Number.isSafeInteger(p.opened) && paperCloseReadOnly(p.symbol, p.opened)
-      ? '<p class="muted">Повтор закрытия недоступен. Проверьте позиции и историю.</p>' : ""}
+    ${account.mode === "paper" && Number.isSafeInteger(p.opened) && p.opened >= 0
+      ? paperCloseReadOnlyReason(p.symbol, p.opened) === "attempted"
+        ? '<p class="muted">Повтор закрытия недоступен. Проверьте позиции и историю.</p>'
+        : paperCloseReadOnlyReason(p.symbol, p.opened) === "capacity"
+          ? '<p class="muted">В этом сеансе достигнут предел попыток. Закрытие из этого окна недоступно.</p>'
+          : ""
+      : ""}
   </div>`,
       )
       .join("") || empty("Нет открытых позиций")

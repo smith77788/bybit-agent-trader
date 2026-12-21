@@ -1349,14 +1349,16 @@ function report({ report: r, symbol: s, ts }) {
     $("result").innerHTML = empty("Здесь появится результат первого исследования");
     return;
   }
-  const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
+  const row = (label, x) => x.trades > 0
+    ? line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct))
+    : line(label, "Нет сделок");
   $("result").innerHTML = walkReport(r.walk)+`<div class="panel">
     <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${date(ts)}</small></div>
     <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
     <div>${row("Базовая стратегия", r.baseline)}
     ${r.check ? row("Выбранный вариант", r.check) + row("Расходы ×2", r.stress) : ""}</div>
     ${
-      r.check
+      r.check?.trades > 0
         ? facts([
             ["Винрейт", pct(r.check.winrate * 100).replace("+", "")],
             ["Просадка", pct(r.check.max_dd_pct).replace("+", "")],

@@ -1,4 +1,4 @@
-"""Saved Paper reports cannot contradict their own profitable-window count."""
+"""Saved Paper reports cannot contradict their own window counts."""
 import json
 import os
 import shutil
@@ -13,10 +13,11 @@ from tradebot import research
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["profitable", "trades"])
 @pytest.mark.parametrize("width,strategy", [
     (320, "base"), (390, "filtered"), (430, "stress"), (1280, "trend_stress"),
 ])
-async def test_inconsistent_profit_windows_hide_only_optional_breakdown(tmp_path, width, strategy):
+async def test_inconsistent_window_counts_hide_only_optional_breakdown(tmp_path, width, strategy, field):
     pw_api = pytest.importorskip("playwright.async_api")
     chrome = os.getenv("CHROME_BIN") or shutil.which("chromium")
     if not chrome:
@@ -32,7 +33,11 @@ async def test_inconsistent_profit_windows_hide_only_optional_breakdown(tmp_path
     walk = bad["report"]["walk"]
     total = walk["totals"][strategy]
     assert total["profitable"] == sum(window[strategy]["ret_pct"] > 1e-10 for window in walk["windows"])
-    total["profitable"] = (total["profitable"] + 1) % 4  # Shape remains valid.
+    assert total["trades"] == sum(window[strategy]["trades"] for window in walk["windows"])
+    if field == "trades":
+        total["trades"] += 1  # Shape remains valid.
+    else:
+        total["profitable"] = (total["profitable"] + 1) % 4
 
     async with TestServer(app) as server, pw_api.async_playwright() as pw:
         base = str(server.make_url("/"))

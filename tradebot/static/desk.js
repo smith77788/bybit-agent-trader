@@ -121,8 +121,9 @@ function walkReport(w){
     return unavailable();
 
   // evaluation.greater(return, 0) treats positive noise through 1e-10 as breakeven.
-  // A count inconsistent with the stored windows is not a verified breakdown.
-  if(!stats.every(k=>w.totals[k].profitable===windows.filter(f=>f[k].ret_pct>1e-10).length))
+  // Both aggregate counts must agree with the stored windows.
+  if(!stats.every(k=>w.totals[k].profitable===windows.filter(f=>f[k].ret_pct>1e-10).length&&
+      w.totals[k].trades===windows.reduce((n,f)=>n+f[k].trades,0)))
     return unavailable();
 
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";

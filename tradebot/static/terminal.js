@@ -1661,7 +1661,7 @@ function autopilotCycleSummary(session) {
     ["cycle_limit", "Достигнут лимит циклов"], ["session_mismatch", "Конфигурация сессии изменилась"],
     ["invalid_config", "Сессия не настроена"], ["not_configured", "Сессия ещё не создана"],
   ]);
-  const label = labels.get(session.status) || "Состояние не подтверждено";
+  let label = labels.get(session.status) || "Состояние не подтверждено";
   if (["not_configured", "invalid_config"].includes(session.status) && paperCycleEmptyEnvelope(session))
     return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
   if (!paperCycleHistoryValid(session))
@@ -1671,6 +1671,18 @@ function autopilotCycleSummary(session) {
   const closed = good.filter(c => c.state === "closed");
   const recorded = closed.filter(c => Number.isFinite(c.pnl));
   const total = recorded.reduce((sum, c) => sum + c.pnl, 0);
+  // Match the server ledger's monetary evidence, without changing admission.
+  // A reported terminal flag alone cannot certify a partial or conflicting result.
+  if (["goal_reached", "loss_limit", "risk_exhausted"].includes(session.status)) {
+    const complete = recorded.length === closed.length && Number.isFinite(total);
+    const limit = -session.spec.loss_limit + 1e-9;
+    const losses = session.status === "risk_exhausted"
+      ? recorded.reduce((sum, c) => sum + Math.min(c.pnl, 0), 0) : total;
+    const supported = session.status === "goal_reached"
+      ? total >= session.spec.goal_profit
+      : Number.isFinite(losses) && losses <= limit;
+    if (!complete || !supported) label = "Итог по лимиту не подтверждён";
+  }
   const amount = v => (v > 0 ? "+" : "") + v.toFixed(2) + " USDT";
   // A close can be visible before its receipt is complete. A subtotal is
   // not the session result, and a session with no recorded result is not flat.

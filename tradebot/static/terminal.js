@@ -1728,7 +1728,11 @@ function bindAutopilotCycleForm(target, status) {
       invalidateAutopilotStatus();
       target.replaceChildren();
       $("autopilotRefresh").disabled = false;
-      if (tg?.initData && paperAutopilotView()) void loadAutopilotStatus(true);
+      if (tg?.initData && foregroundAutopilotView()) {
+        // A replacement proof needs its own account snapshot before status or input.
+        if (paperAutopilotView()) void loadAutopilotStatus(true);
+        else void loadState();
+      }
       return;
     }
     const samePaper = () => proof && proof === tg?.initData && paperAutopilotView();

@@ -1097,8 +1097,15 @@ function positions() {
   if (hiddenMoney) return empty("Показ сумм выключен во вкладке «Активы»");
   return (
     account.positions
-      .map(
-        (p) => `<div class="position">
+      .map((p) => {
+        const paper = account.mode === "paper";
+        const identified = Number.isSafeInteger(p.opened) && p.opened >= 0;
+        const locked = paper && identified && paperCloseReadOnly(p.symbol, p.opened);
+        const attempted = locked && paperCloseAttempts.has(paperCloseKey(p.symbol, p.opened));
+        const closeHint = !paper ? "" : !identified ? "Не удалось подтвердить позицию. Обновите данные." :
+          attempted ? "Повтор закрытия недоступен. Проверьте позиции и историю." :
+          locked ? "Достигнут лимит проверок закрытия в этом окне. Новые закрытия здесь недоступны." : "";
+        return `<div class="position">
     <div class="row"><button data-symbol="${esc(p.symbol)}">${coin(p.symbol)}${esc(p.symbol)}</button>
       <span class="badge ${p.side === "Buy" ? "green" : "red"}">${p.side === "Buy" ? "Лонг" : "Шорт"}</span>
       <b class="${tone(p.unrealized)}">${signed(p.unrealized)} USDT</b></div>
@@ -1108,15 +1115,12 @@ function positions() {
       ["Стоп", px(p.stop)],
       ["Цель", p.take_profit ? px(p.take_profit) : "—"],
     ])}
-    <button class="secondary" data-close="${esc(p.symbol)}"${account.mode === "paper"
-      ? (Number.isSafeInteger(p.opened) && p.opened >= 0
-        ? (paperCloseReadOnly(p.symbol, p.opened) ? ' disabled' : ' data-paper-opened="' + p.opened + '"')
-        : ' disabled title="Обновите позиции"')
+    <button class="secondary" data-close="${esc(p.symbol)}"${paper
+      ? (identified && !locked ? ' data-paper-opened="' + p.opened + '"' : " disabled")
       : ""}>Закрыть по рынку</button>
-    ${account.mode === "paper" && Number.isSafeInteger(p.opened) && paperCloseReadOnly(p.symbol, p.opened)
-      ? '<p class="muted">Повтор закрытия недоступен. Проверьте позиции и историю.</p>' : ""}
-  </div>`,
-      )
+    ${closeHint ? '<p class="muted">' + closeHint + '</p>' : ""}
+  </div>`;
+      })
       .join("") || empty("Нет открытых позиций")
   );
 }

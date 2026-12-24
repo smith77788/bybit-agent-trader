@@ -1082,9 +1082,13 @@ const PAPER_CLOSE_VIEW_LIMIT = 256;
 function paperCloseKey(pair, opened) {
   return JSON.stringify([account.personal_demo === true, pair, opened]);
 }
+function paperCloseReadOnlyReason(pair, opened) {
+  if (paperCloseAttemptProof !== accountProof) return "";
+  if (paperCloseAttempts.has(paperCloseKey(pair, opened))) return "attempted";
+  return paperCloseAttempts.size >= PAPER_CLOSE_VIEW_LIMIT ? "capacity" : "";
+}
 function paperCloseReadOnly(pair, opened) {
-  return paperCloseAttemptProof === accountProof &&
-    (paperCloseAttempts.size >= PAPER_CLOSE_VIEW_LIMIT || paperCloseAttempts.has(paperCloseKey(pair, opened)));
+  return Boolean(paperCloseReadOnlyReason(pair, opened));
 }
 function refreshPaperClosePanel() {
   if (tab === "trade" && tool === "positions") renderTool();
@@ -1097,8 +1101,15 @@ function positions() {
   if (hiddenMoney) return empty("Показ сумм выключен во вкладке «Активы»");
   return (
     account.positions
-      .map(
-        (p) => `<div class="position">
+      .map((p) => {
+        const paper = account.mode === "paper";
+        const identified = Number.isSafeInteger(p.opened) && p.opened >= 0;
+        const locked = paper && identified && paperCloseReadOnly(p.symbol, p.opened);
+        const attempted = locked && paperCloseAttempts.has(paperCloseKey(p.symbol, p.opened));
+        const closeHint = !paper ? "" : !identified ? "Не удалось подтвердить позицию. Обновите данные." :
+          attempted ? "Повтор закрытия недоступен. Проверьте позиции и историю." :
+          locked ? "Достигнут лимит проверок закрытия в этом окне. Новые закрытия здесь недоступны." : "";
+        return `<div class="position">
     <div class="row"><button data-symbol="${esc(p.symbol)}">${coin(p.symbol)}${esc(p.symbol)}</button>
       <span class="badge ${p.side === "Buy" ? "green" : "red"}">${p.side === "Buy" ? "Лонг" : "Шорт"}</span>
       <b class="${tone(p.unrealized)}">${signed(p.unrealized)} USDT</b></div>
@@ -1108,15 +1119,12 @@ function positions() {
       ["Стоп", px(p.stop)],
       ["Цель", p.take_profit ? px(p.take_profit) : "—"],
     ])}
-    <button class="secondary" data-close="${esc(p.symbol)}"${account.mode === "paper"
-      ? (Number.isSafeInteger(p.opened) && p.opened >= 0
-        ? (paperCloseReadOnly(p.symbol, p.opened) ? ' disabled' : ' data-paper-opened="' + p.opened + '"')
-        : ' disabled title="Обновите позиции"')
+    <button class="secondary" data-close="${esc(p.symbol)}"${paper
+      ? (identified && !locked ? ' data-paper-opened="' + p.opened + '"' : " disabled")
       : ""}>Закрыть по рынку</button>
-    ${account.mode === "paper" && Number.isSafeInteger(p.opened) && paperCloseReadOnly(p.symbol, p.opened)
-      ? '<p class="muted">Повтор закрытия недоступен. Проверьте позиции и историю.</p>' : ""}
-  </div>`,
-      )
+    ${closeHint ? '<p class="muted">' + closeHint + '</p>' : ""}
+  </div>`;
+      })
       .join("") || empty("Нет открытых позиций")
   );
 }
@@ -1661,7 +1669,7 @@ function autopilotCycleSummary(session) {
     ["cycle_limit", "Достигнут лимит циклов"], ["session_mismatch", "Конфигурация сессии изменилась"],
     ["invalid_config", "Сессия не настроена"], ["not_configured", "Сессия ещё не создана"],
   ]);
-  const label = labels.get(session.status) || "Состояние не подтверждено";
+  let label = labels.get(session.status) || "Состояние не подтверждено";
   if (["not_configured", "invalid_config"].includes(session.status) && paperCycleEmptyEnvelope(session))
     return `<p class="muted">Демо-циклы: ${esc(label)}</p>`;
   if (!paperCycleHistoryValid(session))
@@ -1671,6 +1679,19 @@ function autopilotCycleSummary(session) {
   const closed = good.filter(c => c.state === "closed");
   const recorded = closed.filter(c => Number.isFinite(c.pnl));
   const total = recorded.reduce((sum, c) => sum + c.pnl, 0);
+  // Match the server ledger's monetary evidence, without changing admission.
+  // A reported terminal flag alone cannot certify a partial or conflicting result.
+  if (["goal_reached", "loss_limit", "risk_exhausted"].includes(session.status)) {
+    const complete = recorded.length === closed.length && Number.isFinite(total);
+    const limit = -session.spec.loss_limit + 1e-9;
+    const losses = session.status === "risk_exhausted"
+      ? recorded.reduce((sum, c) => sum + Math.min(c.pnl, 0), 0) : total;
+    const supported = session.status === "goal_reached"
+      ? total >= session.spec.goal_profit
+      : Number.isFinite(losses) && losses <= limit &&
+        (session.status !== "risk_exhausted" || (total < session.spec.goal_profit && total > limit));
+    if (!complete || !supported) label = "Итог по лимиту не подтверждён";
+  }
   const amount = v => (v > 0 ? "+" : "") + v.toFixed(2) + " USDT";
   // A close can be visible before its receipt is complete. A subtotal is
   // not the session result, and a session with no recorded result is not flat.
@@ -1728,7 +1749,11 @@ function bindAutopilotCycleForm(target, status) {
       invalidateAutopilotStatus();
       target.replaceChildren();
       $("autopilotRefresh").disabled = false;
-      if (tg?.initData && paperAutopilotView()) void loadAutopilotStatus(true);
+      if (tg?.initData && foregroundAutopilotView()) {
+        // A replacement proof needs its own account snapshot before status or input.
+        if (paperAutopilotView()) void loadAutopilotStatus(true);
+        else void loadState();
+      }
       return;
     }
     const samePaper = () => proof && proof === tg?.initData && paperAutopilotView();

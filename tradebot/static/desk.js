@@ -117,7 +117,9 @@ function walkReport(w){
           count(t.trades)&&count(t.profitable)&&t.profitable<=windows.length;
       })||
       !windows.every((f,i)=>stamp(f?.start)&&stamp(f.end)&&f.start<=f.end&&
-        (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades))))
+        (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades)))||
+      // The backend counts completed simulated trades across these exact windows.
+      !stats.every(k=>windows.reduce((n,f)=>n+f[k].trades,0)===w.totals[k].trades))
     return unavailable();
 
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";
@@ -132,6 +134,19 @@ function walkReport(w){
     return `<div class="strategyRow"><div><b><i class="${k}"></i>${benches[k]}</b><small>${x.trades} сделок · в плюс ${x.profitable} из 3</small></div>
       <span>${x.trades?num(x.max_window_dd)+"%":"—"}</span><b class="${tone(x.ret_pct)}">${x.trades?pct(x.ret_pct):"—"}</b></div>`;
   }).join("");
+  const totalsMatch=windows.every(({forecast:f})=>count(f?.calls)&&count(f?.hits)&&f.hits<=f.calls)&&
+    windows.reduce((n,f)=>n+f.forecast.calls,0)===w.calls&&
+    windows.reduce((n,f)=>n+f.forecast.hits,0)===w.hits;
+  // The backend divides the sum of per-window squared errors by the number
+  // of forecasts. Allow only floating-point transport/summation noise.
+  const scoreMatches=totalsMatch&&w.calls>0&&windows.every(({forecast:f})=>
+    Number.isFinite(f.squared_error)&&f.squared_error>=0&&f.squared_error<=f.calls)&&
+    Math.abs(windows.reduce((n,f)=>n+f.forecast.squared_error,0)/w.calls-w.brier)<=1e-12;
+  const forecastDetail=!totalsMatch ? '<p>Итог по прогнозам не подтверждён данными периодов.</p>' :
+    !w.calls ? '<p>В этих периодах не было прогнозов.</p>' :
+      line("Достигли цели",w.hits+" из "+w.calls)+
+      (scoreMatches ? line("Оценка Брайера",num(w.brier,3)) :
+        '<p>Оценка точности не подтверждена данными периодов.</p>');
   return `<div class="panel walk">
     <div class="row"><h3>Проверка по периодам</h3><small>3 окна</small></div>
     <p>${summary}</p>
@@ -145,14 +160,24 @@ function walkReport(w){
        <p>Перед каждым периодом фильтры отбираются заново. Пропускаем ${w.embargo} свечей между отбором и проверкой. Прогон начинается без позиций.</p>
     </details>
     <details><summary>Точность прогноза первой цели</summary>
-       ${line("Достигли цели",w.hits+" из "+w.calls)}${line("Оценка Брайера",num(w.brier,3))}
+       ${forecastDetail}
        <p>Как часто первая цель достигнута раньше стопа за ${w.horizon} свечи. Прогноз строится на частоте прошлых сигналов базовой стратегии. Чем ближе ошибка к нулю, тем лучше. Это отдельная проверка, прибыль сделок учитывается выше.</p>
     </details></div>`;
 }
 function showExperiments(data){
-  const items=[data,...(Array.isArray(data.previous)?data.previous.filter(x=>x?.symbol===data.symbol&&validLabReport(x)):[])], root=$("labHistory");
+  // Saved history is scoped to the pair and interval of the current report.
+  const previous=Array.isArray(data.previous)?data.previous.filter(x=>
+    data.report&&x?.symbol===data.symbol&&x?.report?.interval===data.report.interval&&validLabReport(x)):[];
+  const items=[data,...previous], root=$("labHistory");
   root.hidden=items.length<2;
-  root.innerHTML=items.map((x,i)=>`<button class="tag" data-report="${i}">${i?date(x.ts):"Последний"}</button>`).join("");
+  root.innerHTML=items.map((x,i)=>{
+    // More than one report can have the same timestamp; the ordinal stays unique.
+    const stamp=i?new Date(x.ts*1000).toLocaleString("ru-RU",{
+      day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"
+    }):"";
+    const label=i?`№${i+1} · ${stamp}`:"Последний";
+    return `<button class="tag" data-report="${i}">${esc(label)}</button>`;
+  }).join("");
   function show(i){select("data-report",String(i));report(items[i]);}
   root.querySelectorAll("button").forEach((b,i)=>b.onclick=()=>show(i));
   show(0);

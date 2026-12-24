@@ -15,6 +15,7 @@ from tradebot import research
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width,damage", [
     (320, "hits"), (390, "baseline"), (430, "overlap"), (1280, "unknown_required"),
+    (320, "base_total"), (390, "trend_total"), (430, "stress_total"), (1280, "filtered_total"),
 ])
 async def test_inconsistent_walk_report_keeps_core_and_renders_valid_recovery(tmp_path, width, damage):
     pw_api = pytest.importorskip("playwright.async_api")
@@ -36,6 +37,8 @@ async def test_inconsistent_walk_report_keeps_core_and_renders_valid_recovery(tm
         walk["passes"] = ["base"]
     elif damage == "overlap":
         walk["windows"][1]["start"] = walk["windows"][0]["end"]
+    elif damage.endswith("_total"):
+        walk["totals"][damage.removesuffix("_total")]["trades"] += 1
     else:
         bad["report"]["walk"] = {"windows": []}
 

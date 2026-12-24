@@ -13,7 +13,8 @@ from test_agent_webapp import make_init_data
 from test_terminal import terminal_app
 
 
-async def scenario(width, lose_proof):
+async def scenario(width, proof_case):
+    lose_proof = proof_case == "lost"
     old = make_init_data("test-local", 42, age=1)
     new = make_init_data("test-local", 42)
     assert old != new
@@ -22,9 +23,17 @@ async def scenario(width, lose_proof):
         async with TestServer(app) as server, async_playwright() as pw:
             url = str(server.make_url("/"))
             browser = await pw.chromium.launch(executable_path=os.environ.get("CHROME_BIN"))
-            page = await browser.new_page(viewport={"width": width, "height": 830}, is_mobile=True)
+            page = await browser.new_page(viewport={"width": width, "height": 830}, is_mobile=width < 600)
             reads, posts, errors = [], [], []
             posted = asyncio.Event()
+            replacement_requested = asyncio.Event()
+            allow_replacement = asyncio.Event()
+            await page.add_init_script("""(() => {
+                const real = window.setInterval;
+                window.setInterval = (fn, ms, ...args) =>
+                    ms === 2000 && fn?.name === 'refresh'
+                    ? 0 : real.call(window, fn, ms, ...args);
+            })()""")
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             async def route(r):
@@ -34,8 +43,13 @@ async def scenario(width, lose_proof):
                         "window.Telegram={WebApp:{ready(){},expand(){},initData:" + json.dumps(old) + "}}")
                 if not req.url.startswith(url):
                     return await r.abort()
+                proof = (await req.all_headers()).get("x-init-data")
+                if req.url.endswith("/api/state") and proof == new:
+                    replacement_requested.set()
+                    await allow_replacement.wait()
+                    if proof_case == "denied":
+                        return await r.fulfill(status=403, json={"error": "нет доступа"})
                 if req.url.endswith("/api/autopilot"):
-                    proof = (await req.all_headers()).get("x-init-data")
                     if req.method == "POST":
                         posts.append((proof, req.post_data_json))
                         posted.set()
@@ -72,6 +86,19 @@ async def scenario(width, lose_proof):
                     assert stale_form_removed
                     assert reads and all(proof == old for proof in reads)
                 else:
+                    # No background poll can mask a missing explicit account refresh.
+                    try:
+                        await asyncio.wait_for(replacement_requested.wait(), 3)
+                    except TimeoutError:
+                        pytest.fail("stale form did not request the replacement account snapshot")
+                    assert stale_form_removed
+                    await expect(form).to_have_count(0)
+                    assert new not in reads and posts == []
+                    allow_replacement.set()
+                    if proof_case == "denied":
+                        await expect(page.locator("#gate")).to_be_visible()
+                        assert not posts and new not in reads and not errors
+                        return
                     await expect(summary).to_be_visible()
                     assert new in reads
                     await summary.click()
@@ -85,12 +112,13 @@ async def scenario(width, lose_proof):
                     assert set(posts[0][1]) == {"create_cycle"}
                 assert not errors, errors
             finally:
+                allow_replacement.set()
                 await browser.close()
 
 
-@pytest.mark.parametrize("width", [320, 390])
-@pytest.mark.parametrize("lose_proof", [False, True])
-def test_retired_paper_cycle_form_does_not_submit(width, lose_proof):
+@pytest.mark.parametrize("width", [320, 390, 430, 1280])
+@pytest.mark.parametrize("proof_case", ["rotated", "lost", "denied"])
+def test_retired_paper_cycle_form_does_not_submit(width, proof_case):
     if not os.environ.get("CHROME_BIN"):
         pytest.skip("provide the configured Chromium executable")
-    asyncio.run(scenario(width, lose_proof))
+    asyncio.run(scenario(width, proof_case))

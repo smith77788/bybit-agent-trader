@@ -72,6 +72,25 @@ async def test_terminal_count_requires_matching_ledger(width, tmp_path: Path):
                 await expect(title).to_have_count(0)
                 await expect(page.locator("#autopilotToggle")).to_be_disabled()
                 await page.evaluate("oldCycleForm.dispatchEvent(new Event('submit',{cancelable:true}))")
+            for declared, amounts, expected in (
+                ("goal_reached", [1], "Итог по лимиту не подтверждён"),
+                ("goal_reached", [None], "Итог по лимиту не подтверждён"),
+                ("loss_limit", [1], "Итог по лимиту не подтверждён"),
+                ("risk_exhausted", [4, -1], "Итог по лимиту не подтверждён"),
+                ("risk_exhausted", [-2], "Итог по лимиту не подтверждён"),
+                ("risk_exhausted", [12, -2], "Итог по лимиту не подтверждён"),
+                ("goal_reached", [10], "Цель достигнута"),
+                ("loss_limit", [-2], "Достигнут лимит убытка"),
+                ("risk_exhausted", [4, -2], "Бюджет риска исчерпан"),
+            ):
+                ledger = status_for(len(amounts))
+                for row, pnl in zip(ledger["cycles"], amounts, strict=True):
+                    row["pnl"] = pnl
+                receipt = {**ledger, "status": declared}
+                await page.evaluate("loadAutopilotStatus()")
+                await expect(tab).to_contain_text(expected)
+                await expect(tab).to_contain_text(f"Закрыто: {len(amounts)} / 2")
+                await expect(page.locator("#autopilotToggle")).to_be_disabled()
             confirmed = status_for(0)
             assert confirmed["status"] == "ready"
             for field, invalid in (

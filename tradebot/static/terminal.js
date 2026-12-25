@@ -449,7 +449,8 @@ function navigation(next, preserveScroll = false) {
   if (tab === "desk") showDesk(deskTab);
   if (tab === "lab") {
     $("labSymbol").innerHTML = pair(symbol);
-    updateLabIntervalLabel(account.interval);
+    syncLabResearchControls();
+    if (accountProjectionCurrent()) updateLabIntervalLabel(account.interval);
     if ($("labResearch").open) refreshLabReport();
     else if (account.personal_demo) $("labResearch").open=true;
     $("autopilotData").replaceChildren();
@@ -503,7 +504,10 @@ function retireStaleAccountProjection() {
   if (!account || accountProjectionCurrent()) return;
   renderAccount();
   if (tool === "positions") renderTool();
-  if (tab === "lab") retireStaleLabReportProjection(tg?.initData || null);
+  if (tab === "lab") {
+    retireStaleLabReportProjection(tg?.initData || null);
+    syncLabResearchControls();
+  }
   const statusProof = autopilotStatusProof || autopilotStopProof;
   if (tab === "lab" && statusProof && statusProof !== tg?.initData) {
     // Do not leave prior signed status or cycle history visible while the
@@ -564,6 +568,7 @@ async function loadState() {
     if (!usable()) return;
     if (!Object.prototype.hasOwnProperty.call(modes, snapshot.mode) || !Array.isArray(snapshot.symbols))
       throw Error("Не получено состояние счёта");
+    const replacedAccountProof = accountProof !== proof;
     account = snapshot;
     accountProof = proof;
     if (paperCloseAttemptProof !== proof) {
@@ -592,9 +597,10 @@ async function loadState() {
     if (tab === "account") renderAccount();
     if (tab === "desk" && deskTab === "chat" && !sending) renderAgent();
     if (tab === "lab") {
-      if (updateLabIntervalLabel(account.interval)) {
-        // The saved-report route filters against the server timeframe.
-        // An older response (or its denial) must not survive this change.
+      syncLabResearchControls();
+      if (updateLabIntervalLabel(account.interval) || (replacedAccountProof && labRunningPair === null)) {
+        // Resume the read after a replacement snapshot even if a reservation
+        // settled while it was pending and still needs to be reconciled.
         retireLabReport();
         refreshLabReport();
       }
@@ -1390,7 +1396,7 @@ let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilo
 let autopilotWriteOverdue = false;
 let autopilotPageSuspended = false;
 let autopilotStatusProof = null, autopilotStopProof = null, autopilotStatusObserved = null;
-let autopilotCycleReading = null;
+let autopilotCycleReading = null, autopilotCycleDraft = null;
 function autopilotControlIntent() {
   if (!paperAutopilotControlView() || !tg?.initData) return null;
   if (autopilotStatusProof === tg.initData && autopilotStatus?.paper_control === true)
@@ -1624,12 +1630,36 @@ function rememberOpenPaperCycles(target, proof) {
       .map(row => row.dataset.paperCycleRow)}
     : null;
 }
+function autopilotDraftScope(status) {
+  const {status: phase, spec} = status?.cycle_session || {};
+  return JSON.stringify([phase, spec?.id, spec?.deadline, spec?.goal_profit, spec?.loss_limit, spec?.max_cycles]);
+}
+function hasEditedAutopilotDraft(details) {
+  return details && [...details.querySelectorAll("input[name]")].some(input => input.value !== input.defaultValue);
+}
+function rememberAutopilotDraft(target, proof) {
+  // Keep only unsent values; the controls themselves disappear while status is unknown.
+  const details = target.querySelector("[data-autopilot-cycle-details]");
+  const form = details?.querySelector("form");
+  if (!form || !(details.open || hasEditedAutopilotDraft(details)) ||
+      !proof || autopilotStatusProof !== proof || cycleCreatePending || autopilotSaving) return;
+  autopilotCycleDraft = {proof, scope: autopilotDraftScope(autopilotStatus), open: details.open,
+    values: Object.fromEntries(new FormData(form))};
+}
+function restoreAutopilotDraft(details, status, proof) {
+  const draft = autopilotCycleDraft;
+  autopilotCycleDraft = null;
+  if (!draft || !details || draft.proof !== proof || draft.scope !== autopilotDraftScope(status)) return;
+  for (const input of details.querySelectorAll("input[name]"))
+    if (Object.prototype.hasOwnProperty.call(draft.values, input.name)) input.value = draft.values[input.name];
+  details.open = draft.open;
+}
 function invalidateAutopilotStatus(keepStop = false, keepReading = false) {
   autopilotView++;
   abortAutopilotRead();
   autopilotStatus = autopilotStatusProof = autopilotStatusObserved = null;
   if (!keepStop) autopilotStopProof = null;
-  if (!keepReading) autopilotCycleReading = null;
+  if (!keepReading) autopilotCycleReading = autopilotCycleDraft = null;
   renderAutopilotDetails(null);
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
@@ -1800,14 +1830,17 @@ function bindAutopilotCycleForm(target, status) {
     } finally {
       clearTimeout(deadline);
       const refresh = paperAutopilotControlView();
-      // A status observed while the write was pending cannot admit Start.
-      // Keep a currently proven Stop available while confirming fresh state.
-      if (refresh) {
-        invalidateAutopilotStatus(true);
-        target.replaceChildren();
-      }
+      // The old transport settled. New controls still require a fresh signed
+      // read, but the currently verified *other* proof may have unsent edits.
       cycleCreatePending = null;
-      if (refresh) void loadAutopilotStatus();
+      if (refresh) {
+        const currentProof = tg?.initData;
+        const differentProof = !!currentProof && currentProof !== proof;
+        if (differentProof) rememberAutopilotDraft(target, currentProof);
+        invalidateAutopilotStatus(true, differentProof);
+        target.replaceChildren();
+        void loadAutopilotStatus();
+      }
     }
   };
 }
@@ -1826,14 +1859,16 @@ async function loadAutopilotStatus(manual = false) {
   if ((autopilotRequest && autopilotRequest.proof !== proof) ||
       (autopilotStatusProof && autopilotStatusProof !== proof) ||
       (autopilotStopProof && autopilotStopProof !== proof) ||
-      (autopilotCycleReading && autopilotCycleReading.proof !== proof)) {
+      (autopilotCycleReading && autopilotCycleReading.proof !== proof) ||
+      (autopilotCycleDraft && autopilotCycleDraft.proof !== proof)) {
     invalidateAutopilotStatus();
     view = autopilotView;
     target.replaceChildren();
   }
   if (account?.mode !== "paper") {
     target.textContent = "Сводка доступна только на демосчёте.";
-    if (autopilotRequest || autopilotStatus || autopilotStopProof || autopilotCycleReading) invalidateAutopilotStatus();
+    if (autopilotRequest || autopilotStatus || autopilotStopProof || autopilotCycleReading || autopilotCycleDraft)
+      invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
@@ -1848,6 +1883,7 @@ async function loadAutopilotStatus(manual = false) {
   }
   if (manual) {
     rememberOpenPaperCycles(target, proof);
+    rememberAutopilotDraft(target, proof);
     invalidateAutopilotStatus(true, true);
     view = autopilotView;
   }
@@ -1893,7 +1929,7 @@ async function loadAutopilotStatus(manual = false) {
       sessionId !== "" && autopilotStatus?.cycle_session?.spec?.id === sessionId;
     const previousCycle = autopilotStatus?.cycle_session;
     const sameCycleDraftScope = autopilotStatusProof === proof &&
-      previousCycle?.status === status.cycle_session?.status &&
+      autopilotDraftScope(autopilotStatus) === autopilotDraftScope(status) &&
       (sameCycleSession || (status.cycle_session?.status === "not_configured" &&
         sessionId == null && previousCycle?.spec?.id == null));
     const openCycles = new Set(sameCycleSession
@@ -1921,7 +1957,8 @@ async function loadAutopilotStatus(manual = false) {
     // The 10-second status poll must not wipe a demo-session form the user is filling in:
     // keep that node (open state, typed values, focus, mobile keyboard) and refresh everything around it.
     const editing = target.querySelector(":scope > details[data-autopilot-cycle-details]");
-    const hasDraft = editing && (editing.open || editing.contains(document.activeElement));
+    const hasDraft = editing && (editing.open || editing.contains(document.activeElement) ||
+      hasEditedAutopilotDraft(editing));
     const keepForm = hasDraft && sameCycleDraftScope ? editing : null;
     const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
@@ -1954,6 +1991,7 @@ async function loadAutopilotStatus(manual = false) {
       if (row.dataset.paperCycleRow === focusedCycle)
         row.querySelector("summary").focus({preventScroll:true});
     }
+    restoreAutopilotDraft(fresh, status, proof);
     bindAutopilotCycleForm(target, status);
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
       const pair = button.dataset.autopilotPair;
@@ -1973,7 +2011,10 @@ async function loadAutopilotStatus(manual = false) {
   } catch (error) {
     if (autopilotRequest === request && present()) {
       const temporary = error?.temporaryReadFailure === true;
-      if (temporary) rememberOpenPaperCycles(target, proof);
+      if (temporary) {
+        rememberOpenPaperCycles(target, proof);
+        rememberAutopilotDraft(target, proof);
+      }
       invalidateAutopilotStatus(temporary, temporary);
       view = autopilotView;
       target.textContent = autopilotControlIntent() === "stop"
@@ -2107,7 +2148,7 @@ const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
 const LAB_REPORT_READ_LIMIT = 2;
 let labReportReadsInFlight = 0;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
-let labReportProof, labRunningProof, labRunOverdue = false;
+let labReportProof, labRunningProof, labRunOverdue = false, labDisplayedInterval = null;
 const LAB_STALLED_RUN = "Результат запуска неизвестен. Новый запуск недоступен, пока предыдущий запрос не завершится.";
 function abortLabRead() {
   labRead?.abort();
@@ -2158,6 +2199,7 @@ function updateLabIntervalLabel(interval) {
   // Do not replace the read scope of a submitted or not yet reconciled
   // research run. A later signed account refresh can catch up after it settles.
   if (labRunningPair !== null || labNeedsRead !== null || !LAB_INTERVALS.has(interval)) return false;
+  labDisplayedInterval = interval;
   const label = $("labInterval"), text = period(interval) + " · до 5000 свечей";
   if (label.textContent === text) return false;
   label.textContent = text;
@@ -2230,8 +2272,21 @@ function renderLabRunWait() {
       ? "Загружаю историю и сравниваю варианты…"
       : "Выполняется проверка другой пары. Дождитесь её завершения."));
 }
+function syncLabResearchControls() {
+  // A replacement proof is not a fresh snapshot of the account settings.
+  const ready = accountProjectionCurrent();
+  if (!ready) $("labInterval").textContent = "";
+  $("experiment").disabled = !ready || labRunningPair !== null || labNeedsRead !== null;
+}
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
+  if (!accountProjectionCurrent()) {
+    retireStaleLabReportProjection(tg?.initData || null);
+    // A reserved calculation can still be busy while the new account loads.
+    if (labRunningPair !== null)
+      $("result").innerHTML = empty("Дождитесь завершения текущего запроса.");
+    return;
+  }
   if (labRunningPair !== null) {
     renderLabRunWait();
     return;
@@ -2269,6 +2324,7 @@ function labReadRetry(target, message, label, current, restoreFocus = false) {
 }
 async function lastExperiment(restoreFocus) {
   const pair = symbol, proof = tg?.initData || null;
+  const requestedInterval = labDisplayedInterval;
   if (labReportProof !== undefined && labReportProof !== proof) retireLabReport();
   const id = ++labRequest;
   const sameVisit = () => id === labRequest && labReportVisible(pair);
@@ -2316,6 +2372,15 @@ async function lastExperiment(restoreFocus) {
         "Повторить чтение", current, restoreFocus);
       return;
     }
+    // The GET follows the server's current timeframe, which can change
+    // between the signed account read and this request. Don't project that
+    // report under the timeframe this view still shows.
+    if (!emptyReading && !pending && requestedInterval !== null &&
+        reading.symbol === pair && reading.report.interval !== requestedInterval) {
+      labReadRetry(target, "Сохранённый отчёт за другой таймфрейм. Обновите чтение.",
+        "Повторить чтение", current, restoreFocus);
+      return;
+    }
     showLabReport(reading, pair);
     if (pending && pending.proof === proof && (pending.pair !== pair ||
         (!emptyLabReport(reading) && reading.symbol !== pair))) {
@@ -2341,7 +2406,7 @@ async function lastExperiment(restoreFocus) {
       note.textContent = "Сохранённый отчёт не подтверждает завершение предыдущего запуска.";
       target.prepend(note);
       labNeedsRead = null;
-      $("experiment").disabled = false;
+      syncLabResearchControls();
     }
     focusLabReadResult(target, target.querySelector("p.muted, h3, button"), restoreFocus);
   } catch {
@@ -2358,6 +2423,11 @@ async function lastExperiment(restoreFocus) {
 }
 $("experiment").onclick = async () => {
   const b = $("experiment"), pair = symbol, proof = tg?.initData;
+  if (!accountProjectionCurrent()) {
+    retireStaleLabReportProjection(proof || null);
+    syncLabResearchControls();
+    return;
+  }
   if (syncLabReportProof() || !proof || labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
   const interval = LAB_INTERVALS.has(account?.interval) ? account.interval : null;
   $("labHistory").hidden=true;
@@ -2378,11 +2448,16 @@ $("experiment").onclick = async () => {
     // show uncertainty only to the proof that started the calculation.
     renderLabRunWait();
   }, LAB_RUN_TIMEOUT_MS);
+  let wrongTimeframe = false;
   try {
     const reading = await api("lab", {symbol: pair}, {
       current: () => !labRunOverdue && current(), signal: controller.signal,
     });
     if (!validLabReport(reading) || reading.symbol !== pair) throw Error("Некорректный отчёт");
+    // The server chooses its current interval, which may change after the
+    // last account snapshot. A report for that interval is not the requested one.
+    wrongTimeframe = interval !== null && reading.report.interval !== interval;
+    if (wrongTimeframe) throw Error("Отчёт за другой таймфрейм");
     if (current()) showLabReport(reading, pair);
   } catch (error) {
     // The history lock rejects this exact conflict before dispatch. Any other
@@ -2392,11 +2467,22 @@ $("experiment").onclick = async () => {
         "Эта проверка не началась: уже идёт другой расчёт. Дождитесь его завершения.");
       return;
     }
+    // The server emits this validation error before writing any research receipt.
+    // Other 400s may be ambiguous; keep their readback guard unchanged.
+    const minBars = error?.httpStatus === 400 &&
+      /^Для \/lab нужно минимум ([1-9][0-9]{0,4}) закрытых свечей$/.exec(error.apiError || "");
+    if (minBars) {
+      if (current()) $("result").innerHTML = empty(
+        "Недостаточно закрытых свечей: нужно минимум " + minBars[1] + ". Выберите другую пару или таймфрейм.");
+      return;
+    }
     // A transport, gateway or invalid reply does not prove the calculation failed.
     // Keep the next user action read-only until a meaningful response is received.
     if (!terminalLocked) {
       labNeedsRead = {pair, proof, interval};
-      if (current()) labReadRetry($("result"), "Результат запуска неизвестен. Расчёт мог продолжиться.",
+      if (current()) labReadRetry($("result"), wrongTimeframe
+        ? "Ответ относится к другому таймфрейму. Результат за исходный таймфрейм не подтверждён."
+        : "Результат запуска неизвестен. Расчёт мог продолжиться.",
         "Прочитать сохранённый отчёт", current);
     }
   } finally {
@@ -2404,7 +2490,7 @@ $("experiment").onclick = async () => {
     labRunningPair = null;
     labRunningProof = undefined;
     labRunOverdue = false;
-    b.disabled = labNeedsRead !== null;
+    syncLabResearchControls();
     b.textContent = "Запустить проверку";
     // The admitted calculation was not repeated or canceled. A different
     // visit may read the current saved report, never render this old reply.

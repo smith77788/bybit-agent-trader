@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestServer
 from terminal_research_pair_ui import reading
 from test_terminal import Quotes, header, terminal_app
 from tradebot import research
+from tradebot.engine import INTERVAL_MIN
 
 
 def _responses():
@@ -34,8 +35,9 @@ def _responses():
         change(item["report"])
         invalid.append(item)
     actual = reading("BTCUSDT")
-    actual["report"] = research.run(Quotes().candles("BTCUSDT", "15", 800), "BTCUSDT", "15",
-        research.Assumptions(0.5, 20, 6, 2, 35040), 10)
+    interval = actual["report"]["interval"]
+    actual["report"] = research.run(Quotes().candles("BTCUSDT", interval, 800), "BTCUSDT", interval,
+        research.Assumptions(0.5, 20, 6, 2, 365 * 1440 / INTERVAL_MIN[interval]), 10)
     return invalid, valid, actual
 
 

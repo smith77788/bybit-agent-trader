@@ -449,7 +449,8 @@ function navigation(next, preserveScroll = false) {
   if (tab === "desk") showDesk(deskTab);
   if (tab === "lab") {
     $("labSymbol").innerHTML = pair(symbol);
-    updateLabIntervalLabel(account.interval);
+    syncLabResearchControls();
+    if (accountProjectionCurrent()) updateLabIntervalLabel(account.interval);
     if ($("labResearch").open) refreshLabReport();
     else if (account.personal_demo) $("labResearch").open=true;
     $("autopilotData").replaceChildren();
@@ -503,7 +504,10 @@ function retireStaleAccountProjection() {
   if (!account || accountProjectionCurrent()) return;
   renderAccount();
   if (tool === "positions") renderTool();
-  if (tab === "lab") retireStaleLabReportProjection(tg?.initData || null);
+  if (tab === "lab") {
+    retireStaleLabReportProjection(tg?.initData || null);
+    syncLabResearchControls();
+  }
   const statusProof = autopilotStatusProof || autopilotStopProof;
   if (tab === "lab" && statusProof && statusProof !== tg?.initData) {
     // Do not leave prior signed status or cycle history visible while the
@@ -564,6 +568,7 @@ async function loadState() {
     if (!usable()) return;
     if (!Object.prototype.hasOwnProperty.call(modes, snapshot.mode) || !Array.isArray(snapshot.symbols))
       throw Error("Не получено состояние счёта");
+    const replacedAccountProof = accountProof !== proof;
     account = snapshot;
     accountProof = proof;
     if (paperCloseAttemptProof !== proof) {
@@ -592,9 +597,10 @@ async function loadState() {
     if (tab === "account") renderAccount();
     if (tab === "desk" && deskTab === "chat" && !sending) renderAgent();
     if (tab === "lab") {
-      if (updateLabIntervalLabel(account.interval)) {
-        // The saved-report route filters against the server timeframe.
-        // An older response (or its denial) must not survive this change.
+      syncLabResearchControls();
+      if (updateLabIntervalLabel(account.interval) || (replacedAccountProof && labRunningPair === null)) {
+        // Resume the read after a replacement snapshot even if a reservation
+        // settled while it was pending and still needs to be reconciled.
         retireLabReport();
         refreshLabReport();
       }
@@ -2260,8 +2266,21 @@ function renderLabRunWait() {
       ? "Загружаю историю и сравниваю варианты…"
       : "Выполняется проверка другой пары. Дождитесь её завершения."));
 }
+function syncLabResearchControls() {
+  // A replacement proof is not a fresh snapshot of the account settings.
+  const ready = accountProjectionCurrent();
+  if (!ready) $("labInterval").textContent = "";
+  $("experiment").disabled = !ready || labRunningPair !== null || labNeedsRead !== null;
+}
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
+  if (!accountProjectionCurrent()) {
+    retireStaleLabReportProjection(tg?.initData || null);
+    // A reserved calculation can still be busy while the new account loads.
+    if (labRunningPair !== null)
+      $("result").innerHTML = empty("Дождитесь завершения текущего запроса.");
+    return;
+  }
   if (labRunningPair !== null) {
     renderLabRunWait();
     return;
@@ -2381,7 +2400,7 @@ async function lastExperiment(restoreFocus) {
       note.textContent = "Сохранённый отчёт не подтверждает завершение предыдущего запуска.";
       target.prepend(note);
       labNeedsRead = null;
-      $("experiment").disabled = false;
+      syncLabResearchControls();
     }
     focusLabReadResult(target, target.querySelector("p.muted, h3, button"), restoreFocus);
   } catch {
@@ -2398,6 +2417,11 @@ async function lastExperiment(restoreFocus) {
 }
 $("experiment").onclick = async () => {
   const b = $("experiment"), pair = symbol, proof = tg?.initData;
+  if (!accountProjectionCurrent()) {
+    retireStaleLabReportProjection(proof || null);
+    syncLabResearchControls();
+    return;
+  }
   if (syncLabReportProof() || !proof || labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
   const interval = LAB_INTERVALS.has(account?.interval) ? account.interval : null;
   $("labHistory").hidden=true;
@@ -2460,7 +2484,7 @@ $("experiment").onclick = async () => {
     labRunningPair = null;
     labRunningProof = undefined;
     labRunOverdue = false;
-    b.disabled = labNeedsRead !== null;
+    syncLabResearchControls();
     b.textContent = "Запустить проверку";
     // The admitted calculation was not repeated or canceled. A different
     // visit may read the current saved report, never render this old reply.

@@ -1514,6 +1514,8 @@ function autopilotReadinessText() {
   const status = autopilotStatus;
   if (status?.enabled === false && autopilotStatusStale())
     return "Статус демо-автотрейда устарел. Обновите его перед запуском.";
+  if (status?.enabled === true && autopilotStatusStale())
+    return "Статус демо-автотрейда устарел. Текущая работа не подтверждена. Обновите статус.";
   if (status?.enabled === false && cycleCreatePending)
     return "Запуск недоступен, пока не завершится сохранение демо-сессии.";
   if (status?.enabled === false && autopilotMalformedLimits(status))
@@ -1534,7 +1536,7 @@ function autopilotReadinessText() {
     if (status.scan_top === 0)
       return "Число пар за проход установлено в 0. Новые позиции не открываются.";
     if (status.orders_today >= status.max_orders_per_day)
-      return "Дневной лимит исчерпан: за текущие сутки UTC новые демо-позиции не открываются.";
+      return "Дневной лимит исчерпан (по последнему статусу). Обновите статус для актуальной проверки.";
     // An empty list also represents a failed position read. Only positive,
     // validated position evidence can establish an occupied limit.
     const open = autopilotPairs(status).length;
@@ -1962,7 +1964,7 @@ async function loadAutopilotStatus(manual = false) {
     const keepForm = hasDraft && sameCycleDraftScope ? editing : null;
     const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
-        ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
+        ["Демо-заявок на момент статуса / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
       ${status.paper_control === true ? autopilotTickLine(status) : ""}
       ${status.fee_adjusted_rank === true ? line("Отбор входов", "Прибыль к риску после расчётных комиссий") : ""}
       ${status.paper_control === true && autopilotAccountReady() ? autopilotCycleSetupNote(status) + autopilotCycleSummary(status.cycle_session) + autopilotCycleForm(status) : ""}

@@ -2426,6 +2426,15 @@ $("experiment").onclick = async () => {
         "Эта проверка не началась: уже идёт другой расчёт. Дождитесь его завершения.");
       return;
     }
+    // The server emits this validation error before writing any research receipt.
+    // Other 400s may be ambiguous; keep their readback guard unchanged.
+    const minBars = error?.httpStatus === 400 &&
+      /^Для \/lab нужно минимум ([1-9][0-9]{0,4}) закрытых свечей$/.exec(error.apiError || "");
+    if (minBars) {
+      if (current()) $("result").innerHTML = empty(
+        "Недостаточно закрытых свечей: нужно минимум " + minBars[1] + ". Выберите другую пару или таймфрейм.");
+      return;
+    }
     // A transport, gateway or invalid reply does not prove the calculation failed.
     // Keep the next user action read-only until a meaningful response is received.
     if (!terminalLocked) {

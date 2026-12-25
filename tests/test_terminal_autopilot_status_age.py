@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestServer
 from test_terminal import header, terminal_app
 
 
-@pytest.mark.parametrize("width,stop", [(320, False), (390, False), (430, True)])
+@pytest.mark.parametrize("width,stop", [(320, False), (390, False), (320, True), (390, True), (430, True)])
 @pytest.mark.asyncio
 async def test_paper_status_age(width, stop, tmp_path):
     pw_api = pytest.importorskip("playwright.async_api")
@@ -51,7 +51,7 @@ async def test_paper_status_age(width, stop, tmp_path):
                 return await r.fulfill(status=409, json={"error": "synthetic rejection"})
             return await r.fulfill(json={
                 "enabled": stop, "paper_control": True, "scan_top": 8,
-                "positions": [], "orders_today": 0, "max_orders_per_day": 6,
+                "positions": [], "orders_today": 6 if stop else 0, "max_orders_per_day": 6,
             })
 
         await page.route("**/*", route)
@@ -60,7 +60,14 @@ async def test_paper_status_age(width, stop, tmp_path):
             await page.locator('body > nav [data-go="lab"]').tap()
             toggle = page.locator("#autopilotToggle")
             await pw_api.expect(toggle).to_be_enabled()
-            if width == 390:
+            if stop:
+                await pw_api.expect(page.locator("[data-autopilot-readiness]")).to_contain_text(
+                    "Дневной лимит исчерпан")
+                await pw_api.expect(page.locator("[data-autopilot-readiness]")).to_contain_text(
+                    "по последнему статусу")
+                await pw_api.expect(page.locator("#autopilotData")).to_contain_text(
+                    "Демо-заявок на момент статуса / лимит")
+            if width == 390 and not stop:
                 await page.evaluate("window.paperTestJump += 28000")
                 await toggle.tap()
                 await pw_api.expect(page.locator("#autopilotConfirm")).to_be_visible()
@@ -73,6 +80,10 @@ async def test_paper_status_age(width, stop, tmp_path):
                 await page.evaluate("loadState()")  # Fresh account is not fresh scanner status.
 
             if stop:
+                await pw_api.expect(page.locator("[data-autopilot-readiness]")).to_contain_text(
+                    "Статус демо-автотрейда устарел")
+                await pw_api.expect(page.locator("[data-autopilot-readiness]")).not_to_contain_text(
+                    "Дневной лимит исчерпан")
                 await pw_api.expect(toggle).to_have_text("Остановить демо-автотрейд")
                 await toggle.tap()
                 await page.locator("#autopilotConfirm").tap()

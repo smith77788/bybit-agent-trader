@@ -219,8 +219,12 @@ async def test_interval_refresh_waits_for_original_research_reservation(tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("empty", [False, True])
-async def test_later_timeframe_cannot_resolve_uncertain_history(tmp_path, empty):
+@pytest.mark.parametrize(
+    "empty,mismatched_receipt,width",
+    [(False, False, 390), (True, False, 390), (False, True, 320),
+     (False, True, 390), (True, True, 430), (True, True, 1280)],
+)
+async def test_later_timeframe_cannot_resolve_uncertain_history(tmp_path, empty, mismatched_receipt, width):
     pw_api = pytest.importorskip("playwright.async_api")
     chrome = os.getenv("CHROME_BIN") or shutil.which("chromium")
     if not chrome:
@@ -230,7 +234,13 @@ async def test_later_timeframe_cannot_resolve_uncertain_history(tmp_path, empty)
     async with TestServer(app) as server, pw_api.async_playwright() as pw:
         base = str(server.make_url("/"))
         browser = await pw.chromium.launch(executable_path=chrome)
-        page = await browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 950, has_touch=width < 950)
+        async def activate(control):
+            if width < 950:
+                await control.tap()
+            else:
+                await control.click()
+
         dispatched, release = asyncio.Event(), asyncio.Event()
         interval, reads, writes, errors = "15", [], [], []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -258,6 +268,8 @@ async def test_later_timeframe_cannot_resolve_uncertain_history(tmp_path, empty)
                     writes.append(req.post_data_json)
                     dispatched.set()
                     await release.wait()
+                    if mismatched_receipt:
+                        return await r.fulfill(json=report("60", "WRONG_INTERVAL_RECEIPT"))
                     return await r.fulfill(status=503, json={"error": "fixture unknown result"})
                 assert req.method == "GET" and headers["x-lab-symbol"] == "BTCUSDT"
                 reads.append(interval)
@@ -276,11 +288,11 @@ async def test_later_timeframe_cannot_resolve_uncertain_history(tmp_path, empty)
         await page.route("**/*", route)
         try:
             await page.goto(base)
-            await page.locator('body > nav [data-go="lab"]').tap()
-            await page.locator("#labResearch > summary").tap()
+            await activate(page.locator('body > nav [data-go="lab"]'))
+            await activate(page.locator("#labResearch > summary"))
             target = page.locator("#result")
             await pw_api.expect(target).to_contain_text("ORIGINAL_SAVED")
-            await page.locator("#experiment").tap()
+            await activate(page.locator("#experiment"))
             await asyncio.wait_for(dispatched.wait(), 3)
             interval = "60"
             for _ in range(2):
@@ -289,9 +301,12 @@ async def test_later_timeframe_cannot_resolve_uncertain_history(tmp_path, empty)
                 await pw_api.expect(page.locator("#experiment")).to_be_disabled()
                 assert reads == ["15"] and len(writes) == 1
             release.set()
+            if mismatched_receipt:
+                await pw_api.expect(target).to_contain_text("Ответ относится к другому таймфрейму", timeout=2000)
+                await pw_api.expect(target).not_to_contain_text("WRONG_INTERVAL_RECEIPT")
             retry = target.get_by_role("button", name="Прочитать сохранённый отчёт")
             await pw_api.expect(retry).to_be_visible()
-            await retry.tap()
+            await activate(retry)
             await page.wait_for_function("labRead === null")
             assert reads == ["15", "60"]
             assert await page.locator("#experiment").is_disabled()

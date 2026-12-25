@@ -75,6 +75,7 @@ async def test_paper_status_age(width, stop, tmp_path):
                 await page.locator("#autopilotConfirm").tap()
                 await pw_api.expect(page.locator("#sheet")).not_to_be_visible()
                 assert posts == [], "fresh consent cannot authorize Start with an expired status receipt"
+                await page.evaluate("loadState()")  # Renew account only; scanner proof stays stale.
             else:
                 await page.evaluate("window.paperTestJump += 31000")
                 await page.evaluate("loadState()")  # Fresh account is not fresh scanner status.

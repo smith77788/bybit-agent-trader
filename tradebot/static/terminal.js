@@ -61,6 +61,7 @@ let chartOpenedFromLab = false;
 let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
+  lastStateMono = null,
   accountRequest = null,
   accountRequestProof = null,
   accountProof = null,
@@ -530,6 +531,7 @@ function retireAccountRead() {
   const request = accountRequest;
   accountRequest = null;
   lastState = 0;
+  lastStateMono = null;
   request?.abort();
 }
 async function loadState() {
@@ -576,6 +578,7 @@ async function loadState() {
       paperCloseAttempts = new Set();
     }
     lastState = Date.now();
+    lastStateMono = performance.now();
     stateError = "";
     $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
     const personal = !!account.personal_demo;
@@ -1423,8 +1426,9 @@ const AUTOPILOT_START_CONFIG_FIELDS = Object.freeze([
   "scan_top", "max_positions", "max_orders_per_day", "min_turnover_musd", "max_spread_bps",
 ]);
 function autopilotAccountStale() {
-  const age = Date.now() - lastState;
-  return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
+  return !lastState || lastStateMono === null ||
+    ![Date.now() - lastState, performance.now() - lastStateMono]
+      .every(age => age >= 0 && age < AUTOPILOT_START_ACCOUNT_MAX_AGE_MS);
 }
 function autopilotStatusStale() {
   if (!autopilotStatus) return false;

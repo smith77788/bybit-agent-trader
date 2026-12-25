@@ -1390,7 +1390,7 @@ let autopilotView = 0, autopilotRequest = null, autopilotStatus = null, autopilo
 let autopilotWriteOverdue = false;
 let autopilotPageSuspended = false;
 let autopilotStatusProof = null, autopilotStopProof = null, autopilotStatusObserved = null;
-let autopilotCycleReading = null;
+let autopilotCycleReading = null, autopilotCycleDraft = null;
 function autopilotControlIntent() {
   if (!paperAutopilotControlView() || !tg?.initData) return null;
   if (autopilotStatusProof === tg.initData && autopilotStatus?.paper_control === true)
@@ -1624,12 +1624,36 @@ function rememberOpenPaperCycles(target, proof) {
       .map(row => row.dataset.paperCycleRow)}
     : null;
 }
+function autopilotDraftScope(status) {
+  const {status: phase, spec} = status?.cycle_session || {};
+  return JSON.stringify([phase, spec?.id, spec?.deadline, spec?.goal_profit, spec?.loss_limit, spec?.max_cycles]);
+}
+function hasEditedAutopilotDraft(details) {
+  return details && [...details.querySelectorAll("input[name]")].some(input => input.value !== input.defaultValue);
+}
+function rememberAutopilotDraft(target, proof) {
+  // Keep only unsent values; the controls themselves disappear while status is unknown.
+  const details = target.querySelector("[data-autopilot-cycle-details]");
+  const form = details?.querySelector("form");
+  if (!form || !(details.open || hasEditedAutopilotDraft(details)) ||
+      !proof || autopilotStatusProof !== proof || cycleCreatePending || autopilotSaving) return;
+  autopilotCycleDraft = {proof, scope: autopilotDraftScope(autopilotStatus), open: details.open,
+    values: Object.fromEntries(new FormData(form))};
+}
+function restoreAutopilotDraft(details, status, proof) {
+  const draft = autopilotCycleDraft;
+  autopilotCycleDraft = null;
+  if (!draft || !details || draft.proof !== proof || draft.scope !== autopilotDraftScope(status)) return;
+  for (const input of details.querySelectorAll("input[name]"))
+    if (Object.prototype.hasOwnProperty.call(draft.values, input.name)) input.value = draft.values[input.name];
+  details.open = draft.open;
+}
 function invalidateAutopilotStatus(keepStop = false, keepReading = false) {
   autopilotView++;
   abortAutopilotRead();
   autopilotStatus = autopilotStatusProof = autopilotStatusObserved = null;
   if (!keepStop) autopilotStopProof = null;
-  if (!keepReading) autopilotCycleReading = null;
+  if (!keepReading) autopilotCycleReading = autopilotCycleDraft = null;
   renderAutopilotDetails(null);
   if (sheet.open && sheet.querySelector("#autopilotConfirm")) sheet.close();
   updateAutopilotToggle();
@@ -1800,14 +1824,17 @@ function bindAutopilotCycleForm(target, status) {
     } finally {
       clearTimeout(deadline);
       const refresh = paperAutopilotControlView();
-      // A status observed while the write was pending cannot admit Start.
-      // Keep a currently proven Stop available while confirming fresh state.
-      if (refresh) {
-        invalidateAutopilotStatus(true);
-        target.replaceChildren();
-      }
+      // The old transport settled. New controls still require a fresh signed
+      // read, but the currently verified *other* proof may have unsent edits.
       cycleCreatePending = null;
-      if (refresh) void loadAutopilotStatus();
+      if (refresh) {
+        const currentProof = tg?.initData;
+        const differentProof = !!currentProof && currentProof !== proof;
+        if (differentProof) rememberAutopilotDraft(target, currentProof);
+        invalidateAutopilotStatus(true, differentProof);
+        target.replaceChildren();
+        void loadAutopilotStatus();
+      }
     }
   };
 }
@@ -1826,14 +1853,16 @@ async function loadAutopilotStatus(manual = false) {
   if ((autopilotRequest && autopilotRequest.proof !== proof) ||
       (autopilotStatusProof && autopilotStatusProof !== proof) ||
       (autopilotStopProof && autopilotStopProof !== proof) ||
-      (autopilotCycleReading && autopilotCycleReading.proof !== proof)) {
+      (autopilotCycleReading && autopilotCycleReading.proof !== proof) ||
+      (autopilotCycleDraft && autopilotCycleDraft.proof !== proof)) {
     invalidateAutopilotStatus();
     view = autopilotView;
     target.replaceChildren();
   }
   if (account?.mode !== "paper") {
     target.textContent = "Сводка доступна только на демосчёте.";
-    if (autopilotRequest || autopilotStatus || autopilotStopProof || autopilotCycleReading) invalidateAutopilotStatus();
+    if (autopilotRequest || autopilotStatus || autopilotStopProof || autopilotCycleReading || autopilotCycleDraft)
+      invalidateAutopilotStatus();
     refresh.disabled = false;
     return;
   }
@@ -1848,6 +1877,7 @@ async function loadAutopilotStatus(manual = false) {
   }
   if (manual) {
     rememberOpenPaperCycles(target, proof);
+    rememberAutopilotDraft(target, proof);
     invalidateAutopilotStatus(true, true);
     view = autopilotView;
   }
@@ -1893,7 +1923,7 @@ async function loadAutopilotStatus(manual = false) {
       sessionId !== "" && autopilotStatus?.cycle_session?.spec?.id === sessionId;
     const previousCycle = autopilotStatus?.cycle_session;
     const sameCycleDraftScope = autopilotStatusProof === proof &&
-      previousCycle?.status === status.cycle_session?.status &&
+      autopilotDraftScope(autopilotStatus) === autopilotDraftScope(status) &&
       (sameCycleSession || (status.cycle_session?.status === "not_configured" &&
         sessionId == null && previousCycle?.spec?.id == null));
     const openCycles = new Set(sameCycleSession
@@ -1921,7 +1951,8 @@ async function loadAutopilotStatus(manual = false) {
     // The 10-second status poll must not wipe a demo-session form the user is filling in:
     // keep that node (open state, typed values, focus, mobile keyboard) and refresh everything around it.
     const editing = target.querySelector(":scope > details[data-autopilot-cycle-details]");
-    const hasDraft = editing && (editing.open || editing.contains(document.activeElement));
+    const hasDraft = editing && (editing.open || editing.contains(document.activeElement) ||
+      hasEditedAutopilotDraft(editing));
     const keepForm = hasDraft && sameCycleDraftScope ? editing : null;
     const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
@@ -1954,6 +1985,7 @@ async function loadAutopilotStatus(manual = false) {
       if (row.dataset.paperCycleRow === focusedCycle)
         row.querySelector("summary").focus({preventScroll:true});
     }
+    restoreAutopilotDraft(fresh, status, proof);
     bindAutopilotCycleForm(target, status);
     for (const button of target.querySelectorAll("[data-autopilot-pair]")) {
       const pair = button.dataset.autopilotPair;
@@ -1973,7 +2005,10 @@ async function loadAutopilotStatus(manual = false) {
   } catch (error) {
     if (autopilotRequest === request && present()) {
       const temporary = error?.temporaryReadFailure === true;
-      if (temporary) rememberOpenPaperCycles(target, proof);
+      if (temporary) {
+        rememberOpenPaperCycles(target, proof);
+        rememberAutopilotDraft(target, proof);
+      }
       invalidateAutopilotStatus(temporary, temporary);
       view = autopilotView;
       target.textContent = autopilotControlIntent() === "stop"

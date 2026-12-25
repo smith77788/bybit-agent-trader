@@ -2184,7 +2184,12 @@ function syncLabReportProof() {
   // A mounted report (and its history handlers) belongs to the previous proof.
   retireLabReport();
   labReportProof = proof;
-  if (proof) refreshLabReport();
+  if (proof) {
+    refreshLabReport();
+    // The old read can finish between status polls. If the proof changed,
+    // resume through a fresh signed account snapshot without waiting for that timer.
+    if (shellStarted && !accountProjectionCurrent()) void loadState();
+  }
   return true;
 }
 $("labHistory").addEventListener("click", event => {

@@ -1514,6 +1514,8 @@ function autopilotReadinessText() {
   const status = autopilotStatus;
   if (status?.enabled === false && autopilotStatusStale())
     return "Статус демо-автотрейда устарел. Обновите его перед запуском.";
+  if (status?.enabled === true && autopilotStatusStale())
+    return "Статус демо-автотрейда устарел. Текущая работа не подтверждена. Обновите статус.";
   if (status?.enabled === false && cycleCreatePending)
     return "Запуск недоступен, пока не завершится сохранение демо-сессии.";
   if (status?.enabled === false && autopilotMalformedLimits(status))
@@ -1534,7 +1536,7 @@ function autopilotReadinessText() {
     if (status.scan_top === 0)
       return "Число пар за проход установлено в 0. Новые позиции не открываются.";
     if (status.orders_today >= status.max_orders_per_day)
-      return "Дневной лимит исчерпан: за текущие сутки UTC новые демо-позиции не открываются.";
+      return "Дневной лимит исчерпан (по последнему статусу). Обновите статус для актуальной проверки.";
     // An empty list also represents a failed position read. Only positive,
     // validated position evidence can establish an occupied limit.
     const open = autopilotPairs(status).length;
@@ -1962,7 +1964,7 @@ async function loadAutopilotStatus(manual = false) {
     const keepForm = hasDraft && sameCycleDraftScope ? editing : null;
     const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
-        ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
+        ["Демо-заявок на момент статуса / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
       ${status.paper_control === true ? autopilotTickLine(status) : ""}
       ${status.fee_adjusted_rank === true ? line("Отбор входов", "Прибыль к риску после расчётных комиссий") : ""}
       ${status.paper_control === true && autopilotAccountReady() ? autopilotCycleSetupNote(status) + autopilotCycleSummary(status.cycle_session) + autopilotCycleForm(status) : ""}
@@ -2184,7 +2186,12 @@ function syncLabReportProof() {
   // A mounted report (and its history handlers) belongs to the previous proof.
   retireLabReport();
   labReportProof = proof;
-  if (proof) refreshLabReport();
+  if (proof) {
+    refreshLabReport();
+    // The old read can finish between status polls. If the proof changed,
+    // resume through a fresh signed account snapshot without waiting for that timer.
+    if (shellStarted && !accountProjectionCurrent()) void loadState();
+  }
   return true;
 }
 $("labHistory").addEventListener("click", event => {
@@ -2212,17 +2219,23 @@ function validLabReport(reading) {
   const validDate = (ms) => nonnegative(ms) && ms <= 8.64e15;
   const summary = (row) => Number.isFinite(row?.ret_pct) && count(row.trades);
   const regimes = (list) => Array.isArray(list) && list.length > 0 &&
-    list.every((name) => Object.prototype.hasOwnProperty.call(regimeNames, name));
+    list.every((name) => typeof name === "string" && Object.prototype.hasOwnProperty.call(regimeNames, name)) &&
+    new Set(list).size === list.length;
+  const regimeKey = (list) => [...list].sort().join(",");
   if (!r || typeof reading.symbol !== "string" || !/^[A-Z0-9._-]{1,24}$/.test(reading.symbol) ||
       !nonnegative(reading.ts) || !validDate(reading.ts * 1000) ||
       !LAB_INTERVALS.has(r.interval) || typeof r.summary !== "string" ||
       !validDate(r.holdout_ts) || !validDate(r.last_ts) || r.holdout_ts > r.last_ts ||
-      !count(r.min_trades) || !nonnegative(r.max_dd) || !count(r.bars) ||
+      !count(r.min_trades) || !nonnegative(r.max_dd) || !count(r.bars) || r.bars < 1 || r.bars > 5000 ||
       !summary(r.baseline) || !nonnegative(r.assumptions?.fee_bps) || !nonnegative(r.assumptions?.slip_bps) ||
-      !Array.isArray(r.trials) || !r.trials.every((t) =>
+      !Array.isArray(r.trials) || r.trials.length > 7 || !r.trials.every((t) =>
         regimes(t?.regimes) && Number.isFinite(t.first?.ret_pct) && Number.isFinite(t.second?.ret_pct))) return false;
+  // The research service tests the seven nonempty subsets of three regimes.
+  // Do not present duplicated variants or a selection absent from its own report.
+  const tested = new Set(r.trials.map(t => regimeKey(t.regimes)));
+  if (tested.size !== r.trials.length) return false;
   if (r.selected == null) return r.check == null && r.stress == null;
-  return regimes(r.selected) && summary(r.check) && summary(r.stress) &&
+  return regimes(r.selected) && tested.has(regimeKey(r.selected)) && summary(r.check) && summary(r.stress) &&
     nonnegative(r.check.winrate) && r.check.winrate <= 1 &&
     nonnegative(r.check.max_dd_pct) && Number.isFinite(r.check.avg_r);
 }

@@ -27,6 +27,7 @@ async def test_saved_lab_history_retires_at_observed_account_proof_change(tmp_pa
         p2_held, p2_release, old_held, old_release = (asyncio.Event() for _ in range(4))
         reads, writes, errors = [], [], []
         arm_old = False
+        replacement_missing_interval = True
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.add_init_script("""
             const before = window.setInterval.bind(window), fetchBefore = window.fetch.bind(window);
@@ -71,6 +72,9 @@ async def test_saved_lab_history_retires_at_observed_account_proof_change(tmp_pa
                 if (await req.all_headers()).get("x-init-data") == p2:
                     p2_held.set()
                     await p2_release.wait()
+                    if replacement_missing_interval:
+                        local = await r.fetch()
+                        return await r.fulfill(response=local, json={**await local.json(), "interval": None})
                 return await r.continue_()
             if req.url.endswith("/api/autopilot"):
                 return await r.fulfill(json={"enabled": False, "paper_control": True, "scan_top": 8,
@@ -132,10 +136,16 @@ async def test_saved_lab_history_retires_at_observed_account_proof_change(tmp_pa
             assert reads == prior and p2 not in reads
             p2_release.set()
             await pw_api.expect(result).to_contain_text("NEW_SAVED")
-            await pw_api.expect(page.locator("#labInterval")).not_to_be_empty()
-            await pw_api.expect(page.locator("#experiment")).to_be_enabled()
+            await pw_api.expect(page.locator("#labInterval")).to_have_text("Таймфрейм не подтверждён")
+            await pw_api.expect(page.locator("#experiment")).to_be_disabled()
             await pw_api.expect(result).not_to_contain_text("OLD_")
-            assert reads == prior + [p2] and not writes and not errors and not engine.ex.positions()
+            assert reads == prior + [p2] and not writes
+            replacement_missing_interval = False
+            await page.evaluate("loadState()")
+            await pw_api.expect(page.locator("#experiment")).to_be_enabled()
+            await pw_api.expect(page.locator("#labInterval")).not_to_contain_text("не подтверждён")
+            await pw_api.expect(result).to_contain_text("NEW_SAVED")
+            assert reads == prior + [p2, p2] and not writes and not errors and not engine.ex.positions()
         finally:
             p2_release.set()
             old_release.set()

@@ -29,6 +29,9 @@ TRADE_COLS = ("ts", "px", "qty", "buy")
 # These limits affect recorded training data only, not market delivery.
 _MAX_PENDING_MICRO = 100_000
 _MAX_PENDING_TRADES = 200_000
+# Reserve space shared with the journal and durable Paper state. This is a
+# conservative admission threshold, not a filesystem quota or guarantee.
+_MIN_FREE_BYTES = 512 * 1024 * 1024
 _MAX_TIMESTAMP_MS = 253_402_300_799_000  # last representable UTC second, in milliseconds
 
 
@@ -46,6 +49,7 @@ class MicroCollector:
         self.dropped_micro = self.dropped_trades = self.invalid_timestamps = 0
         self._pending_micro = self._pending_trades = 0
         self._limited_micro = self._limited_trades = False
+        self._storage_deferred = False
 
     def _valid_timestamp(self, ts_ms: int) -> bool:
         if 0 < ts_ms <= _MAX_TIMESTAMP_MS:
@@ -87,7 +91,34 @@ class MicroCollector:
         return self._pending_micro + self._pending_trades
 
     # ------------------------------------------------------------------ persistence
+    def _free_bytes(self) -> int | None:
+        # A fresh collection directory may not exist yet; do not create
+        # anything just to probe. The writer creates it only after admission.
+        path = self.root
+        while True:
+            try:
+                return shutil.disk_usage(path).free
+            except FileNotFoundError:
+                if path == path.parent:
+                    return None
+                path = path.parent
+            except OSError:
+                return None
+
     async def flush(self) -> None:
+        if not self.pending():
+            return
+        free = await asyncio.to_thread(self._free_bytes)
+        if free is None or free < _MIN_FREE_BYTES:
+            # Retain the bounded pending buffer. New samples still obey the
+            # existing admission limits and explicit drop counters.
+            if not self._storage_deferred:
+                log.warning("collector_storage_deferred", free_bytes=free, reserve_bytes=_MIN_FREE_BYTES)
+                self._storage_deferred = True
+            return
+        if self._storage_deferred:
+            log.info("collector_storage_headroom_observed", free_bytes=free)
+            self._storage_deferred = False
         micro, self._micro = self._micro, {}
         trades, self._trades = self._trades, {}
         self._pending_micro = self._pending_trades = 0
@@ -141,8 +172,10 @@ class MicroCollector:
         while True:
             await asyncio.sleep(interval_s)
             try:
-                await self.flush()
+                # Existing retention must still run when disk-full prevents
+                # a flush. Do not shorten the retention or delete other data.
                 await asyncio.to_thread(self.prune)
+                await self.flush()
             except OSError as e:          # disk problems must never take trading down
                 log.error("collector_flush_failed", error=repr(e))
 

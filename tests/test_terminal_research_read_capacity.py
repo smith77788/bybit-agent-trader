@@ -28,7 +28,9 @@ async def test_research_read_capacity(width, tmp_path):
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.add_init_script("""
             const fetchBefore = window.fetch.bind(window), timeoutBefore = window.setTimeout.bind(window);
-            window.setTimeout = (fn, ms, ...args) => timeoutBefore(fn, ms === 12000 ? 250 : ms, ...args);
+            window.expireHeldFixtureReads = true;
+            window.setTimeout = (fn, ms, ...args) =>
+              timeoutBefore(fn, window.expireHeldFixtureReads && ms === 12000 ? 250 : ms, ...args);
             window.fetch = (url, init) => {
               if (url !== "/api/lab" || init?.method !== "GET") return fetchBefore(url, init);
               const {signal, ...rest} = init;
@@ -56,6 +58,9 @@ async def test_research_read_capacity(width, tmp_path):
             if len(reads) <= 2:
                 await releases[len(reads) - 1].wait()
                 return await r.fulfill(status=403, json={"error": "retired fixture response"})
+            # A healthy recovery response may take longer than the deliberately compressed
+            # deadline used to retire the first two held reads.
+            await asyncio.sleep(0.35)
             return await r.fulfill(json={})
 
         await page.route("**/*", route)
@@ -89,6 +94,8 @@ async def test_research_read_capacity(width, tmp_path):
             releases[0].set()
             await page.wait_for_function("window.lateResearch403Seen === true")
             await page.wait_for_function("labReportReadsInFlight === 1")
+            # Restore the production deadline for the healthy recovery request only.
+            await page.evaluate("window.expireHeldFixtureReads = false")
             await retry.tap()
             await page.get_by_text("Здесь появится результат первого исследования").wait_for()
             assert len(reads) == 3 and await page.locator("#gate").is_hidden()

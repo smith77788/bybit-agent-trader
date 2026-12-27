@@ -2148,7 +2148,7 @@ const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
 const LAB_REPORT_READ_LIMIT = 2;
 let labReportReadsInFlight = 0;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
-let labReportProof, labRunningProof, labRunOverdue = false, labDisplayedInterval = null;
+let labReportProof, labRunningProof, labRunOverdue = false, labDisplayedInterval = null, labDisplayedIntervalProof = null;
 const LAB_STALLED_RUN = "Результат запуска неизвестен. Новый запуск недоступен, пока предыдущий запрос не завершится.";
 function abortLabRead() {
   labRead?.abort();
@@ -2200,6 +2200,7 @@ function updateLabIntervalLabel(interval) {
   // research run. A later signed account refresh can catch up after it settles.
   if (labRunningPair !== null || labNeedsRead !== null || !LAB_INTERVALS.has(interval)) return false;
   labDisplayedInterval = interval;
+  labDisplayedIntervalProof = accountProof;
   const label = $("labInterval"), text = period(interval) + " · до 5000 свечей";
   if (label.textContent === text) return false;
   label.textContent = text;
@@ -2269,8 +2270,18 @@ function renderLabRunWait() {
 function syncLabResearchControls() {
   // A replacement proof is not a fresh snapshot of the account settings.
   const ready = accountProjectionCurrent();
+  if (!ready || labDisplayedIntervalProof !== accountProof) {
+    labDisplayedInterval = null;
+    labDisplayedIntervalProof = null;
+  }
+  const intervalKnown = ready && LAB_INTERVALS.has(account?.interval);
   if (!ready) $("labInterval").textContent = "";
-  $("experiment").disabled = !ready || labRunningPair !== null || labNeedsRead !== null;
+  else if (!intervalKnown) {
+    $("labInterval").textContent = labDisplayedInterval === null
+      ? "Таймфрейм не подтверждён"
+      : "Последний: " + period(labDisplayedInterval) + " · текущий не подтверждён";
+  }
+  $("experiment").disabled = !intervalKnown || labRunningPair !== null || labNeedsRead !== null;
 }
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
@@ -2423,7 +2434,13 @@ $("experiment").onclick = async () => {
     return;
   }
   if (syncLabReportProof() || !proof || labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
-  const interval = LAB_INTERVALS.has(account?.interval) ? account.interval : null;
+  // An unknown or malformed interval cannot identify the research receipt.
+  // A saved report is still readable, but a new run needs a fresh valid value.
+  if (!LAB_INTERVALS.has(account?.interval)) {
+    syncLabResearchControls();
+    return;
+  }
+  const interval = account.interval;
   $("labHistory").hidden=true;
   labReportProof = proof;
   labRunningPair = pair;

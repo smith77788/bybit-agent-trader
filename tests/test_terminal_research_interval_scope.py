@@ -12,8 +12,8 @@ from test_terminal import header, terminal_app
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("width,late", [(320, None), (390, 200), (430, 403)])
-async def test_visible_lab_report_follows_observed_interval(tmp_path, width, late):
+@pytest.mark.parametrize("width,late,invalid", [(320, None, "unsupported"), (390, 200, None), (430, 403, 15)])
+async def test_visible_lab_report_follows_observed_interval(tmp_path, width, late, invalid):
     pw_api = pytest.importorskip("playwright.async_api")
     chrome = os.getenv("CHROME_BIN") or shutil.which("chromium")
     if not chrome:
@@ -95,16 +95,24 @@ async def test_visible_lab_report_follows_observed_interval(tmp_path, width, lat
             await pw_api.expect(page.locator("#labInterval")).to_contain_text("15м")
             if not late:
                 await pw_api.expect(target).to_contain_text("OLD_SAVED")
-            interval = "unsupported"
+            interval = invalid
             await page.evaluate("loadState()")
             await pw_api.expect(page.locator("#labInterval")).to_contain_text("15м")
             if not late:
                 await pw_api.expect(target).to_contain_text("OLD_SAVED")
             assert reads == ["15"], "unusable interval must not retire a known report or dispatch a new read"
+            await pw_api.expect(page.locator("#experiment")).to_be_disabled()
+            await pw_api.expect(page.locator("#labInterval")).to_contain_text("не подтверждён")
+            # Simulate a previously captured UI handler; it must recheck the
+            # latest account receipt rather than dispatch a run with null scope.
+            await page.evaluate("document.getElementById('experiment').onclick()")
+            assert not writes, "invalid interval dispatched a research POST"
             interval = "60"
             await page.evaluate("loadState()")
             await pw_api.expect(page.locator("#labInterval")).to_contain_text("1ч")
             await pw_api.expect(target).to_contain_text("FRESH_SAVED")
+            await pw_api.expect(page.locator("#experiment")).to_be_enabled()
+            await pw_api.expect(page.locator("#labInterval")).not_to_contain_text("не подтверждён")
             if late:
                 previous_release.set()
                 await asyncio.wait_for(previous_delivered.wait(), 3)
@@ -120,7 +128,8 @@ async def test_visible_lab_report_follows_observed_interval(tmp_path, width, lat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("uncertain", [False, True])
-async def test_interval_refresh_waits_for_original_research_reservation(tmp_path, uncertain):
+@pytest.mark.parametrize("width", [320, 390, 430])
+async def test_interval_refresh_waits_for_original_research_reservation(tmp_path, uncertain, width):
     pw_api = pytest.importorskip("playwright.async_api")
     chrome = os.getenv("CHROME_BIN") or shutil.which("chromium")
     if not chrome:
@@ -130,7 +139,7 @@ async def test_interval_refresh_waits_for_original_research_reservation(tmp_path
     async with TestServer(app) as server, pw_api.async_playwright() as pw:
         base = str(server.make_url("/"))
         browser = await pw.chromium.launch(executable_path=chrome)
-        page = await browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True)
         dispatched, release = asyncio.Event(), asyncio.Event()
         interval, reads, writes, errors = "15", [], [], []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -199,20 +208,26 @@ async def test_interval_refresh_waits_for_original_research_reservation(tmp_path
                 interval = "15"
                 await retry.tap()
                 await pw_api.expect(target).to_contain_text("ORIGINAL_SAVED")
-                await pw_api.expect(page.locator("#experiment")).to_be_enabled()
-                assert reads == ["15", "15"]
+                # The signed account still reports 60, while the reconciled
+                # report/label remains 15. No new run can use the unseen scope.
+                await pw_api.expect(page.locator("#experiment")).to_be_disabled()
+                await page.evaluate("document.getElementById('experiment').onclick()")
+                assert reads == ["15", "15"] and len(writes) == 1
                 interval = "60"
             else:
                 await pw_api.expect(target).to_contain_text("ORIGINAL_RECEIPT")
                 await pw_api.expect(page.locator("#labInterval")).to_contain_text("15м")
-                await pw_api.expect(page.locator("#experiment")).to_be_enabled()
-                assert reads == ["15"]
+                await pw_api.expect(page.locator("#experiment")).to_be_disabled()
+                await page.evaluate("document.getElementById('experiment').onclick()")
+                assert reads == ["15"] and len(writes) == 1
             await page.evaluate("loadState()")
             await pw_api.expect(target).to_contain_text("CURRENT_SAVED")
             await pw_api.expect(page.locator("#labInterval")).to_contain_text("1ч")
+            await pw_api.expect(page.locator("#experiment")).to_be_enabled()
             await page.evaluate("loadState()")
             assert reads == (["15", "15", "60"] if uncertain else ["15", "60"])
             assert writes == [{"symbol": "BTCUSDT"}] and not errors and not engine.ex.positions()
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         finally:
             release.set()
             await browser.close()

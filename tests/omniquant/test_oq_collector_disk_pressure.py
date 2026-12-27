@@ -3,6 +3,8 @@ import asyncio
 from collections import namedtuple
 import errno
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from omniquant.ml import collector
@@ -47,7 +49,8 @@ def test_existing_retention_runs_even_when_flush_would_fail(tmp_path, monkeypatc
     # Already-expired public collector data; adjacent unrelated state must stay.
     old = tmp_path / 'trades' / 'FIXTURE' / '20000101'
     old.mkdir(parents=True)
-    (old / 'sample.parquet').write_bytes(b'old')
+    pq.write_table(pa.table({'ts': [946684800000], 'px': [1.0], 'qty': [1.0], 'buy': [1.0]}),
+                   old / '946684800000.parquet')
     journal = tmp_path / 'journal.sqlite'
     journal.write_bytes(b'journal')
     calls = []

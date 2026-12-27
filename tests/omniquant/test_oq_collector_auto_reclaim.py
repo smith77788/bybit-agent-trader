@@ -208,3 +208,14 @@ def test_same_device_different_mount_and_scan_limit_fail_closed(tmp_path, monkey
     monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 4)
     assert c.reclaim_pressure(now_ms=NOW) == 0
     assert all(p.exists() for p in (first, second, third))
+
+
+def test_startup_deadline_refuses_additional_deletion(tmp_path, monkeypatch):
+    root = tmp_path / 'market'
+    old = chunk(root, 3)
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    monkeypatch.setattr(collector.time, 'monotonic', lambda: 10.0)
+    assert c.prune(now_ms=NOW, deadline=10.0) == 0
+    assert c.reclaim_pressure(now_ms=NOW, deadline=10.0) == 0
+    assert old.exists()

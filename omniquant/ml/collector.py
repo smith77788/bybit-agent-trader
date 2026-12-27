@@ -164,10 +164,10 @@ class MicroCollector:
                         tmp.unlink(missing_ok=True)
                     self.rows_written += len(part)
 
-    def prune(self, now_ms: int | None = None) -> int:
+    def prune(self, now_ms: int | None = None, *, deadline: float | None = None) -> int:
         now_ms = now_ms if now_ms is not None else time.time_ns() // 1_000_000
         cutoff = _day(now_ms - self.retention_days * 86_400_000)
-        _, days = self._prune_cache(cutoff, pressure=False)
+        _, days = self._prune_cache(cutoff, pressure=False, deadline=deadline)
         return days
 
     @staticmethod
@@ -326,7 +326,7 @@ class MicroCollector:
             if fd is not None:
                 os.close(fd)
 
-    def reclaim_pressure(self, now_ms: int | None = None) -> int:
+    def reclaim_pressure(self, now_ms: int | None = None, *, deadline: float | None = None) -> int:
         """Recycle oldest *closed* UTC-day collector chunks below disk headroom.
 
         Public market cache only, not account state or other model/history paths.
@@ -344,14 +344,16 @@ class MicroCollector:
             log.warning("collector_storage_reclaim_started", free_bytes=free)
             self._reclaiming = True
         today = _day(now_ms if now_ms is not None else time.time_ns() // 1_000_000)
-        removed, _ = self._prune_cache(today, pressure=True)
+        removed, _ = self._prune_cache(today, pressure=True, deadline=deadline)
         free = self._free_bytes()
         if free is not None and free >= _PRESSURE_TARGET_BYTES:
             self._reclaiming = False
         return removed
 
-    def _prune_cache(self, cutoff: str, *, pressure: bool) -> tuple[int, int]:
+    def _prune_cache(self, cutoff: str, *, pressure: bool, deadline: float | None) -> tuple[int, int]:
         entries = 0
+        def expired():
+            return deadline is not None and time.monotonic() >= deadline
         def names(fd):
             nonlocal entries
             if fd is None:
@@ -359,7 +361,7 @@ class MicroCollector:
             with os.scandir(fd) as it:
                 for entry in it:
                     entries += 1
-                    if entries > _PRESSURE_MAX_ENTRIES:
+                    if entries > _PRESSURE_MAX_ENTRIES or expired():
                         return
                     yield entry.name
 
@@ -381,11 +383,15 @@ class MicroCollector:
                             for day in names(symbol):
                                 if re.fullmatch(r'[0-9]{8}', day) and day < cutoff:
                                     partitions.append((day, kind, sym))
+            if expired():
+                return 0, 0
             if entries > _PRESSURE_MAX_ENTRIES:
                 log.warning("collector_reclaim_scan_limited", entries=entries)
                 return 0, 0
             # Oldest day first, then immutable chunk timestamp within the day.
             for day, kind, sym in sorted(partitions):
+                if expired():
+                    return removed, days
                 with self._cache_dir(kind, root_fd, root_identity) as stream:
                     if stream is None:
                         continue
@@ -399,10 +405,10 @@ class MicroCollector:
                             def attached():
                                 return self._cache_attached(root_fd, chain)
                             filenames = sorted(names(folder))
-                            if entries > _PRESSURE_MAX_ENTRIES:
+                            if entries > _PRESSURE_MAX_ENTRIES or expired():
                                 return removed, days
                             for filename in filenames:
-                                if removed >= _PRESSURE_MAX_FILES:
+                                if removed >= _PRESSURE_MAX_FILES or expired():
                                     return removed, days
                                 if pressure:
                                     free = self._free_bytes()
@@ -410,15 +416,15 @@ class MicroCollector:
                                         return removed, days
                                 if not attached():
                                     return removed, days
-                                if self._unlink_chunk(folder, filename, day,
-                                                      MICRO_COLS if kind == 'micro' else TRADE_COLS, device, attached):
+                                if self._unlink_chunk(folder, filename, day, MICRO_COLS if kind == 'micro' else TRADE_COLS,
+                                                      device, lambda: not expired() and attached()):
                                     removed += 1
                             if entries > _PRESSURE_MAX_ENTRIES:
                                 return removed, days
                             # Remove only an empty, still-identical directory, never
                             # an arbitrary tree or files of unknown ownership.
                             try:
-                                if not attached():
+                                if expired() or not attached():
                                     return removed, days
                                 os.rmdir(day, dir_fd=symbol)
                                 days += 1

@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
+import stat
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -29,6 +32,16 @@ TRADE_COLS = ("ts", "px", "qty", "buy")
 # These limits affect recorded training data only, not market delivery.
 _MAX_PENDING_MICRO = 100_000
 _MAX_PENDING_TRADES = 200_000
+# Reserve space shared with the journal and durable Paper state. This is a
+# conservative admission threshold, not a filesystem quota or guarantee.
+_MIN_FREE_BYTES = 512 * 1024 * 1024
+# Start earlier than the write-admission floor, and recover with hysteresis.
+_PRESSURE_START_BYTES = 768 * 1024 * 1024
+_PRESSURE_TARGET_BYTES = 1024 * 1024 * 1024
+_PRESSURE_MAX_FILES = 4096
+_PRESSURE_MAX_ENTRIES = 50_000
+_CHUNK_NAME = re.compile(r"([0-9]{1,15})(?:_[0-9]{20}_[A-Za-z0-9_]+)?\.parquet\Z")
+_SYMBOL_NAME = re.compile(r"[A-Z0-9._-]{1,40}\Z")
 _MAX_TIMESTAMP_MS = 253_402_300_799_000  # last representable UTC second, in milliseconds
 
 
@@ -46,6 +59,8 @@ class MicroCollector:
         self.dropped_micro = self.dropped_trades = self.invalid_timestamps = 0
         self._pending_micro = self._pending_trades = 0
         self._limited_micro = self._limited_trades = False
+        self._storage_deferred = False
+        self._reclaiming = False
 
     def _valid_timestamp(self, ts_ms: int) -> bool:
         if 0 < ts_ms <= _MAX_TIMESTAMP_MS:
@@ -87,7 +102,34 @@ class MicroCollector:
         return self._pending_micro + self._pending_trades
 
     # ------------------------------------------------------------------ persistence
+    def _free_bytes(self) -> int | None:
+        # A fresh collection directory may not exist yet; do not create
+        # anything just to probe. The writer creates it only after admission.
+        path = self.root
+        while True:
+            try:
+                return shutil.disk_usage(path).free
+            except FileNotFoundError:
+                if path == path.parent:
+                    return None
+                path = path.parent
+            except OSError:
+                return None
+
     async def flush(self) -> None:
+        if not self.pending():
+            return
+        free = await asyncio.to_thread(self._free_bytes)
+        if free is None or free < (_PRESSURE_TARGET_BYTES if self._reclaiming else _MIN_FREE_BYTES):
+            # Retain the bounded pending buffer. New samples still obey the
+            # existing admission limits and explicit drop counters.
+            if not self._storage_deferred:
+                log.warning("collector_storage_deferred", free_bytes=free, reserve_bytes=_MIN_FREE_BYTES)
+                self._storage_deferred = True
+            return
+        if self._storage_deferred:
+            log.info("collector_storage_headroom_observed", free_bytes=free)
+            self._storage_deferred = False
         micro, self._micro = self._micro, {}
         trades, self._trades = self._trades, {}
         self._pending_micro = self._pending_trades = 0
@@ -122,27 +164,285 @@ class MicroCollector:
                         tmp.unlink(missing_ok=True)
                     self.rows_written += len(part)
 
-    def prune(self, now_ms: int | None = None) -> int:
+    def prune(self, now_ms: int | None = None, *, deadline: float | None = None) -> int:
         now_ms = now_ms if now_ms is not None else time.time_ns() // 1_000_000
         cutoff = _day(now_ms - self.retention_days * 86_400_000)
-        removed = 0
-        for kind in ("micro", "trades"):
-            base = self.root / kind
-            if not base.exists():
-                continue
-            for sym_dir in base.iterdir():
-                for day_dir in sym_dir.iterdir() if sym_dir.is_dir() else []:
-                    if day_dir.name < cutoff:
-                        shutil.rmtree(day_dir, ignore_errors=True)
-                        removed += 1
+        _, days = self._prune_cache(cutoff, pressure=False, deadline=deadline)
+        return days
+
+    @staticmethod
+    def _mount_id(fd: int) -> int | None:
+        # A device ID alone cannot distinguish a same-device bind mount.
+        # Railway runs Linux; if mount identity is unavailable, do not delete.
+        try:
+            with open(f'/proc/self/fdinfo/{fd}', encoding='ascii') as stream:
+                for line in stream:
+                    if line.startswith('mnt_id:'):
+                        return int(line.split(':', 1)[1])
+        except (OSError, ValueError):
+            pass
+        return None
+
+    @classmethod
+    def _dir_identity(cls, fd: int) -> tuple[int, int, int] | None:
+        try:
+            st = os.fstat(fd)
+            mount = cls._mount_id(fd)
+            if stat.S_ISDIR(st.st_mode) and mount is not None:
+                return st.st_dev, st.st_ino, mount
+        except OSError:
+            pass
+        return None
+
+    @classmethod
+    @contextmanager
+    def _cache_root(cls, path: Path):
+        # Walk every component no-follow; a final-component check alone does
+        # not protect a configured root with an intermediate symlink.
+        fd = None
+        try:
+            try:
+                absolute = path.absolute()
+                if '..' not in absolute.parts:
+                    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                    fd = os.open(absolute.anchor, flags)
+                    for component in absolute.parts[1:]:
+                        child = os.open(component, flags, dir_fd=fd)
+                        os.close(fd)
+                        fd = child
+                    if cls._dir_identity(fd) is None:
+                        os.close(fd)
+                        fd = None
+            except (AttributeError, OSError):
+                if fd is not None:
+                    os.close(fd)
+                    fd = None
+            yield fd
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    @classmethod
+    @contextmanager
+    def _cache_dir(cls, name, parent, root_identity):
+        """Open a child on the positively identified collection mount."""
+        fd = None
+        try:
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                identity = cls._dir_identity(fd)
+                if identity is None or (identity[0], identity[2]) != (root_identity[0], root_identity[2]):
+                    os.close(fd)
+                    fd = None
+            except (AttributeError, OSError):
+                if fd is not None:
+                    os.close(fd)
+                    fd = None
+            yield fd
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def _cache_attached(self, root_fd: int, chain: tuple) -> bool:
+        root_identity = self._dir_identity(root_fd)
+        if root_identity is None:
+            return False
+        with self._cache_root(self.root) as current:
+            if current is None or self._dir_identity(current) != root_identity:
+                return False
+        parent = root_fd
+        for name, child in chain:
+            child_identity = self._dir_identity(child)
+            with self._cache_dir(name, parent, root_identity) as current:
+                if current is None or child_identity is None or self._dir_identity(current) != child_identity:
+                    return False
+            parent = child
+        return True
+
+    @classmethod
+    def _unlink_chunk(cls, day_fd: int, filename: str, day: str, cols: tuple, device: int, attached) -> bool:
+        match = _CHUNK_NAME.fullmatch(filename)
+        if not match or not 0 < int(match[1]) <= _MAX_TIMESTAMP_MS or _day(int(match[1])) != day:
+            return False
+        fd = None
+        try:
+            named = os.stat(filename, dir_fd=day_fd, follow_symlinks=False)
+            if (not stat.S_ISREG(named.st_mode) or named.st_dev != device or
+                    named.st_nlink != 1 or named.st_size < 12):
+                return False
+            fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=day_fd)
+            before = os.fstat(fd)
+            mount = cls._mount_id(day_fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or mount is None or
+                    cls._mount_id(fd) != mount or (named.st_dev, named.st_ino, named.st_size,
+                    named.st_mtime_ns, named.st_ctime_ns) != (before.st_dev, before.st_ino,
+                    before.st_size, before.st_mtime_ns, before.st_ctime_ns)):
+                return False
+            with os.fdopen(fd, 'rb', closefd=False) as f:
+                if f.read(4) != b'PAR1':
+                    return False
+                f.seek(-8, os.SEEK_END)
+                footer = f.read(8)
+                size = int.from_bytes(footer[:4], 'little')
+                if footer[4:] != b'PAR1' or not 0 < size <= min(_MAX_FILE_FOOTER_BYTES, before.st_size-12):
+                    return False
+                f.seek(0)
+                parquet = pq.ParquetFile(f, thrift_string_size_limit=_MAX_FILE_FOOTER_BYTES,
+                                         thrift_container_size_limit=_MAX_FILE_FOOTER_BYTES)
+                schema = parquet.schema_arrow
+                if (tuple(schema.names) != cols or not pa.types.is_integer(schema.field('ts').type) or
+                        any(not (pa.types.is_integer(field.type) or pa.types.is_floating(field.type))
+                            for field in schema)):
+                    return False
+                # Filename/day agreement is insufficient: reject copied or
+                # misnamed chunks whose bounded metadata cannot prove all
+                # actual recorded timestamps belong to that closed day.
+                metadata = parquet.metadata
+                if metadata.num_rows < 1 or metadata.num_row_groups < 1:
+                    return False
+                for i in range(metadata.num_row_groups):
+                    group = metadata.row_group(i)
+                    ts = group.column(0).statistics
+                    if (group.num_rows < 1 or ts is None or not ts.has_min_max or ts.null_count != 0 or
+                            type(ts.min) is not int or type(ts.max) is not int or
+                            not 0 < ts.min <= ts.max <= _MAX_TIMESTAMP_MS or
+                            _day(ts.min) != day or _day(ts.max) != day):
+                        return False
+                current = os.stat(filename, dir_fd=day_fd, follow_symlinks=False)
+                if current.st_nlink != 1 or _file_version(f) != (current.st_dev, current.st_ino, current.st_size,
+                                        current.st_mtime_ns, current.st_ctime_ns):
+                    return False
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != _file_version(f):
+                    return False
+                # This is a cooperative-owner directory, not an atomic check
+                # against a hostile writer replacing the name after stat.
+                if not attached():
+                    return False
+                os.unlink(filename, dir_fd=day_fd)
+                return True
+        except (OSError, ValueError, pa.ArrowException):
+            return False
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def reclaim_pressure(self, now_ms: int | None = None, *, deadline: float | None = None) -> int:
+        """Recycle oldest *closed* UTC-day collector chunks below disk headroom.
+
+        Public market cache only, not account state or other model/history paths.
+        Each pass is bounded; if more space is needed it continues next pass.
+        """
+        free = self._free_bytes()
+        if free is None:
+            return 0
+        if free >= _PRESSURE_TARGET_BYTES:
+            self._reclaiming = False
+            return 0
+        if not self._reclaiming and free >= _PRESSURE_START_BYTES:
+            return 0
+        if not self._reclaiming:
+            log.warning("collector_storage_reclaim_started", free_bytes=free)
+            self._reclaiming = True
+        today = _day(now_ms if now_ms is not None else time.time_ns() // 1_000_000)
+        removed, _ = self._prune_cache(today, pressure=True, deadline=deadline)
+        free = self._free_bytes()
+        if free is not None and free >= _PRESSURE_TARGET_BYTES:
+            self._reclaiming = False
         return removed
+
+    def _prune_cache(self, cutoff: str, *, pressure: bool, deadline: float | None) -> tuple[int, int]:
+        entries = 0
+        def expired():
+            return deadline is not None and time.monotonic() >= deadline
+        def names(fd):
+            nonlocal entries
+            if fd is None:
+                return
+            with os.scandir(fd) as it:
+                for entry in it:
+                    entries += 1
+                    if entries > _PRESSURE_MAX_ENTRIES or expired():
+                        return
+                    yield entry.name
+
+        removed = days = 0
+        with self._cache_root(self.root) as root_fd:
+            if root_fd is None:
+                return 0, 0
+            root_identity = self._dir_identity(root_fd)
+            if root_identity is None:
+                return 0, 0
+            device = root_identity[0]
+            partitions = []
+            for kind in ('micro', 'trades'):
+                with self._cache_dir(kind, root_fd, root_identity) as stream:
+                    for sym in names(stream):
+                        if not _SYMBOL_NAME.fullmatch(sym) or sym in ('.', '..'):
+                            continue
+                        with self._cache_dir(sym, stream, root_identity) as symbol:
+                            for day in names(symbol):
+                                if re.fullmatch(r'[0-9]{8}', day) and day < cutoff:
+                                    partitions.append((day, kind, sym))
+            if expired():
+                return 0, 0
+            if entries > _PRESSURE_MAX_ENTRIES:
+                log.warning("collector_reclaim_scan_limited", entries=entries)
+                return 0, 0
+            # Oldest day first, then immutable chunk timestamp within the day.
+            for day, kind, sym in sorted(partitions):
+                if expired():
+                    return removed, days
+                with self._cache_dir(kind, root_fd, root_identity) as stream:
+                    if stream is None:
+                        continue
+                    with self._cache_dir(sym, stream, root_identity) as symbol:
+                        if symbol is None:
+                            continue
+                        with self._cache_dir(day, symbol, root_identity) as folder:
+                            if folder is None:
+                                continue
+                            chain = ((kind, stream), (sym, symbol), (day, folder))
+                            def attached():
+                                return self._cache_attached(root_fd, chain)
+                            filenames = sorted(names(folder))
+                            if entries > _PRESSURE_MAX_ENTRIES or expired():
+                                return removed, days
+                            for filename in filenames:
+                                if removed >= _PRESSURE_MAX_FILES or expired():
+                                    return removed, days
+                                if pressure:
+                                    free = self._free_bytes()
+                                    if free is None or free >= _PRESSURE_TARGET_BYTES:
+                                        return removed, days
+                                if not attached():
+                                    return removed, days
+                                if self._unlink_chunk(folder, filename, day, MICRO_COLS if kind == 'micro' else TRADE_COLS,
+                                                      device, lambda: not expired() and attached()):
+                                    removed += 1
+                            if entries > _PRESSURE_MAX_ENTRIES:
+                                return removed, days
+                            # Remove only an empty, still-identical directory, never
+                            # an arbitrary tree or files of unknown ownership.
+                            try:
+                                if expired() or not attached():
+                                    return removed, days
+                                os.rmdir(day, dir_fd=symbol)
+                                days += 1
+                            except OSError:
+                                pass
+        return removed, days
 
     async def run(self, interval_s: float = 60.0) -> None:
         while True:
             await asyncio.sleep(interval_s)
             try:
-                await self.flush()
+                # Existing retention must still run when disk-full prevents
+                # a flush. Do not shorten the retention or delete other data.
                 await asyncio.to_thread(self.prune)
+                removed = await asyncio.to_thread(self.reclaim_pressure)
+                if removed:
+                    log.info("collector_storage_reclaimed", chunks=removed)
+                await self.flush()
             except OSError as e:          # disk problems must never take trading down
                 log.error("collector_flush_failed", error=repr(e))
 

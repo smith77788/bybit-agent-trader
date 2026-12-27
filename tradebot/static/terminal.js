@@ -61,6 +61,7 @@ let chartOpenedFromLab = false;
 let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
+  lastStateMono = null,
   accountRequest = null,
   accountRequestProof = null,
   accountProof = null,
@@ -530,6 +531,7 @@ function retireAccountRead() {
   const request = accountRequest;
   accountRequest = null;
   lastState = 0;
+  lastStateMono = null;
   request?.abort();
 }
 async function loadState() {
@@ -576,6 +578,7 @@ async function loadState() {
       paperCloseAttempts = new Set();
     }
     lastState = Date.now();
+    lastStateMono = performance.now();
     stateError = "";
     $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
     const personal = !!account.personal_demo;
@@ -1423,8 +1426,9 @@ const AUTOPILOT_START_CONFIG_FIELDS = Object.freeze([
   "scan_top", "max_positions", "max_orders_per_day", "min_turnover_musd", "max_spread_bps",
 ]);
 function autopilotAccountStale() {
-  const age = Date.now() - lastState;
-  return !lastState || age < 0 || age >= AUTOPILOT_START_ACCOUNT_MAX_AGE_MS;
+  return !lastState || lastStateMono === null ||
+    ![Date.now() - lastState, performance.now() - lastStateMono]
+      .every(age => age >= 0 && age < AUTOPILOT_START_ACCOUNT_MAX_AGE_MS);
 }
 function autopilotStatusStale() {
   if (!autopilotStatus) return false;
@@ -1480,6 +1484,30 @@ function paperCycleHistoryValid(session) {
   if (session.status === "goal_reached") return !open && rows.length > 0;
   return !open && ["loss_limit", "risk_exhausted", "expired"].includes(session.status);
 }
+function paperCycleTermsConfirmed(session) {
+  // Only called after structural validation. Match the monetary precedence
+  // in paper_cycles.terms; an open position and a previous session are not
+  // terminal receipts. Never infer expiry from the WebView clock.
+  const monetary = ["goal_reached", "loss_limit", "risk_exhausted"];
+  if (!monetary.includes(session.status) &&
+      !["ready", "expired", "cycle_limit"].includes(session.status)) return true;
+  let total = 0, losses = 0;
+  for (const row of session.cycles) {
+    if (!Number.isFinite(row.pnl)) return false;
+    total += row.pnl;
+    losses += Math.min(row.pnl, 0);
+  }
+  if (!Number.isFinite(total) || !Number.isFinite(losses)) return false;
+  const limit = -session.spec.loss_limit + 1e-9;
+  const reason = total >= session.spec.goal_profit ? "goal_reached"
+    : total <= limit ? "loss_limit" : losses <= limit ? "risk_exhausted" : null;
+  return reason === null ? !monetary.includes(session.status) : reason === session.status;
+}
+function autopilotCycleTermsBlocked(status) {
+  const session = status?.cycle_session;
+  return (status?.cycle_control === true || status?.cycle_setup === "fixed_session") &&
+    paperCycleHistoryValid(session) && !paperCycleTermsConfirmed(session);
+}
 function autopilotCycleHistoryBlocked(status) {
   const session = status?.cycle_session;
   return (status?.cycle_control === true || status?.cycle_setup === "fixed_session") &&
@@ -1488,7 +1516,7 @@ function autopilotCycleHistoryBlocked(status) {
 function autopilotCycleStartBlocked(status) {
   return ["single_owner_required", "owner_only", "broker_unavailable", "invalid_config"].includes(status?.cycle_setup)
     || status?.cycle_session?.status === "session_mismatch" || autopilotFixedCycleEnded(status)
-    || autopilotCycleHistoryBlocked(status)
+    || autopilotCycleHistoryBlocked(status) || autopilotCycleTermsBlocked(status)
     || (status?.cycle_control === true && status.cycle_session?.status !== "ready");
 }
 function autopilotCycleSetupNote(status) {
@@ -1514,6 +1542,8 @@ function autopilotReadinessText() {
   const status = autopilotStatus;
   if (status?.enabled === false && autopilotStatusStale())
     return "Статус демо-автотрейда устарел. Обновите его перед запуском.";
+  if (status?.enabled === true && autopilotStatusStale())
+    return "Статус демо-автотрейда устарел. Текущая работа не подтверждена. Обновите статус.";
   if (status?.enabled === false && cycleCreatePending)
     return "Запуск недоступен, пока не завершится сохранение демо-сессии.";
   if (status?.enabled === false && autopilotMalformedLimits(status))
@@ -1522,6 +1552,8 @@ function autopilotReadinessText() {
     return "Настройки и сохранённая демо-сессия не совпадают. Запуск заблокирован.";
   if (status?.enabled === false && autopilotCycleHistoryBlocked(status))
     return "История демо-циклов не подтверждена. Обновите статус перед запуском.";
+  if (status?.enabled === false && autopilotCycleTermsBlocked(status))
+    return "Состояние демо-сессии не подтверждено суммами журнала. Обновите статус.";
   if (status?.enabled === false && autopilotFixedCycleEnded(status))
     return "Фиксированная демо-сессия завершена. Запуск заблокирован.";
   if (status?.enabled === false && status.cycle_control === true && status.cycle_session?.status === "not_configured")
@@ -1534,7 +1566,7 @@ function autopilotReadinessText() {
     if (status.scan_top === 0)
       return "Число пар за проход установлено в 0. Новые позиции не открываются.";
     if (status.orders_today >= status.max_orders_per_day)
-      return "Дневной лимит исчерпан: за текущие сутки UTC новые демо-позиции не открываются.";
+      return "Дневной лимит исчерпан (по последнему статусу). Обновите статус для актуальной проверки.";
     // An empty list also represents a failed position read. Only positive,
     // validated position evidence can establish an occupied limit.
     const open = autopilotPairs(status).length;
@@ -1709,19 +1741,11 @@ function autopilotCycleSummary(session) {
   const closed = good.filter(c => c.state === "closed");
   const recorded = closed.filter(c => Number.isFinite(c.pnl));
   const total = recorded.reduce((sum, c) => sum + c.pnl, 0);
-  // Match the server ledger's monetary evidence, without changing admission.
-  // A reported terminal flag alone cannot certify a partial or conflicting result.
-  if (["goal_reached", "loss_limit", "risk_exhausted"].includes(session.status)) {
-    const complete = recorded.length === closed.length && Number.isFinite(total);
-    const limit = -session.spec.loss_limit + 1e-9;
-    const losses = session.status === "risk_exhausted"
-      ? recorded.reduce((sum, c) => sum + Math.min(c.pnl, 0), 0) : total;
-    const supported = session.status === "goal_reached"
-      ? total >= session.spec.goal_profit
-      : Number.isFinite(losses) && losses <= limit &&
-        (session.status !== "risk_exhausted" || (total < session.spec.goal_profit && total > limit));
-    if (!complete || !supported) label = "Итог по лимиту не подтверждён";
-  }
+  // Do not let a declared status overrule incomplete or contradictory P&L.
+  // Preserve the independently readable rows and subtotal for inspection.
+  if (!paperCycleTermsConfirmed(session))
+    label = ["goal_reached", "loss_limit", "risk_exhausted"].includes(session.status)
+      ? "Итог по лимиту не подтверждён" : "Состояние сессии не подтверждено";
   const amount = v => (v > 0 ? "+" : "") + v.toFixed(2) + " USDT";
   // A close can be visible before its receipt is complete. A subtotal is
   // not the session result, and a session with no recorded result is not flat.
@@ -1751,7 +1775,8 @@ function autopilotCycleForm(status) {
   const allowed = ["not_configured", "expired", "goal_reached", "loss_limit", "risk_exhausted", "cycle_limit"];
   const session = status.cycle_session;
   if (!allowed.includes(session?.status)) return "";
-  if (session.status === "not_configured" ? !paperCycleEmptyEnvelope(session) : !paperCycleHistoryValid(session)) return "";
+  if (session.status === "not_configured" ? !paperCycleEmptyEnvelope(session)
+    : !paperCycleHistoryValid(session) || !paperCycleTermsConfirmed(session)) return "";
   return `<details data-autopilot-cycle-details><summary>Новая демо-сессия</summary>
     <form data-autopilot-cycle-form>
       <p class="muted">Сохранение не запускает автотрейд. Лимит считается по плановому стопу; при гэпе потери могут быть больше.</p>
@@ -1818,12 +1843,14 @@ function bindAutopilotCycleForm(target, status) {
         current: () => !pending.overdue && current(), signal: controller.signal,
       });
       const saved = receipt?.cycle_session;
-      // A matching ID alone does not confirm Paper ownership or the saved terms.
+      // Creation of a fresh UUID persists an empty ledger. A later or
+      // contradictory ready response is not a receipt of that initial state.
       const confirmed = receipt?.paper_control === true && receipt.cycle_control === true &&
         receipt.enabled === false && saved?.status === "ready" && paperCycleHistoryValid(saved) &&
+        saved.cycles.length === 0 && paperCycleTermsConfirmed(saved) &&
         Object.entries(cycle).every(([key, value]) => saved.spec[key] === value);
       if (current() && confirmed)
-        toast("Демо-сессия сохранена. Автотрейд не запускался.");
+        toast("Демо-сессия сохранена. Автотрейд выключен в полученном статусе.");
       else if (current()) toast("Сохранение не подтверждено. Проверяю состояние.");
     } catch (error) {
       if (!pending.overdue && current()) toast(error?.message || "Результат неизвестен. Проверяю состояние.");
@@ -1962,7 +1989,7 @@ async function loadAutopilotStatus(manual = false) {
     const keepForm = hasDraft && sameCycleDraftScope ? editing : null;
     const html = `<p class="autopilot-state"><b>${title}</b></p>
       ${facts([["Пар за проход (лимит)", status.scan_top],
-        ["Демо-заявок сегодня / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
+        ["Демо-заявок на момент статуса / лимит", status.orders_today + " / " + status.max_orders_per_day]])}
       ${status.paper_control === true ? autopilotTickLine(status) : ""}
       ${status.fee_adjusted_rank === true ? line("Отбор входов", "Прибыль к риску после расчётных комиссий") : ""}
       ${status.paper_control === true && autopilotAccountReady() ? autopilotCycleSetupNote(status) + autopilotCycleSummary(status.cycle_session) + autopilotCycleForm(status) : ""}
@@ -2148,7 +2175,7 @@ const LAB_REPORT_TIMEOUT_MS = 12000, LAB_RUN_TIMEOUT_MS = 180000;
 const LAB_REPORT_READ_LIMIT = 2;
 let labReportReadsInFlight = 0;
 let labRequest = 0, labRunningPair = null, labRead = null, labNeedsRead = null;
-let labReportProof, labRunningProof, labRunOverdue = false, labDisplayedInterval = null;
+let labReportProof, labRunningProof, labRunOverdue = false, labDisplayedInterval = null, labDisplayedIntervalProof = null;
 const LAB_STALLED_RUN = "Результат запуска неизвестен. Новый запуск недоступен, пока предыдущий запрос не завершится.";
 function abortLabRead() {
   labRead?.abort();
@@ -2184,7 +2211,13 @@ function syncLabReportProof() {
   // A mounted report (and its history handlers) belongs to the previous proof.
   retireLabReport();
   labReportProof = proof;
-  if (proof) refreshLabReport();
+  // The retired read can observe the proof change between account poll ticks.
+  // Retire the old account projection immediately, and admit the replacement
+  // report only after the existing signed account read succeeds.
+  if (!accountProjectionCurrent()) {
+    retireStaleAccountProjection();
+    if (proof) void loadState();
+  } else if (proof) refreshLabReport();
   return true;
 }
 $("labHistory").addEventListener("click", event => {
@@ -2200,10 +2233,12 @@ function updateLabIntervalLabel(interval) {
   // research run. A later signed account refresh can catch up after it settles.
   if (labRunningPair !== null || labNeedsRead !== null || !LAB_INTERVALS.has(interval)) return false;
   labDisplayedInterval = interval;
+  labDisplayedIntervalProof = accountProof;
   const label = $("labInterval"), text = period(interval) + " · до 5000 свечей";
-  if (label.textContent === text) return false;
+  const changed = label.textContent !== text;
   label.textContent = text;
-  return true;
+  syncLabResearchControls();
+  return changed;
 }
 function validLabReport(reading) {
   const r = reading?.report;
@@ -2212,17 +2247,23 @@ function validLabReport(reading) {
   const validDate = (ms) => nonnegative(ms) && ms <= 8.64e15;
   const summary = (row) => Number.isFinite(row?.ret_pct) && count(row.trades);
   const regimes = (list) => Array.isArray(list) && list.length > 0 &&
-    list.every((name) => Object.prototype.hasOwnProperty.call(regimeNames, name));
+    list.every((name) => typeof name === "string" && Object.prototype.hasOwnProperty.call(regimeNames, name)) &&
+    new Set(list).size === list.length;
+  const regimeKey = (list) => [...list].sort().join(",");
   if (!r || typeof reading.symbol !== "string" || !/^[A-Z0-9._-]{1,24}$/.test(reading.symbol) ||
       !nonnegative(reading.ts) || !validDate(reading.ts * 1000) ||
       !LAB_INTERVALS.has(r.interval) || typeof r.summary !== "string" ||
       !validDate(r.holdout_ts) || !validDate(r.last_ts) || r.holdout_ts > r.last_ts ||
-      !count(r.min_trades) || !nonnegative(r.max_dd) || !count(r.bars) ||
+      !count(r.min_trades) || !nonnegative(r.max_dd) || !count(r.bars) || r.bars < 1 || r.bars > 5000 ||
       !summary(r.baseline) || !nonnegative(r.assumptions?.fee_bps) || !nonnegative(r.assumptions?.slip_bps) ||
-      !Array.isArray(r.trials) || !r.trials.every((t) =>
+      !Array.isArray(r.trials) || r.trials.length > 7 || !r.trials.every((t) =>
         regimes(t?.regimes) && Number.isFinite(t.first?.ret_pct) && Number.isFinite(t.second?.ret_pct))) return false;
+  // The research service tests the seven nonempty subsets of three regimes.
+  // Do not present duplicated variants or a selection absent from its own report.
+  const tested = new Set(r.trials.map(t => regimeKey(t.regimes)));
+  if (tested.size !== r.trials.length) return false;
   if (r.selected == null) return r.check == null && r.stress == null;
-  return regimes(r.selected) && summary(r.check) && summary(r.stress) &&
+  return regimes(r.selected) && tested.has(regimeKey(r.selected)) && summary(r.check) && summary(r.stress) &&
     nonnegative(r.check.winrate) && r.check.winrate <= 1 &&
     nonnegative(r.check.max_dd_pct) && Number.isFinite(r.check.avg_r);
 }
@@ -2269,8 +2310,23 @@ function renderLabRunWait() {
 function syncLabResearchControls() {
   // A replacement proof is not a fresh snapshot of the account settings.
   const ready = accountProjectionCurrent();
+  if (!ready || labDisplayedIntervalProof !== accountProof) {
+    labDisplayedInterval = null;
+    labDisplayedIntervalProof = null;
+  }
+  const intervalKnown = ready && LAB_INTERVALS.has(account?.interval);
   if (!ready) $("labInterval").textContent = "";
-  $("experiment").disabled = !ready || labRunningPair !== null || labNeedsRead !== null;
+  else if (!intervalKnown) {
+    $("labInterval").textContent = labDisplayedInterval === null
+      ? "Таймфрейм не подтверждён"
+      : "Последний: " + period(labDisplayedInterval) + " · текущий не подтверждён";
+  }
+  const scopeMatches = intervalKnown && labDisplayedInterval === account.interval;
+  if (intervalKnown && !scopeMatches && labRunningPair === null && labNeedsRead === null)
+    $("labInterval").textContent = labDisplayedInterval === null
+      ? "Ожидаем подтверждение таймфрейма"
+      : "Последний: " + period(labDisplayedInterval) + " · ожидаем обновление";
+  $("experiment").disabled = !scopeMatches || labRunningPair !== null || labNeedsRead !== null;
 }
 function refreshLabReport(restoreFocus = false) {
   if (!labReportVisible(symbol)) return;
@@ -2423,7 +2479,14 @@ $("experiment").onclick = async () => {
     return;
   }
   if (syncLabReportProof() || !proof || labRunningPair !== null || labNeedsRead || !labReportVisible(pair)) return;
-  const interval = LAB_INTERVALS.has(account?.interval) ? account.interval : null;
+  // An unknown or malformed interval cannot identify the research receipt.
+  // A saved report is still readable, but a new run needs a fresh valid value.
+  if (!LAB_INTERVALS.has(account?.interval) || labDisplayedInterval !== account.interval ||
+      labDisplayedIntervalProof !== proof) {
+    syncLabResearchControls();
+    return;
+  }
+  const interval = account.interval;
   $("labHistory").hidden=true;
   labReportProof = proof;
   labRunningPair = pair;

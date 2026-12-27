@@ -21,10 +21,23 @@ async def check(width, outcome):
             page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 600)
             page.set_default_timeout(3500)
             old_started, release = asyncio.Event(), asyncio.Event()
-            reads, writes, errors = [], [], []
+            state_started, state_release = asyncio.Event(), asyncio.Event()
+            reads, writes, errors, state_reads = [], [], [], []
             old, new = header(42)["X-Init-Data"], header(43)["X-Init-Data"]
             old_report = reading("BTCUSDT")
             old_report["report"]["summary"] = "fixture\nOLD_SAVED_RESULT\n"
+            # This recovery should be initiated by the retired read itself,
+            # not eventually by the 2-second poll (account read every fifth tick).
+            await page.add_init_script("""(() => {
+                const interval = window.setInterval.bind(window);
+                window.setInterval = (fn, ms, ...args) => {
+                    if (ms === 2000) {
+                        window.scopeRefreshHeld = true;
+                        return 0;
+                    }
+                    return interval(fn, ms, ...args);
+                };
+            })()""")
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             async def route(r):
@@ -40,6 +53,14 @@ async def check(width, outcome):
                 if request.url.endswith("/api/autopilot"):
                     return await r.fulfill(json={"paper_control": True, "enabled": False,
                                                 "scan_top": 5, "orders_today": 0, "max_orders_per_day": 10})
+                if request.url.endswith("/api/state"):
+                    state_proof = (await request.all_headers())["x-init-data"]
+                    state_reads.append(state_proof)
+                    if state_proof == new:
+                        state_started.set()
+                        await state_release.wait()
+                        if outcome == "state_denied":
+                            return await r.fulfill(status=403, json={"error": "synthetic account denial"})
                 if not request.url.endswith("/api/lab"):
                     return await r.continue_()
                 proof = (await request.all_headers())["x-init-data"]
@@ -61,6 +82,7 @@ async def check(width, outcome):
                 await page.click("body > nav [data-go=lab]")
                 await page.locator("#labResearch > summary").click()
                 await asyncio.wait_for(old_started.wait(), 3)
+                await page.wait_for_function("window.scopeRefreshHeld && accountRequest === null && autopilotRequest === null")
                 result = page.locator("#result")
                 await page.evaluate("""() => {
                     const result = document.getElementById('result');
@@ -74,18 +96,31 @@ async def check(width, outcome):
                 release.set()
                 if outcome == "same":
                     await expect(page.locator("#gate")).to_be_visible(timeout=2200)
-                    assert reads == [old]
+                    assert reads == [old] and new not in state_reads
                 elif outcome == "lost":
                     await expect(result).to_be_empty(timeout=2200)
-                    assert reads == [old]
+                    await expect(page.locator("#labInterval")).to_be_empty()
+                    await expect(page.locator("#experiment")).to_be_disabled()
+                    assert reads == [old] and new not in state_reads
                 else:
-                    await expect(result).to_contain_text("Здесь появится результат первого исследования", timeout=2200)
-                    assert reads == [old, new]
-                    await expect(page.locator("#gate")).to_be_hidden()
+                    await asyncio.wait_for(state_started.wait(), 2.2)
+                    await expect(result).to_be_empty()
+                    await expect(page.locator("#labInterval")).to_be_empty()
+                    await expect(page.locator("#experiment")).to_be_disabled()
+                    assert reads == [old]
+                    state_release.set()
+                    if outcome == "state_denied":
+                        await expect(page.locator("#gate")).to_be_visible()
+                        assert reads == [old] and state_reads.count(new) == 1
+                    else:
+                        await expect(result).to_contain_text("Здесь появится результат первого исследования", timeout=2200)
+                        assert reads == [old, new] and state_reads.count(new) == 1
+                        await expect(page.locator("#gate")).to_be_hidden()
                 assert not await page.evaluate("window.sawOldResult")
                 assert not writes and not errors and not engine.ex.positions()
             finally:
                 release.set()
+                state_release.set()
                 await browser.close()
 
 
@@ -201,7 +236,7 @@ async def check_settled(width, outcome):
 
 
 async def main():
-    for width, outcome in ((320, "403"), (390, "success"), (430, "disconnect"), (1280, "same"), (390, "lost")):
+    for width, outcome in ((320, "403"), (390, "success"), (430, "disconnect"), (1280, "same"), (390, "lost"), (390, "state_denied")):
         if os.getenv("RESEARCH_SCOPE_CASE") not in (None, outcome):
             continue
         await check(width, outcome)

@@ -21,11 +21,24 @@ async def check(width, outcome):
             page = await browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 600)
             page.set_default_timeout(3500)
             old_started, release = asyncio.Event(), asyncio.Event()
-            reads, writes, errors = [], [], []
+            state_started, state_release = asyncio.Event(), asyncio.Event()
+            reads, writes, errors, replacement_states = [], [], [], []
             old, new = header(42)["X-Init-Data"], header(43)["X-Init-Data"]
             old_report = reading("BTCUSDT")
             old_report["report"]["summary"] = "fixture\nOLD_SAVED_RESULT\n"
             page.on("pageerror", lambda error: errors.append(str(error)))
+            # The replacement proof must resume on the retiring read, not depend
+            # on when the background refresh timer is next scheduled.
+            await page.add_init_script("""
+                const originalInterval = window.setInterval.bind(window);
+                window.setInterval = (fn, ms, ...args) => {
+                    if (fn.name === "refresh" && ms === 2000) {
+                        window.scopeRefreshHeld = true;
+                        return originalInterval(fn, 60000, ...args);
+                    }
+                    return originalInterval(fn, ms, ...args);
+                };
+            """)
 
             async def route(r):
                 request = r.request
@@ -40,6 +53,13 @@ async def check(width, outcome):
                 if request.url.endswith("/api/autopilot"):
                     return await r.fulfill(json={"paper_control": True, "enabled": False,
                                                 "scan_top": 5, "orders_today": 0, "max_orders_per_day": 10})
+                if request.url.endswith("/api/state"):
+                    proof = (await request.all_headers())["x-init-data"]
+                    if proof == new:
+                        replacement_states.append(proof)
+                        state_started.set()
+                        await state_release.wait()
+                    return await r.continue_()
                 if not request.url.endswith("/api/lab"):
                     return await r.continue_()
                 proof = (await request.all_headers())["x-init-data"]
@@ -61,6 +81,7 @@ async def check(width, outcome):
                 await page.click("body > nav [data-go=lab]")
                 await page.locator("#labResearch > summary").click()
                 await asyncio.wait_for(old_started.wait(), 3)
+                await page.wait_for_function("window.scopeRefreshHeld && accountRequest === null && autopilotRequest === null")
                 result = page.locator("#result")
                 await page.evaluate("""() => {
                     const result = document.getElementById('result');
@@ -79,13 +100,20 @@ async def check(width, outcome):
                     await expect(result).to_be_empty(timeout=2200)
                     assert reads == [old]
                 else:
+                    await asyncio.wait_for(state_started.wait(), 2)
+                    await expect(result).to_be_empty()
+                    await expect(page.locator("#experiment")).to_be_disabled()
+                    assert reads == [old], "a replacement report must wait for its signed account snapshot"
+                    state_release.set()
                     await expect(result).to_contain_text("Здесь появится результат первого исследования", timeout=2200)
                     assert reads == [old, new]
+                    assert replacement_states == [new]
                     await expect(page.locator("#gate")).to_be_hidden()
                 assert not await page.evaluate("window.sawOldResult")
                 assert not writes and not errors and not engine.ex.positions()
             finally:
                 release.set()
+                state_release.set()
                 await browser.close()
 
 

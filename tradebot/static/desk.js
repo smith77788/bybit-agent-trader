@@ -92,7 +92,7 @@ function askReview(ref,version){
 }
 
 const benches={base:"Базовая",filtered:"Отбор режимов",trend:"Тренд MA50"};
-function walkReport(w){
+function walkReport(w,maxDd){
   if(w==null)return ""; // Older saved reports need not include the optional block.
   const unavailable=()=>empty("Данные по периодам неполные");
   const count=n=>Number.isSafeInteger(n)&&n>=0;
@@ -108,7 +108,12 @@ function walkReport(w){
   // Match desk/evaluation.py: only alternative strategies can qualify, the
   // sampled periods are ordered and disjoint, and a hit requires a forecast.
   const forecast=w.calls===0?w.brier===null:Number.isFinite(w.brier)&&w.brier>=0&&w.brier<=1;
-  if(windows.length!==3||!Array.isArray(w.passes)||w.passes.length>2||
+  // Same tolerance as desk/evaluation.greater; don't promote breakeven
+  // noise or a drawdown indistinguishable from the configured cap.
+  const close=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&
+    Math.abs(a-b)<=Math.max(1e-10,1e-12*Math.max(Math.abs(a),Math.abs(b)));
+  const greater=(a,b)=>a>b&&!close(a,b);
+  if(!Number.isFinite(maxDd)||maxDd<=0||maxDd>100||windows.length!==3||!Array.isArray(w.passes)||w.passes.length>2||
       !w.passes.every(k=>k==="filtered"||k==="trend")||new Set(w.passes).size!==w.passes.length||
       ![w.calls,w.hits,w.horizon,w.embargo].every(count)||w.hits>w.calls||w.horizon===0||!forecast||
       !stats.every(k=>{
@@ -117,10 +122,34 @@ function walkReport(w){
           count(t.trades)&&count(t.profitable)&&t.profitable<=windows.length;
       })||
       !windows.every((f,i)=>stamp(f?.start)&&stamp(f.end)&&f.start<=f.end&&
-        (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades)))||
-      // The backend counts completed simulated trades across these exact windows.
-      !stats.every(k=>windows.reduce((n,f)=>n+f[k].trades,0)===w.totals[k].trades))
+        (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades)&&
+          Number.isFinite(f[k]?.max_dd_pct)&&f[k].max_dd_pct>=0)))
     return unavailable();
+
+  // The producer aggregates independent windows, including zero floors for
+  // wiped-out accounts. Verify the supplied totals before presenting a return
+  // or qualification; never replace them with a new financial prediction.
+  const aggregates=Object.fromEntries(stats.map(k=>{
+    const runs=windows.map(f=>f[k]);
+    return [k,{
+      trades:runs.reduce((n,r)=>n+r.trades,0),
+      profitable:runs.filter(r=>greater(r.ret_pct,0)).length,
+      ret_pct:100*(runs.reduce((factor,r)=>factor*Math.max(0,1+r.ret_pct/100),1)-1),
+      max_window_dd:Math.max(...runs.map(r=>r.max_dd_pct)),
+    }];
+  }));
+  if(!stats.every(k=>{
+    const t=w.totals[k], a=aggregates[k];
+    return t.trades===a.trades&&t.profitable===a.profitable&&
+      close(t.ret_pct,a.ret_pct)&&close(t.max_window_dd,a.max_window_dd);
+  }))return unavailable();
+  const qualified=[["filtered","stress"],["trend","trend_stress"]].filter(([k,stress])=>{
+    const a=aggregates[k];
+    return a.trades>=30&&greater(a.ret_pct,Math.max(0,aggregates.base.ret_pct))&&
+      a.profitable>=2&&greater(aggregates[stress].ret_pct,0)&&
+      windows.every(f=>f[k].trades>=5&&greater(maxDd,f[stress].max_dd_pct)&&greater(maxDd,f[k].max_dd_pct));
+  }).map(([k])=>k);
+  if(qualified.length!==w.passes.length||!qualified.every(k=>w.passes.includes(k)))return unavailable();
 
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";
   const scale=Math.max(.01,...w.windows.flatMap(f=>keys.map(k=>Math.abs(f[k].ret_pct))));

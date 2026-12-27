@@ -2184,7 +2184,13 @@ function syncLabReportProof() {
   // A mounted report (and its history handlers) belongs to the previous proof.
   retireLabReport();
   labReportProof = proof;
-  if (proof) refreshLabReport();
+  // The retired read can observe the proof change between account poll ticks.
+  // Retire the old account projection immediately, and admit the replacement
+  // report only after the existing signed account read succeeds.
+  if (!accountProjectionCurrent()) {
+    retireStaleAccountProjection();
+    if (proof) void loadState();
+  } else if (proof) refreshLabReport();
   return true;
 }
 $("labHistory").addEventListener("click", event => {

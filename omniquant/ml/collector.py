@@ -6,16 +6,20 @@ Chunks are published atomically off the event loop. Old days are pruned by ``ret
 from __future__ import annotations
 
 import asyncio
+import heapq
 import os
 import re
 import shutil
 import stat
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import numpy as np
 import pyarrow as pa
@@ -49,6 +53,16 @@ def _day(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000, UTC).strftime("%Y%m%d")
 
 
+@dataclass
+class _DayScan:
+    key: tuple
+    version: tuple
+    iterator: Any
+    names: list[str] = field(default_factory=list)
+    overflow: bool = False
+    continued: bool = False
+
+
 class MicroCollector:
     def __init__(self, root: Path, sample_ms: int = 250, retention_days: int = 14) -> None:
         self.root, self.sample_ms, self.retention_days = root, sample_ms, retention_days
@@ -61,6 +75,11 @@ class MicroCollector:
         self._limited_micro = self._limited_trades = False
         self._storage_deferred = False
         self._reclaiming = False
+        # One read-only continuation per periodic age/pressure mode. No
+        # iterator is retained for startup's explicit wall-time budget.
+        self._day_scans: dict[bool, _DayScan] = {}
+        self._scan_lock = threading.RLock()
+        self._scan_cancelled = threading.Event()
 
     def _valid_timestamp(self, ts_ms: int) -> bool:
         if 0 < ts_ms <= _MAX_TIMESTAMP_MS:
@@ -326,6 +345,81 @@ class MicroCollector:
             if fd is not None:
                 os.close(fd)
 
+    def _close_cache_scans(self, pressure: bool | None = None) -> None:
+        # The worker may still be in a bounded to_thread scan when run()
+        # is cancelled. Serialize close with that worker, never its iterator.
+        with self._scan_lock:
+            modes = tuple(self._day_scans) if pressure is None else (pressure,)
+            for mode in modes:
+                scan = self._day_scans.pop(mode, None)
+                if scan is not None:
+                    scan.iterator.close()
+
+    @classmethod
+    def _day_version(cls, fd: int) -> tuple | None:
+        identity = cls._dir_identity(fd)
+        if identity is None:
+            return None
+        try:
+            st = os.fstat(fd)
+            if (st.st_dev, st.st_ino) == identity[:2]:
+                return (*identity, st.st_mtime_ns, st.st_ctime_ns)
+        except OSError:
+            pass
+        return None
+
+    def _periodic_filenames(self, folder: int, key: tuple, pressure: bool,
+                            remaining: int, attached) -> tuple[list[str] | None, int, bool, tuple | None]:
+        # A completed scan is required before selecting even the first file.
+        # Retain only the oldest bounded candidate names across passes; a
+        # mutated or detached closed day invalidates the enumeration.
+        version = self._day_version(folder)
+        if version is None or not attached() or self._scan_cancelled.is_set():
+            self._close_cache_scans(pressure)
+            return None, 0, False, None
+        scan = self._day_scans.get(pressure)
+        if scan is not None and (scan.key != key or scan.version != version):
+            self._close_cache_scans(pressure)
+            scan = None
+        if remaining <= 0:
+            return None, 0, False, None
+        consumed = 0
+        batch = []
+        complete = False
+        try:
+            if scan is None:
+                scan = _DayScan(key, version, os.scandir(folder))
+                self._day_scans[pressure] = scan
+            while consumed < remaining and not self._scan_cancelled.is_set():
+                try:
+                    entry = next(scan.iterator)
+                except StopIteration:
+                    complete = True
+                    break
+                consumed += 1
+                if _CHUNK_NAME.fullmatch(entry.name):
+                    batch.append(entry.name)
+            if self._scan_cancelled.is_set() or self._day_version(folder) != version or not attached():
+                self._close_cache_scans(pressure)
+                return None, consumed, False, None
+            scan.overflow |= len(scan.names) + len(batch) > _PRESSURE_MAX_ENTRIES
+            scan.names = list(islice(heapq.merge(scan.names, sorted(batch)), _PRESSURE_MAX_ENTRIES))
+            if not complete:
+                scan.continued = True
+                return None, consumed, False, None
+            chosen, overflow = scan.names, scan.overflow
+            # For a scan completed across different passes, its verified
+            # directory version remains the deletion fence. After a single
+            # successful unlink the directory changes; rescan next pass
+            # rather than accepting a new version we cannot attribute solely
+            # to that unlink.
+            fence = scan.version if scan.continued else None
+            self._close_cache_scans(pressure)
+            return chosen, consumed, overflow, fence
+        except OSError:
+            self._close_cache_scans(pressure)
+            return None, consumed, False, None
+
     def reclaim_pressure(self, now_ms: int | None = None, *, deadline: float | None = None) -> int:
         """Recycle oldest *closed* UTC-day collector chunks below disk headroom.
 
@@ -334,11 +428,14 @@ class MicroCollector:
         """
         free = self._free_bytes()
         if free is None:
+            self._close_cache_scans(True)
             return 0
         if free >= _PRESSURE_TARGET_BYTES:
+            self._close_cache_scans(True)
             self._reclaiming = False
             return 0
         if not self._reclaiming and free >= _PRESSURE_START_BYTES:
+            self._close_cache_scans(True)
             return 0
         if not self._reclaiming:
             log.warning("collector_storage_reclaim_started", free_bytes=free)
@@ -346,14 +443,23 @@ class MicroCollector:
         today = _day(now_ms if now_ms is not None else time.time_ns() // 1_000_000)
         removed, _ = self._prune_cache(today, pressure=True, deadline=deadline)
         free = self._free_bytes()
-        if free is not None and free >= _PRESSURE_TARGET_BYTES:
+        if free is None:
+            self._close_cache_scans(True)
+        elif free >= _PRESSURE_TARGET_BYTES:
+            self._close_cache_scans(True)
             self._reclaiming = False
         return removed
 
     def _prune_cache(self, cutoff: str, *, pressure: bool, deadline: float | None) -> tuple[int, int]:
+        with self._scan_lock:
+            if deadline is not None:
+                self._close_cache_scans(pressure)
+            return self._prune_cache_locked(cutoff, pressure=pressure, deadline=deadline)
+
+    def _prune_cache_locked(self, cutoff: str, *, pressure: bool, deadline: float | None) -> tuple[int, int]:
         entries = 0
         def expired():
-            return deadline is not None and time.monotonic() >= deadline
+            return self._scan_cancelled.is_set() or (deadline is not None and time.monotonic() >= deadline)
         def names(fd):
             nonlocal entries
             if fd is None:
@@ -368,9 +474,11 @@ class MicroCollector:
         removed = days = 0
         with self._cache_root(self.root) as root_fd:
             if root_fd is None:
+                self._close_cache_scans(pressure)
                 return 0, 0
             root_identity = self._dir_identity(root_fd)
             if root_identity is None:
+                self._close_cache_scans(pressure)
                 return 0, 0
             device = root_identity[0]
             partitions = []
@@ -384,8 +492,10 @@ class MicroCollector:
                                 if re.fullmatch(r'[0-9]{8}', day) and day < cutoff:
                                     partitions.append((day, kind, sym))
             if expired():
+                self._close_cache_scans(pressure)
                 return 0, 0
             if entries > _PRESSURE_MAX_ENTRIES:
+                self._close_cache_scans(pressure)
                 log.warning("collector_reclaim_scan_limited", entries=entries)
                 return 0, 0
             # Oldest day first, then immutable chunk timestamp within the day.
@@ -404,9 +514,28 @@ class MicroCollector:
                             chain = ((kind, stream), (sym, symbol), (day, folder))
                             def attached():
                                 return self._cache_attached(root_fd, chain)
-                            filenames = sorted(names(folder))
-                            if entries > _PRESSURE_MAX_ENTRIES or expired():
-                                return removed, days
+                            overflow = False
+                            fence = None
+                            if deadline is None:
+                                chain_ids = tuple(self._dir_identity(fd) for _, fd in chain)
+                                if any(identity is None for identity in chain_ids):
+                                    self._close_cache_scans(pressure)
+                                    return removed, days
+                                filenames, scanned, overflow, fence = self._periodic_filenames(
+                                    folder, (root_identity, chain_ids, day, kind, sym), pressure,
+                                    _PRESSURE_MAX_ENTRIES - entries, attached)
+                                entries += scanned
+                                if filenames is None:
+                                    return removed, days
+                            else:
+                                # Startup remains a single bounded complete scan;
+                                # do not retain cursors beyond its wall budget.
+                                filenames = sorted(names(folder))
+                                if entries > _PRESSURE_MAX_ENTRIES or expired():
+                                    return removed, days
+                            def unchanged():
+                                return attached() and (fence is None or self._day_version(folder) == fence)
+                            before = removed
                             for filename in filenames:
                                 if removed >= _PRESSURE_MAX_FILES or expired():
                                     return removed, days
@@ -414,37 +543,52 @@ class MicroCollector:
                                     free = self._free_bytes()
                                     if free is None or free >= _PRESSURE_TARGET_BYTES:
                                         return removed, days
-                                if not attached():
+                                if not unchanged():
                                     return removed, days
                                 if self._unlink_chunk(folder, filename, day, MICRO_COLS if kind == 'micro' else TRADE_COLS,
-                                                      device, lambda: not expired() and attached()):
+                                                      device, lambda: not expired() and unchanged()):
                                     removed += 1
+                                    if fence is not None:
+                                        return removed, days
                             if entries > _PRESSURE_MAX_ENTRIES:
+                                return removed, days
+                            if overflow:
+                                # Do not advance to newer days or skip a range of
+                                # names rejected by the existing file checks.
+                                if removed == before:
+                                    log.warning("collector_reclaim_candidates_blocked")
                                 return removed, days
                             # Remove only an empty, still-identical directory, never
                             # an arbitrary tree or files of unknown ownership.
                             try:
-                                if expired() or not attached():
+                                if expired() or not unchanged():
                                     return removed, days
                                 os.rmdir(day, dir_fd=symbol)
                                 days += 1
                             except OSError:
                                 pass
+        self._close_cache_scans(pressure)
         return removed, days
 
     async def run(self, interval_s: float = 60.0) -> None:
-        while True:
-            await asyncio.sleep(interval_s)
-            try:
-                # Existing retention must still run when disk-full prevents
-                # a flush. Do not shorten the retention or delete other data.
-                await asyncio.to_thread(self.prune)
-                removed = await asyncio.to_thread(self.reclaim_pressure)
-                if removed:
-                    log.info("collector_storage_reclaimed", chunks=removed)
-                await self.flush()
-            except OSError as e:          # disk problems must never take trading down
-                log.error("collector_flush_failed", error=repr(e))
+        self._scan_cancelled.clear()
+        try:
+            while True:
+                await asyncio.sleep(interval_s)
+                try:
+                    # Existing retention must still run when disk-full prevents
+                    # a flush. Do not shorten the retention or delete other data.
+                    await asyncio.to_thread(self.prune)
+                    removed = await asyncio.to_thread(self.reclaim_pressure)
+                    if removed:
+                        log.info("collector_storage_reclaimed", chunks=removed)
+                    await self.flush()
+                except OSError as e:          # disk problems must never take trading down
+                    self._close_cache_scans()
+                    log.error("collector_flush_failed", error=repr(e))
+        finally:
+            self._scan_cancelled.set()
+            await asyncio.shield(asyncio.to_thread(self._close_cache_scans))
 
 
 # Global per run, including trades and all symbols. These bound admitted input

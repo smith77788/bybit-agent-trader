@@ -219,3 +219,211 @@ def test_startup_deadline_refuses_additional_deletion(tmp_path, monkeypatch):
     assert c.prune(now_ms=NOW, deadline=10.0) == 0
     assert c.reclaim_pressure(now_ms=NOW, deadline=10.0) == 0
     assert old.exists()
+
+
+def test_oversized_closed_partition_continues_only_after_complete_scan(tmp_path, monkeypatch):
+    root = tmp_path / 'market'
+    old = [chunk(root, 3, suffix=f'_00000000000000000001_{i:02d}') for i in range(9)]
+    today = chunk(root, 0)
+    sidecar = old[0].parent / 'paper.json'
+    sidecar.write_bytes(b'keep')
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 7)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_FILES', 2)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    assert c.reclaim_pressure(now_ms=NOW) == 0
+    assert all(p.exists() for p in old)
+    previous = 0
+    for _ in range(40):
+        count = c.reclaim_pressure(now_ms=NOW)
+        assert 0 <= count <= 2
+        gone = sum(not p.exists() for p in old)
+        assert gone - previous == count
+        assert all(not p.exists() for p in old[:gone])
+        assert today.exists() and sidecar.read_bytes() == b'keep'
+        previous = gone
+        if gone == len(old):
+            break
+    assert previous == len(old), 'closed partition must make bounded progress over repeated passes'
+
+
+def test_periodic_partial_scan_restarts_if_closed_partition_changes(tmp_path, monkeypatch):
+    root = tmp_path / 'market'
+    old = [chunk(root, 3, suffix=f'_00000000000000000001_{i:02d}') for i in range(8)]
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 6)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    assert c.reclaim_pressure(now_ms=NOW) == 0
+    assert all(p.exists() for p in old)
+    new = chunk(root, 3, suffix='_00000000000000000000_earlier')
+    assert c.reclaim_pressure(now_ms=NOW) == 0
+    assert new.exists() and all(p.exists() for p in old)
+    for _ in range(20):
+        if c.reclaim_pressure(now_ms=NOW):
+            break
+    assert not new.exists(), 'new earliest chunk must be seen by restarted complete scan'
+
+
+def test_periodic_scan_cursor_closed_on_recovery_and_deadline_scan_never_persists(tmp_path, monkeypatch):
+    root = tmp_path / 'market'
+    old = [chunk(root, 3, suffix=f'_00000000000000000001_{i:02d}') for i in range(8)]
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 6)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    assert c.reclaim_pressure(now_ms=NOW) == 0
+    iterator = c._day_scans[True].iterator
+    monkeypatch.setattr(c, '_free_bytes', lambda: 1500*MIB)
+    assert c.reclaim_pressure(now_ms=NOW) == 0
+    assert True not in c._day_scans
+    with pytest.raises(StopIteration):
+        next(iterator)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    assert c.reclaim_pressure(now_ms=NOW, deadline=collector.time.monotonic()+60) == 0
+    assert not c._day_scans and all(p.exists() for p in old)
+
+
+def test_periodic_cancel_closes_incomplete_scan_cursor(tmp_path, monkeypatch):
+    import asyncio
+    root = tmp_path / 'market'
+    old = [chunk(root, 3, suffix=f'_00000000000000000001_{i:02d}') for i in range(8)]
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 6)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    monkeypatch.setattr(collector.time, 'time_ns', lambda: NOW*1_000_000)
+    captured = []
+    calls = 0
+    async def one_iteration(_):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            captured.append(c._day_scans[True].iterator)
+            raise asyncio.CancelledError
+    monkeypatch.setattr(collector.asyncio, 'sleep', one_iteration)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(c.run())
+    assert not c._day_scans and all(p.exists() for p in old)
+    with pytest.raises(StopIteration):
+        next(captured[0])
+
+
+def test_completed_continuation_rechecks_day_version_at_unlink(tmp_path, monkeypatch):
+    root = tmp_path / 'market'
+    old = [chunk(root, 3, suffix=f'_00000000000000000001_{i:02d}') for i in range(8)]
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 6)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    assert c.reclaim_pressure(now_ms=NOW) == 0
+    original = c._unlink_chunk
+    new = []
+    def insert_before_unlink(*args):
+        if not new:
+            new.append(chunk(root, 3, suffix='_00000000000000000000_earlier'))
+        return original(*args)
+    monkeypatch.setattr(c, '_unlink_chunk', insert_before_unlink)
+    for _ in range(10):
+        assert c.reclaim_pressure(now_ms=NOW) == 0
+        if new:
+            break
+    assert new and new[0].exists() and all(p.exists() for p in old)
+    monkeypatch.setattr(c, '_unlink_chunk', original)
+    for _ in range(10):
+        if c.reclaim_pressure(now_ms=NOW):
+            break
+    assert not new[0].exists() and all(p.exists() for p in old)
+
+
+def test_oversized_invalid_oldest_candidates_stop_without_bypassing(tmp_path, monkeypatch):
+    root = tmp_path / 'market'
+    valid = chunk(root, 3, suffix='_00000000000000000002_valid')
+    wrong = []
+    ts = NOW-3*DAY
+    for i in range(8):
+        p = valid.parent / f'{ts}_00000000000000000001_{i:02d}.parquet'
+        p.write_bytes(b'not a valid parquet file')
+        wrong.append(p)
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 6)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    for _ in range(20):
+        assert c.reclaim_pressure(now_ms=NOW) == 0
+    assert valid.exists() and all(p.exists() for p in wrong)
+    c._close_cache_scans()
+
+
+def test_periodic_retains_only_bounded_candidates_and_limits_scanned_entries(tmp_path, monkeypatch):
+    root = tmp_path / 'market'
+    old = [chunk(root, 3, suffix=f'_00000000000000000001_{i:02d}') for i in range(12)]
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 6)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    original = os.scandir
+    count = 0
+    class Counting:
+        def __init__(self, fd):
+            self.it = original(fd)
+        def __iter__(self): return self
+        def __next__(self):
+            nonlocal count
+            item = next(self.it)
+            count += 1
+            return item
+        def close(self): self.it.close()
+        def __enter__(self): return self
+        def __exit__(self, *exc): self.close()
+    monkeypatch.setattr(collector.os, 'scandir', Counting)
+    for _ in range(30):
+        count = 0
+        removed = c.reclaim_pressure(now_ms=NOW)
+        assert count <= 6
+        assert all(len(scan.names) <= 6 for scan in c._day_scans.values())
+        if removed:
+            break
+    assert not old[0].exists()
+    c._close_cache_scans()
+
+
+def test_cancel_while_scan_thread_is_active_retires_cursor_and_never_deletes(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    root = tmp_path / 'market'
+    old = [chunk(root, 3, suffix=f'_00000000000000000001_{i:02d}') for i in range(8)]
+    c = collector.MicroCollector(root)
+    monkeypatch.setattr(collector, '_PRESSURE_MAX_ENTRIES', 6)
+    monkeypatch.setattr(c, '_free_bytes', lambda: 7*MIB)
+    monkeypatch.setattr(collector.time, 'time_ns', lambda: NOW*1_000_000)
+    entered, release = threading.Event(), threading.Event()
+    original = os.scandir
+    class Paused:
+        def __init__(self, fd):
+            self.it = original(fd)
+        def __iter__(self): return self
+        def __next__(self):
+            entered.set()
+            assert release.wait(3)
+            return next(self.it)
+        def close(self): self.it.close()
+    def scan(fd):
+        if isinstance(fd, int) and os.readlink(f'/proc/self/fd/{fd}') == str(old[0].parent):
+            return Paused(fd)
+        return original(fd)
+    monkeypatch.setattr(collector.os, 'scandir', scan)
+    async def wait_stop():
+        while not c._scan_cancelled.is_set():
+            await asyncio.sleep(0)
+    async def scenario():
+        task = asyncio.create_task(c.run(0))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            iterator = c._day_scans[True].iterator
+            task.cancel()
+            await asyncio.wait_for(wait_stop(), timeout=3)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not c._day_scans
+            with pytest.raises(StopIteration):
+                next(iterator)
+        finally:
+            release.set()
+    asyncio.run(scenario())
+    assert all(p.exists() for p in old)

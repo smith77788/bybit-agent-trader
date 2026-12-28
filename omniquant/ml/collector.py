@@ -44,6 +44,7 @@ _PRESSURE_START_BYTES = 768 * 1024 * 1024
 _PRESSURE_TARGET_BYTES = 1024 * 1024 * 1024
 _PRESSURE_MAX_FILES = 4096
 _PRESSURE_MAX_ENTRIES = 50_000
+_STORAGE_PROBE_LOG_INTERVAL_S = 300.0
 _CHUNK_NAME = re.compile(r"([0-9]{1,15})(?:_[0-9]{20}_[A-Za-z0-9_]+)?\.parquet\Z")
 _SYMBOL_NAME = re.compile(r"[A-Z0-9._-]{1,40}\Z")
 _MAX_TIMESTAMP_MS = 253_402_300_799_000  # last representable UTC second, in milliseconds
@@ -75,6 +76,7 @@ class MicroCollector:
         self._limited_micro = self._limited_trades = False
         self._storage_deferred = False
         self._reclaiming = False
+        self._last_storage_probe_log: float | None = None
         # One read-only continuation per periodic age/pressure mode. No
         # iterator is retained for startup's explicit wall-time budget.
         self._day_scans: dict[bool, _DayScan] = {}
@@ -420,6 +422,34 @@ class MicroCollector:
             self._close_cache_scans(pressure)
             return None, consumed, False, None
 
+    def _observe_storage_probe(self, free: int | None) -> None:
+        # Report the existing pre-reclaim measurement, not a deletion or
+        # successful cycle. No extra disk probe, paths, or cache details.
+        now = time.monotonic()
+        previous = self._last_storage_probe_log
+        if previous is not None and now - previous < _STORAGE_PROBE_LOG_INTERVAL_S:
+            return
+        # Throttle attempts as well as successful logs.
+        self._last_storage_probe_log = now
+        if free is None:
+            state = "unknown"
+        elif free >= _PRESSURE_TARGET_BYTES:
+            state = "target_observed"
+        elif self._reclaiming:
+            state = "active"
+        elif free < _PRESSURE_START_BYTES:
+            state = "below_start"
+        else:
+            state = "not_started"
+        try:
+            log.info("collector_storage_probe", free_bytes=free, pressure_state=state,
+                     pressure_start_bytes=_PRESSURE_START_BYTES,
+                     pressure_target_bytes=_PRESSURE_TARGET_BYTES,
+                     write_reserve_bytes=_MIN_FREE_BYTES)
+        except Exception:
+            # Diagnostics must not affect the existing cleanup/admission path.
+            pass
+
     def reclaim_pressure(self, now_ms: int | None = None, *, deadline: float | None = None) -> int:
         """Recycle oldest *closed* UTC-day collector chunks below disk headroom.
 
@@ -427,6 +457,7 @@ class MicroCollector:
         Each pass is bounded; if more space is needed it continues next pass.
         """
         free = self._free_bytes()
+        self._observe_storage_probe(free)
         if free is None:
             self._close_cache_scans(True)
             return 0

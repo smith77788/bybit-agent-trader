@@ -59,6 +59,7 @@ let sending = false,
   toastTimer,
   pageBeforeMarkets = "trade";
 let chartOpenedFromLab = false;
+let deskObservedProof = tg?.initData || null;
 let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
@@ -467,6 +468,7 @@ function warnings() {
 }
 function navigation(next, preserveScroll = false) {
   if (terminalLocked || !account) return;
+  retireDeskReadProjection();
   if (next === "agent" && !$("agent").classList.contains("ut-takeover")) next = "desk";
   if (tab === "desk" && next !== tab) deskVersion++;
   if (next !== "trade") {
@@ -551,7 +553,20 @@ function choose(sym, target = "trade", preserveScroll = false) {
 function accountProjectionCurrent() {
   return !!accountProof && accountProof === tg?.initData;
 }
+function retireDeskReadProjection() {
+  const proof = tg?.initData || null;
+  if (proof === deskObservedProof) return;
+  deskObservedProof = proof;
+  // Same generation retirement used when leaving the desk. Never replay its
+  // read or its review action; the current user can explicitly refresh.
+  if (typeof deskVersion !== "number" || !$("deskResult")) return;
+  deskVersion++;
+  $("deskResult").innerHTML = empty("Сеанс изменился. Обновите разбор.");
+  $("deskRefresh").disabled = false;
+}
 function retireStaleAccountProjection() {
+  // Observe desk proof independently of the account snapshot (A→B→A).
+  retireDeskReadProjection();
   if (!account || accountProjectionCurrent()) return;
   renderAccount();
   // Agent conversation and mission are also part of the signed account projection.
@@ -2975,7 +2990,10 @@ document.addEventListener("click", (event) => {
   if (!b || !account || terminalLocked) return;
   const d = b.dataset;
   if (d.go && !b.closest(".ut-host")) navigation(d.go);
-  if (d.desk) showDesk(d.desk);
+  if (d.desk) {
+    retireDeskReadProjection();
+    showDesk(d.desk);
+  }
   if (d.research !== undefined && tab === "lab") $("labResearch").open = true;
   if (d.symbol) choose(d.symbol, tab === "markets" && ["desk","lab"].includes(pageBeforeMarkets) ? pageBeforeMarkets : "trade",
     !!b.closest("#marketRail"));
@@ -3192,5 +3210,8 @@ async function start() {
     else resume();
   });
 }
-$("deskRefresh").onclick=loadDesk;
+$("deskRefresh").onclick = () => {
+  retireDeskReadProjection();
+  return loadDesk();
+};
 start();

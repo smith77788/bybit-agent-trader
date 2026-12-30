@@ -289,6 +289,7 @@ function gate(message) {
   $("gate").hidden = false;
   $("gateText").textContent = message;
   $("mode").textContent = "Закрытый доступ";
+  $("mode").removeAttribute("aria-label");
   $("settings").hidden = true;
   $("retry").hidden = !tg?.initData;
   if (botName) {
@@ -576,6 +577,10 @@ function retireStaleAccountProjection() {
   // Observe desk proof independently of the account snapshot (A→B→A).
   retireDeskReadProjection();
   if (!account || accountProjectionCurrent()) return;
+  // The header badge describes a signed account snapshot, not the WebView.
+  $("mode").textContent = "—";
+  $("mode").setAttribute("aria-label", "Тип счёта не подтверждён. Открыть Активы");
+  $("mode").classList.remove("live");
   renderWarningText();
   renderAccount();
   // Agent conversation and mission are also part of the signed account projection.
@@ -658,6 +663,7 @@ async function loadState() {
     lastStateMono = performance.now();
     stateError = "";
     $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
+    $("mode").removeAttribute("aria-label");
     const personal = !!account.personal_demo;
     const personalChanged = personal !== autopilotAudiencePersonal;
     if (personalChanged) {

@@ -89,6 +89,10 @@ function createMarketChart(root, legend) {
       .map(({ series, period, color }) => {
         let v = 0;
         series.applyOptions({ priceFormat });
+        if (bars.length < period) {
+          series.setData([]);
+          return `<span style="color:${color}" title="Недостаточно свечей">EMA${period} н/д</span>`;
+        }
         series.setData(
           bars
             .map(({ time, close }, i) => {

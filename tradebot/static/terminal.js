@@ -452,10 +452,18 @@ function quoteReady() {
     Date.now() - lastState < 30000
   );
 }
-function warnings() {
-  const messages = [stateError, account?.account_error, account?.halted || account?.paused, marketError];
+function renderWarningText() {
+  // Account diagnostics belong to the signed snapshot. A replacement proof
+  // can be observed before its account read; do not show the previous reason.
+  const accountMessages = account && !accountProjectionCurrent()
+    ? ["Данные счёта текущего сеанса не подтверждены."]
+    : [stateError, account?.account_error, account?.halted || account?.paused];
+  const messages = [...accountMessages, marketError];
   $("warning").textContent = messages.filter(Boolean).join(" · ");
   $("warning").hidden = !$("warning").textContent;
+}
+function warnings() {
+  renderWarningText();
   $("tradeActions").hidden = account?.mode !== "paper";
   all("[data-order]").forEach(
     (b) =>
@@ -568,6 +576,7 @@ function retireStaleAccountProjection() {
   // Observe desk proof independently of the account snapshot (A→B→A).
   retireDeskReadProjection();
   if (!account || accountProjectionCurrent()) return;
+  renderWarningText();
   renderAccount();
   // Agent conversation and mission are also part of the signed account projection.
   renderAgent();

@@ -104,7 +104,11 @@ function createMarketChart(root, legend) {
     const markers = data.markers
       .filter((m) => m.time >= bars[0].time)
       .map((m) => {
-        const time = bars.findLast((b) => b.time <= m.time).time;
+        // Telegram WebViews without Array.prototype.findLast still need markers.
+        // The preceding filter ensures the first candle is a valid fallback.
+        let i = bars.length - 1;
+        while (i > 0 && bars[i].time > m.time) i--;
+        const time = bars[i].time;
         if (m.kind === "entry") {
           const buy = m.side === "Buy";
           return {

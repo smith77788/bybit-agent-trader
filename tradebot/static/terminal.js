@@ -367,6 +367,8 @@ function ticker() {
 }
 const MARKET_QUOTE_MAX_AGE_MS = 25_000;
 let marketQuoteExpiryTimer = null;
+let legacyMarketFreshUntil = null;
+let legacyMarketLatestStamp = 0;
 function marketQuoteIsFresh() {
   const age = Date.now() - marketTime * 1000;
   return !marketError && Number.isSafeInteger(marketTime) && marketTime > 0 &&
@@ -376,20 +378,65 @@ function clearMarketQuoteExpiry() {
   clearTimeout(marketQuoteExpiryTimer);
   marketQuoteExpiryTimer = null;
 }
+function legacyMarketListActive() {
+  return tab === "markets" && !$("markets").classList.contains("uh-takeover");
+}
+function marketQuoteViewActive() {
+  return tab === "trade" || legacyMarketListActive();
+}
+function acceptLegacyMarketSample() {
+  const age = Date.now() - marketTime * 1000;
+  // Backend may return the same cached timestamp on exchange failure. An
+  // identical or older sample cannot reset the monotonic lifetime. Reject an
+  // implausibly future timestamp without advancing the accepted watermark.
+  if (!Number.isSafeInteger(marketTime) || marketTime <= 0 ||
+      !Number.isFinite(age) || age < -5000 || marketTime < legacyMarketLatestStamp) {
+    legacyMarketFreshUntil = null;
+    return;
+  }
+  if (marketTime === legacyMarketLatestStamp) {
+    if (!marketQuoteIsFresh()) legacyMarketFreshUntil = null;
+    return;
+  }
+  // Even an already expired, plausible timestamp is a retired sample; a wall
+  // clock rollback and repeated cache response must not revive it later.
+  legacyMarketLatestStamp = marketTime;
+  legacyMarketFreshUntil = marketQuoteIsFresh()
+    ? performance.now() + MARKET_QUOTE_MAX_AGE_MS - age : null;
+}
+function legacyMarketListFresh() {
+  if (marketTime !== legacyMarketLatestStamp || legacyMarketFreshUntil === null || performance.now() >= legacyMarketFreshUntil ||
+      !marketQuoteIsFresh()) {
+    // A wall-clock correction cannot revive this receipt. Only a newly
+    // accepted fresh response below creates a new monotonic deadline.
+    legacyMarketFreshUntil = null;
+    return false;
+  }
+  return true;
+}
+function marketQuoteViewFresh() {
+  return legacyMarketListActive() ? legacyMarketListFresh() : marketQuoteIsFresh();
+}
 function scheduleMarketQuoteExpiry() {
   clearMarketQuoteExpiry();
-  if (tab !== "trade" || document.hidden || terminalLocked || !marketQuoteIsFresh()) return;
+  if (!marketQuoteViewActive() || document.hidden || terminalLocked || !marketQuoteViewFresh()) return;
   const stamp = marketTime;
+  const wallRemaining = stamp * 1000 + MARKET_QUOTE_MAX_AGE_MS - Date.now();
+  const remaining = legacyMarketListActive()
+    ? Math.min(wallRemaining, legacyMarketFreshUntil - performance.now()) : wallRemaining;
   marketQuoteExpiryTimer = setTimeout(() => {
     marketQuoteExpiryTimer = null;
-    if (marketTime !== stamp || tab !== "trade" || document.hidden || terminalLocked) return;
-    if (marketQuoteIsFresh()) {
+    if (marketTime !== stamp || !marketQuoteViewActive() || document.hidden || terminalLocked) return;
+    if (marketQuoteViewFresh()) {
       scheduleMarketQuoteExpiry();
       return;
     }
-    renderQuote();
-    if (tool === "context") renderTool();
-  }, Math.ceil(stamp * 1000 + MARKET_QUOTE_MAX_AGE_MS - Date.now()));
+    if (legacyMarketListActive()) renderMarkets();
+    else {
+      renderQuote();
+      if (tool === "context") renderTool();
+    }
+  }, Math.ceil(remaining));
 }
 function quoteReady() {
   return (
@@ -659,6 +706,7 @@ async function loadMarkets() {
     tickers = data.tickers;
     marketTime = data.time;
     marketError = tickers.length ? "" : "Котировки недоступны";
+    acceptLegacyMarketSample();
   } catch (e) {
     if (!sameProof() || terminalLocked) return;
     marketError = e.message;
@@ -728,6 +776,14 @@ desktopRail.addEventListener("change", () => {
   if (tab === "trade" && account) renderMarketRail();
 });
 function renderMarkets() {
+  if (legacyMarketListActive()) {
+    scheduleMarketQuoteExpiry();
+    if (!legacyMarketListFresh()) {
+      $("instruments").innerHTML = empty(marketError || "Нет свежих котировок");
+      $("more").hidden = true;
+      return;
+    }
+  }
   const query = $("filter")
     .value.replace(/[^a-z0-9]/gi, "")
     .toUpperCase();
@@ -3046,6 +3102,8 @@ async function start() {
       }
       loadBook();
     }
+    if (legacyMarketListActive() && !legacyMarketListFresh() &&
+        $("instruments").querySelector(".marketrow")) renderMarkets();
     if (tab === "trade" && !marketQuoteIsFresh()) {
       if ($("quote").querySelector(".price")) renderQuote();
       if (tool === "context" && $("insight").querySelector(".market-context")) renderTool();

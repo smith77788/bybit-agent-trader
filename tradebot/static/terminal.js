@@ -54,6 +54,7 @@ let tickers = [],
   bookRestReceipt = null;
 let sending = false,
   pendingText = "",
+  pendingChatProof = null,
   hiddenMoney = false,
   toastTimer,
   pageBeforeMarkets = "trade";
@@ -301,6 +302,7 @@ $("retry").onclick = () => {
 async function api(path, body, options = {}) {
   if (terminalLocked) throw Error("Доступ к терминалу закрыт. Откройте его заново.");
   if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
+  const requestProof = tg.initData;
   const signal = options.signal ?? (
     typeof AbortSignal.timeout === "function"
       ? AbortSignal.timeout(path === "lab" || path === "chat" || path === "desk/review" ? 180000 : 20000)
@@ -309,7 +311,7 @@ async function api(path, body, options = {}) {
   const r = await fetch("/api/" + path, {
     signal,
     method: body === undefined ? "GET" : "POST",
-    headers: { "X-Init-Data": tg.initData, "Content-Type": "application/json", ...(options.labSymbol ? {"X-Lab-Symbol":options.labSymbol} : {}) },
+    headers: { "X-Init-Data": requestProof, "Content-Type": "application/json", ...(options.labSymbol ? {"X-Lab-Symbol":options.labSymbol} : {}) },
     body: JSON.stringify(body),
     cache: "no-store",
   }).catch(() => {
@@ -324,6 +326,7 @@ async function api(path, body, options = {}) {
   const data = await r.json().catch(() => null);
   // Do not repaint from an old read. An already-issued write still owns its receipt.
   if (terminalLocked && body === undefined) throw Error("Доступ к терминалу закрыт. Откройте его заново.");
+  if (body === undefined && requestProof !== tg?.initData) throw Error("Запрос больше не актуален");
   if (options.current && !options.current()) throw Error("Запрос больше не актуален");
   if (!terminalLocked && r.status === 403) {
     $("sheet").close();
@@ -504,6 +507,8 @@ function accountProjectionCurrent() {
 function retireStaleAccountProjection() {
   if (!account || accountProjectionCurrent()) return;
   renderAccount();
+  // Agent conversation and mission are also part of the signed account projection.
+  renderAgent();
   if (tool === "positions") renderTool();
   if (tab === "lab") {
     retireStaleLabReportProjection(tg?.initData || null);
@@ -598,7 +603,7 @@ async function loadState() {
     if (account.personal_demo) document.querySelector("#deskTabs").hidden = true;
     $("mode").classList.toggle("live", account.mode === "live");
     if (tab === "account") renderAccount();
-    if (tab === "desk" && deskTab === "chat" && !sending) renderAgent();
+    if (tab === "desk" && deskTab === "chat" && (!sending || pendingChatProof !== proof)) renderAgent();
     if (tab === "lab") {
       syncLabResearchControls();
       if (updateLabIntervalLabel(account.interval) || (replacedAccountProof && labRunningPair === null)) {
@@ -1258,6 +1263,16 @@ function missionControls(active) {
     </div></div>`;
 }
 function renderAgent() {
+  if (!accountProjectionCurrent()) {
+    $("agentInfo").innerHTML = accountProjectionPlaceholder();
+    $("mission").replaceChildren();
+    $("messages").replaceChildren();
+    $("ideas").replaceChildren();
+    $("question").value = "";
+    $("chatForm").hidden = true;
+    $("clearChat").disabled = true;
+    return;
+  }
   const s = account,
     m = s.mission_full;
   $("agentInfo").innerHTML = `<div class="signal"><div class="row"><h3>${icon("spark")} Агент BITCHANGE</h3>
@@ -1303,7 +1318,7 @@ function renderAgent() {
     ${m.status === "active" ? '<button class="danger" data-action="stop">Остановить миссию</button>' : ""}</div>`
     : "") + missionControls(m?.status === "active");
   const messages = s.chat.concat(
-    sending
+    sending && pendingChatProof === tg?.initData
       ? [
           { role: "user", text: pendingText },
           { role: "agent", text: "Готовлю ответ…" },
@@ -1339,6 +1354,7 @@ $("chatForm").onsubmit = async (event) => {
   )
     return;
   pendingText = text;
+  pendingChatProof = tg?.initData;
   sending = true;
   $("question").value = "";
   $("chatForm").querySelector("button").disabled = true;
@@ -1347,9 +1363,13 @@ $("chatForm").onsubmit = async (event) => {
   try {
     await api("chat", { text });
   } catch (e) {
-    toast(e.message);
-    if (!$("question").value) $("question").value = text;
+    if (pendingChatProof === tg?.initData) {
+      toast(e.message);
+      if (!$("question").value) $("question").value = text;
+    }
   } finally {
+    pendingText = "";
+    pendingChatProof = null;
     sending = false;
     $("chatForm").querySelector("button").disabled = false;
     await loadState();

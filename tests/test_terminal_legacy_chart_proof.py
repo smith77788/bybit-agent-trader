@@ -141,9 +141,22 @@ async def test_legacy_chart_does_not_reuse_signed_chart_after_proof_change(tmp_p
                 window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}));
             }""", renewed)
             await asyncio.wait_for(held_state.wait(), 5)
-            await expect(page.locator("#agentInfo")).not_to_contain_text("Снимок после возврата")
-            await expect(page.locator("#agentInfo")).to_contain_text("Агент BITCHANGE")
+            agent = page.locator("#agentInfo")
+            await expect(agent).not_to_contain_text("Снимок после возврата")
+            # A replaced proof must not present the previous account as current.
+            # Keep the real /api/state receipt held while asserting the pending state.
+            await expect(agent).to_have_text("Обновляем данные счёта…")
+            await expect(agent.locator("[data-legacy-chart-analysis]")).to_have_count(0)
+            await expect(page.locator("#messages")).to_be_empty()
+            await expect(page.locator("#mission")).to_be_empty()
+            await expect(page.locator("#ideas")).to_be_empty()
+            await expect(page.locator("#chatForm")).to_be_hidden()
+            await expect(page.locator("#clearChat")).to_be_disabled()
+            assert not release_state.is_set()
             release_state.set()
+            await expect(agent).to_contain_text("Агент BITCHANGE")
+            await expect(agent).not_to_contain_text("Снимок после возврата")
+            await expect(agent.locator("[data-legacy-chart-analysis]")).to_have_count(0)
             phase = "current-denial"
             await page.evaluate("navigation('trade')")
             await page.evaluate("loadChart()")

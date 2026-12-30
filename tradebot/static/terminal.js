@@ -536,6 +536,7 @@ function retireAccountRead() {
 }
 async function loadState() {
   if (autopilotPageSuspended || terminalLocked) return;
+  retireSettingsReadProjection();
   retireStaleAccountProjection();
   const proof = tg?.initData || null;
   if (account && accountProof !== proof) warnings();
@@ -2690,7 +2691,25 @@ $("resume").onclick = () =>
     "Будут сняты остановка и пауза, отсчёт пика капитала начнётся заново.",
     "resume",
   );
+// The paper Settings summary is a read-only projection of the signed
+// account snapshot. Never carry it into a replacement Telegram proof.
+let settingsReadProjection = null;
+function showPendingSettings() {
+  settingsReadProjection = null;
+  modal("Настройки", accountProjectionPlaceholder() +
+    '<p class="muted">Откройте настройки заново после обновления счёта.</p>');
+}
+function retireSettingsReadProjection() {
+  const view = settingsReadProjection;
+  if (!view || view.id !== modalId || !sheet.open) {
+    settingsReadProjection = null;
+    return;
+  }
+  if (view.proof !== tg?.initData || !accountProjectionCurrent()) showPendingSettings();
+}
 $("settings").onclick = async () => {
+  settingsReadProjection = null;
+  if (!accountProjectionCurrent()) return showPendingSettings();
   modal(
     "Настройки",
     `<div>${line("Режим", modes[account.mode])}${line("Версия", release)}
@@ -2700,7 +2719,10 @@ $("settings").onclick = async () => {
     <div id="connection"></div><a href="https://www.tradingview.com/" rel="noopener" target="_blank" class="muted">Графики TradingView Lightweight Charts™ ↗</a>
     <small>© 2025 TradingView, Inc. · Apache 2.0</small>`,
   );
-  if (account.mode === "paper") return;
+  if (account.mode === "paper") {
+    settingsReadProjection = {id: modalId, proof: accountProof};
+    return;
+  }
   const id = modalId;
   try {
     const info = await api("settings");
@@ -3024,6 +3046,7 @@ async function start() {
   let tick = 0;
   function refresh() {
     if (document.hidden || !$("gate").hidden) return;
+    retireSettingsReadProjection();
     retireStaleAccountProjection();
     if (legacyChartProof !== null && legacyChartProof !== tg?.initData) {
       syncLegacyChartProof(tg?.initData);

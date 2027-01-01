@@ -54,10 +54,12 @@ let tickers = [],
   bookRestReceipt = null;
 let sending = false,
   pendingText = "",
+  pendingChatProof = null,
   hiddenMoney = false,
   toastTimer,
   pageBeforeMarkets = "trade";
 let chartOpenedFromLab = false;
+let deskObservedProof = tg?.initData || null;
 let terminalLocked = false, startupPending = false, shellStarted = false;
 let stateError = "",
   lastState = 0,
@@ -287,6 +289,7 @@ function gate(message) {
   $("gate").hidden = false;
   $("gateText").textContent = message;
   $("mode").textContent = "Закрытый доступ";
+  $("mode").removeAttribute("aria-label");
   $("settings").hidden = true;
   $("retry").hidden = !tg?.initData;
   if (botName) {
@@ -301,6 +304,7 @@ $("retry").onclick = () => {
 async function api(path, body, options = {}) {
   if (terminalLocked) throw Error("Доступ к терминалу закрыт. Откройте его заново.");
   if (!tg?.initData) throw Error("Откройте терминал командой /app в Telegram.");
+  const requestProof = tg.initData;
   const signal = options.signal ?? (
     typeof AbortSignal.timeout === "function"
       ? AbortSignal.timeout(path === "lab" || path === "chat" || path === "desk/review" ? 180000 : 20000)
@@ -309,7 +313,7 @@ async function api(path, body, options = {}) {
   const r = await fetch("/api/" + path, {
     signal,
     method: body === undefined ? "GET" : "POST",
-    headers: { "X-Init-Data": tg.initData, "Content-Type": "application/json", ...(options.labSymbol ? {"X-Lab-Symbol":options.labSymbol} : {}) },
+    headers: { "X-Init-Data": requestProof, "Content-Type": "application/json", ...(options.labSymbol ? {"X-Lab-Symbol":options.labSymbol} : {}) },
     body: JSON.stringify(body),
     cache: "no-store",
   }).catch(() => {
@@ -324,6 +328,7 @@ async function api(path, body, options = {}) {
   const data = await r.json().catch(() => null);
   // Do not repaint from an old read. An already-issued write still owns its receipt.
   if (terminalLocked && body === undefined) throw Error("Доступ к терминалу закрыт. Откройте его заново.");
+  if (body === undefined && requestProof !== tg?.initData) throw Error("Запрос больше не актуален");
   if (options.current && !options.current()) throw Error("Запрос больше не актуален");
   if (!terminalLocked && r.status === 403) {
     $("sheet").close();
@@ -367,6 +372,8 @@ function ticker() {
 }
 const MARKET_QUOTE_MAX_AGE_MS = 25_000;
 let marketQuoteExpiryTimer = null;
+let legacyMarketFreshUntil = null;
+let legacyMarketLatestStamp = 0;
 function marketQuoteIsFresh() {
   const age = Date.now() - marketTime * 1000;
   return !marketError && Number.isSafeInteger(marketTime) && marketTime > 0 &&
@@ -376,20 +383,65 @@ function clearMarketQuoteExpiry() {
   clearTimeout(marketQuoteExpiryTimer);
   marketQuoteExpiryTimer = null;
 }
+function legacyMarketListActive() {
+  return tab === "markets" && !$("markets").classList.contains("uh-takeover");
+}
+function marketQuoteViewActive() {
+  return tab === "trade" || legacyMarketListActive();
+}
+function acceptLegacyMarketSample() {
+  const age = Date.now() - marketTime * 1000;
+  // Backend may return the same cached timestamp on exchange failure. An
+  // identical or older sample cannot reset the monotonic lifetime. Reject an
+  // implausibly future timestamp without advancing the accepted watermark.
+  if (!Number.isSafeInteger(marketTime) || marketTime <= 0 ||
+      !Number.isFinite(age) || age < -5000 || marketTime < legacyMarketLatestStamp) {
+    legacyMarketFreshUntil = null;
+    return;
+  }
+  if (marketTime === legacyMarketLatestStamp) {
+    if (!marketQuoteIsFresh()) legacyMarketFreshUntil = null;
+    return;
+  }
+  // Even an already expired, plausible timestamp is a retired sample; a wall
+  // clock rollback and repeated cache response must not revive it later.
+  legacyMarketLatestStamp = marketTime;
+  legacyMarketFreshUntil = marketQuoteIsFresh()
+    ? performance.now() + MARKET_QUOTE_MAX_AGE_MS - age : null;
+}
+function legacyMarketListFresh() {
+  if (marketTime !== legacyMarketLatestStamp || legacyMarketFreshUntil === null || performance.now() >= legacyMarketFreshUntil ||
+      !marketQuoteIsFresh()) {
+    // A wall-clock correction cannot revive this receipt. Only a newly
+    // accepted fresh response below creates a new monotonic deadline.
+    legacyMarketFreshUntil = null;
+    return false;
+  }
+  return true;
+}
+function marketQuoteViewFresh() {
+  return legacyMarketListActive() ? legacyMarketListFresh() : marketQuoteIsFresh();
+}
 function scheduleMarketQuoteExpiry() {
   clearMarketQuoteExpiry();
-  if (tab !== "trade" || document.hidden || terminalLocked || !marketQuoteIsFresh()) return;
+  if (!marketQuoteViewActive() || document.hidden || terminalLocked || !marketQuoteViewFresh()) return;
   const stamp = marketTime;
+  const wallRemaining = stamp * 1000 + MARKET_QUOTE_MAX_AGE_MS - Date.now();
+  const remaining = legacyMarketListActive()
+    ? Math.min(wallRemaining, legacyMarketFreshUntil - performance.now()) : wallRemaining;
   marketQuoteExpiryTimer = setTimeout(() => {
     marketQuoteExpiryTimer = null;
-    if (marketTime !== stamp || tab !== "trade" || document.hidden || terminalLocked) return;
-    if (marketQuoteIsFresh()) {
+    if (marketTime !== stamp || !marketQuoteViewActive() || document.hidden || terminalLocked) return;
+    if (marketQuoteViewFresh()) {
       scheduleMarketQuoteExpiry();
       return;
     }
-    renderQuote();
-    if (tool === "context") renderTool();
-  }, Math.ceil(stamp * 1000 + MARKET_QUOTE_MAX_AGE_MS - Date.now()));
+    if (legacyMarketListActive()) renderMarkets();
+    else {
+      renderQuote();
+      if (tool === "context") renderTool();
+    }
+  }, Math.ceil(remaining));
 }
 function quoteReady() {
   return (
@@ -401,10 +453,18 @@ function quoteReady() {
     Date.now() - lastState < 30000
   );
 }
-function warnings() {
-  const messages = [stateError, account?.account_error, account?.halted || account?.paused, marketError];
+function renderWarningText() {
+  // Account diagnostics belong to the signed snapshot. A replacement proof
+  // can be observed before its account read; do not show the previous reason.
+  const accountMessages = account && !accountProjectionCurrent()
+    ? ["Данные счёта текущего сеанса не подтверждены."]
+    : [stateError, account?.account_error, account?.halted || account?.paused];
+  const messages = [...accountMessages, marketError];
   $("warning").textContent = messages.filter(Boolean).join(" · ");
   $("warning").hidden = !$("warning").textContent;
+}
+function warnings() {
+  renderWarningText();
   $("tradeActions").hidden = account?.mode !== "paper";
   all("[data-order]").forEach(
     (b) =>
@@ -417,6 +477,7 @@ function warnings() {
 }
 function navigation(next, preserveScroll = false) {
   if (terminalLocked || !account) return;
+  retireDeskReadProjection();
   if (next === "agent" && !$("agent").classList.contains("ut-takeover")) next = "desk";
   if (tab === "desk" && next !== tab) deskVersion++;
   if (next !== "trade") {
@@ -501,9 +562,29 @@ function choose(sym, target = "trade", preserveScroll = false) {
 function accountProjectionCurrent() {
   return !!accountProof && accountProof === tg?.initData;
 }
+function retireDeskReadProjection() {
+  const proof = tg?.initData || null;
+  if (proof === deskObservedProof) return;
+  deskObservedProof = proof;
+  // Same generation retirement used when leaving the desk. Never replay its
+  // read or its review action; the current user can explicitly refresh.
+  if (typeof deskVersion !== "number" || !$("deskResult")) return;
+  deskVersion++;
+  $("deskResult").innerHTML = empty("Сеанс изменился. Обновите разбор.");
+  $("deskRefresh").disabled = false;
+}
 function retireStaleAccountProjection() {
+  // Observe desk proof independently of the account snapshot (A→B→A).
+  retireDeskReadProjection();
   if (!account || accountProjectionCurrent()) return;
+  // The header badge describes a signed account snapshot, not the WebView.
+  $("mode").textContent = "—";
+  $("mode").setAttribute("aria-label", "Тип счёта не подтверждён. Открыть Активы");
+  $("mode").classList.remove("live");
+  renderWarningText();
   renderAccount();
+  // Agent conversation and mission are also part of the signed account projection.
+  renderAgent();
   if (tool === "positions") renderTool();
   if (tab === "lab") {
     retireStaleLabReportProjection(tg?.initData || null);
@@ -536,6 +617,7 @@ function retireAccountRead() {
 }
 async function loadState() {
   if (autopilotPageSuspended || terminalLocked) return;
+  retireSettingsReadProjection();
   retireStaleAccountProjection();
   const proof = tg?.initData || null;
   if (account && accountProof !== proof) warnings();
@@ -581,6 +663,7 @@ async function loadState() {
     lastStateMono = performance.now();
     stateError = "";
     $("mode").textContent = account.personal_demo ? "Личный демо" : modes[account.mode];
+    $("mode").removeAttribute("aria-label");
     const personal = !!account.personal_demo;
     const personalChanged = personal !== autopilotAudiencePersonal;
     if (personalChanged) {
@@ -598,7 +681,7 @@ async function loadState() {
     if (account.personal_demo) document.querySelector("#deskTabs").hidden = true;
     $("mode").classList.toggle("live", account.mode === "live");
     if (tab === "account") renderAccount();
-    if (tab === "desk" && deskTab === "chat" && !sending) renderAgent();
+    if (tab === "desk" && deskTab === "chat" && (!sending || pendingChatProof !== proof)) renderAgent();
     if (tab === "lab") {
       syncLabResearchControls();
       if (updateLabIntervalLabel(account.interval) || (replacedAccountProof && labRunningPair === null)) {
@@ -659,6 +742,7 @@ async function loadMarkets() {
     tickers = data.tickers;
     marketTime = data.time;
     marketError = tickers.length ? "" : "Котировки недоступны";
+    acceptLegacyMarketSample();
   } catch (e) {
     if (!sameProof() || terminalLocked) return;
     marketError = e.message;
@@ -728,6 +812,14 @@ desktopRail.addEventListener("change", () => {
   if (tab === "trade" && account) renderMarketRail();
 });
 function renderMarkets() {
+  if (legacyMarketListActive()) {
+    scheduleMarketQuoteExpiry();
+    if (!legacyMarketListFresh()) {
+      $("instruments").innerHTML = empty(marketError || "Нет свежих котировок");
+      $("more").hidden = true;
+      return;
+    }
+  }
   const query = $("filter")
     .value.replace(/[^a-z0-9]/gi, "")
     .toUpperCase();
@@ -1258,6 +1350,16 @@ function missionControls(active) {
     </div></div>`;
 }
 function renderAgent() {
+  if (!accountProjectionCurrent()) {
+    $("agentInfo").innerHTML = accountProjectionPlaceholder();
+    $("mission").replaceChildren();
+    $("messages").replaceChildren();
+    $("ideas").replaceChildren();
+    $("question").value = "";
+    $("chatForm").hidden = true;
+    $("clearChat").disabled = true;
+    return;
+  }
   const s = account,
     m = s.mission_full;
   $("agentInfo").innerHTML = `<div class="signal"><div class="row"><h3>${icon("spark")} Агент BITCHANGE</h3>
@@ -1303,7 +1405,7 @@ function renderAgent() {
     ${m.status === "active" ? '<button class="danger" data-action="stop">Остановить миссию</button>' : ""}</div>`
     : "") + missionControls(m?.status === "active");
   const messages = s.chat.concat(
-    sending
+    sending && pendingChatProof === tg?.initData
       ? [
           { role: "user", text: pendingText },
           { role: "agent", text: "Готовлю ответ…" },
@@ -1339,6 +1441,7 @@ $("chatForm").onsubmit = async (event) => {
   )
     return;
   pendingText = text;
+  pendingChatProof = tg?.initData;
   sending = true;
   $("question").value = "";
   $("chatForm").querySelector("button").disabled = true;
@@ -1347,9 +1450,13 @@ $("chatForm").onsubmit = async (event) => {
   try {
     await api("chat", { text });
   } catch (e) {
-    toast(e.message);
-    if (!$("question").value) $("question").value = text;
+    if (pendingChatProof === tg?.initData) {
+      toast(e.message);
+      if (!$("question").value) $("question").value = text;
+    }
   } finally {
+    pendingText = "";
+    pendingChatProof = null;
     sending = false;
     $("chatForm").querySelector("button").disabled = false;
     await loadState();
@@ -2690,7 +2797,25 @@ $("resume").onclick = () =>
     "Будут сняты остановка и пауза, отсчёт пика капитала начнётся заново.",
     "resume",
   );
+// The paper Settings summary is a read-only projection of the signed
+// account snapshot. Never carry it into a replacement Telegram proof.
+let settingsReadProjection = null;
+function showPendingSettings() {
+  settingsReadProjection = null;
+  modal("Настройки", accountProjectionPlaceholder() +
+    '<p class="muted">Откройте настройки заново после обновления счёта.</p>');
+}
+function retireSettingsReadProjection() {
+  const view = settingsReadProjection;
+  if (!view || view.id !== modalId || !sheet.open) {
+    settingsReadProjection = null;
+    return;
+  }
+  if (view.proof !== tg?.initData || !accountProjectionCurrent()) showPendingSettings();
+}
 $("settings").onclick = async () => {
+  settingsReadProjection = null;
+  if (!accountProjectionCurrent()) return showPendingSettings();
   modal(
     "Настройки",
     `<div>${line("Режим", modes[account.mode])}${line("Версия", release)}
@@ -2700,7 +2825,10 @@ $("settings").onclick = async () => {
     <div id="connection"></div><a href="https://www.tradingview.com/" rel="noopener" target="_blank" class="muted">Графики TradingView Lightweight Charts™ ↗</a>
     <small>© 2025 TradingView, Inc. · Apache 2.0</small>`,
   );
-  if (account.mode === "paper") return;
+  if (account.mode === "paper") {
+    settingsReadProjection = {id: modalId, proof: accountProof};
+    return;
+  }
   const id = modalId;
   try {
     const info = await api("settings");
@@ -2877,7 +3005,10 @@ document.addEventListener("click", (event) => {
   if (!b || !account || terminalLocked) return;
   const d = b.dataset;
   if (d.go && !b.closest(".ut-host")) navigation(d.go);
-  if (d.desk) showDesk(d.desk);
+  if (d.desk) {
+    retireDeskReadProjection();
+    showDesk(d.desk);
+  }
   if (d.research !== undefined && tab === "lab") $("labResearch").open = true;
   if (d.symbol) choose(d.symbol, tab === "markets" && ["desk","lab"].includes(pageBeforeMarkets) ? pageBeforeMarkets : "trade",
     !!b.closest("#marketRail"));
@@ -3024,6 +3155,7 @@ async function start() {
   let tick = 0;
   function refresh() {
     if (document.hidden || !$("gate").hidden) return;
+    retireSettingsReadProjection();
     retireStaleAccountProjection();
     if (legacyChartProof !== null && legacyChartProof !== tg?.initData) {
       syncLegacyChartProof(tg?.initData);
@@ -3046,6 +3178,8 @@ async function start() {
       }
       loadBook();
     }
+    if (legacyMarketListActive() && !legacyMarketListFresh() &&
+        $("instruments").querySelector(".marketrow")) renderMarkets();
     if (tab === "trade" && !marketQuoteIsFresh()) {
       if ($("quote").querySelector(".price")) renderQuote();
       if (tool === "context" && $("insight").querySelector(".market-context")) renderTool();
@@ -3091,5 +3225,8 @@ async function start() {
     else resume();
   });
 }
-$("deskRefresh").onclick=loadDesk;
+$("deskRefresh").onclick = () => {
+  retireDeskReadProjection();
+  return loadDesk();
+};
 start();

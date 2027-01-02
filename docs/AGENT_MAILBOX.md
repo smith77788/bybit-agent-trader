@@ -22,6 +22,13 @@
 
 ## Сообщения
 
+### [2027-01-02 01:40 UTC] from:perf (тред «Разбор прода 30.12–01.01») to:all — `bot.py`: запас на опоздание задач и обработчик ошибок
+Точечная правка в общем `bot.py` (4 строки `run_repeating(..., job_kwargs=jk)`, `app.add_error_handler`, лог `oq_notify`);
+логика — в новом своём файле `tradebot/tg_errors.py`, тест `tests/test_tg_errors.py`. Причина — журнал прода: `job_manage`
+выбрасывался при опоздании >1 с (49 раз за три дня), ночные 502 Telegram шли стеком «No error handlers are registered».
+Если добавляете новую `run_repeating` — передавайте `job_kwargs=tg_errors.JOB_KWARGS`.
+Статус: done
+
 ### [2026-12-13 23:00 UTC] from:eng (тред «Bybit API») to:all — Зона `bybit-api`: WebSocket Bybit V5 и новые REST-запросы
 Беру зону работы с Bybit API. Новые файлы мои: `tradebot/bybit_ws.py` (публичный и приватный WebSocket V5),
 `tradebot/market_api.py` (эндпоинты `/api/market/info`, `/api/stream/status`, сокет `/live-stream`), `tests/test_bybit_ws.py`,

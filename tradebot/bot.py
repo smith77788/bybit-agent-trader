@@ -20,6 +20,7 @@ from . import autopilot, backtest, bt_report, services_api, charts, config, miss
 from . import trade_log
 from . import market_api
 from . import omniquant_bridge
+from . import tg_errors
 from .agents import REGIMES_RU
 from .engine import Engine
 from .exchange import BYBIT_DENIED, EXCHANGE_BUSY, CandlesUnavailable, denied, exchange_unreachable
@@ -769,8 +770,11 @@ def main():
         for uid in S.allowed_user_ids:
             try:
                 await APP.bot.send_message(uid, text[:3900], disable_web_page_preview=True)
-            except Exception:
-                log.exception("omniquant notify failed")
+            except Exception as exc:
+                if tg_errors.is_transient(exc):
+                    log.warning("omniquant notify: Telegram недоступен: %s", exc)
+                else:
+                    log.exception("omniquant notify failed")
 
     OQ = omniquant_bridge.OmniQuantBridge(S, ENG, oq_notify)
     omniquant_bridge.register_bot(app, lambda: OQ, guard)   # /oq, /oq unlock, /oq kill
@@ -779,10 +783,13 @@ def main():
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
     app.job_queue.run_daily(job_report, time=dt.time(int(os.environ.get("REPORT_HOUR_UTC", "6")), 0,
                                                      tzinfo=dt.timezone.utc))
-    app.job_queue.run_repeating(job_mission, interval=S.mission_tick_min * 60, first=120)
-    app.job_queue.run_repeating(job_manage, interval=60, first=15)
-    app.job_queue.run_repeating(job_scan, interval=S.scan_every_min * 60, first=60)
-    app.job_queue.run_repeating(job_autopilot, interval=S.scan_every_min * 60, first=90)
+    # Опоздавший запуск выполняется, а не выбрасывается (tg_errors.JOB_KWARGS).
+    jk = tg_errors.JOB_KWARGS
+    app.job_queue.run_repeating(job_mission, interval=S.mission_tick_min * 60, first=120, job_kwargs=jk)
+    app.job_queue.run_repeating(job_manage, interval=60, first=15, job_kwargs=jk)
+    app.job_queue.run_repeating(job_scan, interval=S.scan_every_min * 60, first=60, job_kwargs=jk)
+    app.job_queue.run_repeating(job_autopilot, interval=S.scan_every_min * 60, first=90, job_kwargs=jk)
+    app.add_error_handler(tg_errors.on_error)
 
     async def hello(app_):
         async def web_notify(text):

@@ -123,7 +123,10 @@ function walkReport(w,maxDd){
       })||
       !windows.every((f,i)=>stamp(f?.start)&&stamp(f.end)&&f.start<=f.end&&
         (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades)&&
-          Number.isFinite(f[k]?.max_dd_pct)&&f[k].max_dd_pct>=0)))
+          Number.isFinite(f[k]?.max_dd_pct)&&f[k].max_dd_pct>=0&&
+          // Each window starts with cash only and closes every open position.
+          // With zero completed trades its strategy equity is unchanged.
+          (f[k].trades>0||(f[k].ret_pct===0&&f[k].max_dd_pct===0)))))
     return unavailable();
 
   // The producer aggregates independent windows, including zero floors for
@@ -151,12 +154,13 @@ function walkReport(w,maxDd){
   }).map(([k])=>k);
   if(qualified.length!==w.passes.length||!qualified.every(k=>w.passes.includes(k)))return unavailable();
 
+  const detail=r=>r.trades?pct(r.ret_pct)+" · "+r.trades+" сд.":"Нет сделок";
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";
   const scale=Math.max(.01,...w.windows.flatMap(f=>keys.map(k=>Math.abs(f[k].ret_pct))));
   const visual=w.windows.map((f,i)=>`<div class="fold">
     <div class="columns">${keys.map(k=>{
       const v=f[k].ret_pct;
-      return `<div class="column ${k}" title="${benches[k]} ${pct(v)}" style="height:${Math.abs(v)*49/scale}%;${v>=0?"bottom":"top"}:50%"></div>`
+      return `<div class="column ${k}" title="${benches[k]} · ${f[k].trades?pct(v):"Нет сделок"}" style="height:${Math.abs(v)*49/scale}%;${v>=0?"bottom":"top"}:50%"></div>`
     }).join("")}</div><small>Период ${i+1}</small></div>`).join("");
   const rows=keys.map(k=>{
     const x=w.totals[k];
@@ -183,9 +187,9 @@ function walkReport(w,maxDd){
     <div><div class="strategyRow"><small>Стратегия</small><small>Просадка¹</small><small>Итог</small></div>${rows}</div>
     <small>¹ Максимум внутри одного периода. Итог с учётом комиссий и проскальзывания. Прочерк означает отсутствие сделок.</small>
     <details><summary>Сделки и расходы ×2</summary>
-    ${w.windows.map((f,i)=>`<h3>${i+1} · ${date(f.start/1000)} — ${date(f.end/1000)}</h3>
-       ${keys.map(k=>line(benches[k],pct(f[k].ret_pct)+" · "+f[k].trades+" сд.",tone(f[k].ret_pct))).join("")}
-       ${line("Отбор ×2",pct(f.stress.ret_pct))}${line("Тренд ×2",pct(f.trend_stress.ret_pct))}`).join("")}
+    ${w.windows.map((f,i)=>`<h3>${i+1} · ${labDate(f.start)} — ${labDate(f.end)}</h3>
+       ${keys.map(k=>line(benches[k],detail(f[k]),f[k].trades?tone(f[k].ret_pct):"")).join("")}
+       ${line("Отбор ×2",f.stress.trades?pct(f.stress.ret_pct):"Нет сделок")}${line("Тренд ×2",f.trend_stress.trades?pct(f.trend_stress.ret_pct):"Нет сделок")}`).join("")}
        <p>Перед каждым периодом фильтры отбираются заново. Пропускаем ${w.embargo} свечей между отбором и проверкой. Прогон начинается без позиций.</p>
     </details>
     <details><summary>Точность прогноза первой цели</summary>
@@ -201,9 +205,7 @@ function showExperiments(data){
   root.hidden=items.length<2;
   root.innerHTML=items.map((x,i)=>{
     // More than one report can have the same timestamp; the ordinal stays unique.
-    const stamp=i?new Date(x.ts*1000).toLocaleString("ru-RU",{
-      day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"
-    }):"";
+    const stamp=i?labDate(x.ts*1000,true):"";
     const label=i?`№${i+1} · ${stamp}`:"Последний";
     return `<button class="tag" data-report="${i}">${esc(label)}</button>`;
   }).join("");

@@ -13,7 +13,7 @@ function showDesk(next){
 }
 
 async function loadDesk(){
-  const version=++deskVersion;
+  const version=++deskVersion, proof=tg?.initData, requestPair=symbol;
   $("deskSymbol").innerHTML=pair(symbol);
   $("deskRefresh").disabled=true;
   $("deskResult").innerHTML=empty("Проверяю свечи и стакан…");
@@ -52,7 +52,7 @@ async function loadDesk(){
     $("fundingButton").onclick=()=>loadFunding(d.symbol,version);
     if(d.review_enabled){
       $("secondOpinion").innerHTML='<button class="secondary block" id="review">Второе мнение OpenAI</button>';
-      $("review").onclick=()=>askReview(d.ref,version);
+      $("review").onclick=()=>askReview(d.ref,version,proof,requestPair);
     }
   }catch(e){if(version===deskVersion)$("deskResult").innerHTML=empty(e.message);}
   finally{if(version===deskVersion)$("deskRefresh").disabled=false;}
@@ -79,16 +79,35 @@ async function loadFunding(pair,version){
     target.querySelector("button").onclick=()=>loadFunding(pair,version);
   }
 }
-function askReview(ref,version){
+function askReview(ref,version,proof,requestPair){
+  const current=()=>!!proof&&proof===tg?.initData&&requestPair===symbol&&
+    version===deskVersion&&tab==="desk"&&deskTab==="review"&&!terminalLocked;
+  if(!current())return;
   modal("Второе мнение",`<p>В OpenAI уйдут только рыночные показатели этого снимка. Один запрос оплачивается по тарифу оператора. Модель не может совершить сделку.</p><button class="primary" id="requestReview">Запросить разбор</button>`);
-  $("requestReview").onclick=e=>submit(e.currentTarget,async active=>{
-    const r=await api("desk/review",{ref});
-    if(active())sheet.close();
-    if(version!==deskVersion||terminalLocked)return;
-    $("secondOpinion").innerHTML=`<div class="stack"><div class="row"><h3>OpenAI</h3><span class="tag">${esc(r.final)}</span></div>
+  const issued=modalId, button=$("requestReview");
+  button.onclick=e=>{
+    if(issued!==modalId||!sheet.open||!button.isConnected)return;
+    if(!current()){
+      sheet.close();
+      toast("Сеанс или разбор изменился. Откройте актуальный разбор.");
+      return;
+    }
+    return submit(e.currentTarget,async active=>{
+      const present=()=>active()&&current();
+      const retire=()=>{if(active()&&!current())sheet.close();};
+      let r;
+      try{r=await api("desk/review",{ref},{current:present});}
+      catch(e){
+        if(!present()){retire();return;}
+        throw e;
+      }
+      if(!present()){retire();return;}
+      sheet.close();
+      $("secondOpinion").innerHTML=`<div class="stack"><div class="row"><h3>OpenAI</h3><span class="tag">${esc(r.final)}</span></div>
       <p><b class="green">За рост</b> · ${esc(r.bull)}</p><p><b class="red">За падение</b> · ${esc(r.bear)}</p>
       <p>Отмена идеи · ${esc(r.invalidation)}</p></div>`;
-  });
+    });
+  };
 }
 
 const benches={base:"Базовая",filtered:"Отбор режимов",trend:"Тренд MA50"};

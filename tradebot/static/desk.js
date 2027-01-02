@@ -13,7 +13,7 @@ function showDesk(next){
 }
 
 async function loadDesk(){
-  const version=++deskVersion;
+  const version=++deskVersion, proof=tg?.initData, requestPair=symbol;
   $("deskSymbol").innerHTML=pair(symbol);
   $("deskRefresh").disabled=true;
   $("deskResult").innerHTML=empty("Проверяю свечи и стакан…");
@@ -52,19 +52,26 @@ async function loadDesk(){
     $("fundingButton").onclick=()=>loadFunding(d.symbol,version);
     if(d.review_enabled){
       $("secondOpinion").innerHTML='<button class="secondary block" id="review">Второе мнение OpenAI</button>';
-      $("review").onclick=()=>askReview(d.ref,version);
+      $("review").onclick=()=>askReview(d.ref,version,proof,requestPair);
     }
   }catch(e){if(version===deskVersion)$("deskResult").innerHTML=empty(e.message);}
   finally{if(version===deskVersion)$("deskRefresh").disabled=false;}
 }
 async function loadFunding(pair,version){
-  const target=$("fundingHistory");
-  const current=()=>!terminalLocked&&version===deskVersion&&target.isConnected&&pair===symbol;
+  const target=$("fundingHistory"), proof=tg?.initData;
+  const current=()=>!!proof&&proof===tg?.initData&&!terminalLocked&&version===deskVersion&&target?.isConnected&&pair===symbol;
+  if(!current())return;
   target.innerHTML=empty("Загружаю ставки Bybit…");
   try {
     const data=await api("funding?symbol="+encodeURIComponent(pair),undefined,{current});
-    if(!current()||data.symbol!==pair)return;
-    const rates=data.rates;
+    if(!current())return;
+    const rates=data?.rates, observed=data?.time;
+    // Match the public funding adapter receipt before displaying any values.
+    if(data?.symbol!==pair||!Number.isSafeInteger(observed)||observed<=0||observed>8.64e15||
+      !Array.isArray(rates)||rates.length<1||rates.length>8||!rates.every((row,i)=>
+        Number.isSafeInteger(row?.ts)&&row.ts>(i?rates[i-1].ts:0)&&row.ts<=observed&&
+        Number.isFinite(row.rate)&&Number.isFinite(row.rate*1000)))
+      throw Error("Некорректная история фандинга");
     const last=rates.at(-1);
     const direction=last.rate>0?"Лонги заплатили шортам":last.rate<0?"Шорты заплатили лонгам":"Нулевое начисление";
     const rate=v=>(v>0?"+":"")+num(v*100,4)+"%";
@@ -76,19 +83,38 @@ async function loadFunding(pair,version){
   } catch(e){
     if(!current())return;
     target.innerHTML=`<p>${esc(e.message)}</p><button class="secondary block">Повторить</button>`;
-    target.querySelector("button").onclick=()=>loadFunding(pair,version);
+    target.querySelector("button").onclick=()=>{if(current())return loadFunding(pair,version);};
   }
 }
-function askReview(ref,version){
+function askReview(ref,version,proof,requestPair){
+  const current=()=>!!proof&&proof===tg?.initData&&requestPair===symbol&&
+    version===deskVersion&&tab==="desk"&&deskTab==="review"&&!terminalLocked;
+  if(!current())return;
   modal("Второе мнение",`<p>В OpenAI уйдут только рыночные показатели этого снимка. Один запрос оплачивается по тарифу оператора. Модель не может совершить сделку.</p><button class="primary" id="requestReview">Запросить разбор</button>`);
-  $("requestReview").onclick=e=>submit(e.currentTarget,async active=>{
-    const r=await api("desk/review",{ref});
-    if(active())sheet.close();
-    if(version!==deskVersion||terminalLocked)return;
-    $("secondOpinion").innerHTML=`<div class="stack"><div class="row"><h3>OpenAI</h3><span class="tag">${esc(r.final)}</span></div>
+  const issued=modalId, button=$("requestReview");
+  button.onclick=e=>{
+    if(issued!==modalId||!sheet.open||!button.isConnected)return;
+    if(!current()){
+      sheet.close();
+      toast("Сеанс или разбор изменился. Откройте актуальный разбор.");
+      return;
+    }
+    return submit(e.currentTarget,async active=>{
+      const present=()=>active()&&current();
+      const retire=()=>{if(active()&&!current())sheet.close();};
+      let r;
+      try{r=await api("desk/review",{ref},{current:present});}
+      catch(e){
+        if(!present()){retire();return;}
+        throw e;
+      }
+      if(!present()){retire();return;}
+      sheet.close();
+      $("secondOpinion").innerHTML=`<div class="stack"><div class="row"><h3>OpenAI</h3><span class="tag">${esc(r.final)}</span></div>
       <p><b class="green">За рост</b> · ${esc(r.bull)}</p><p><b class="red">За падение</b> · ${esc(r.bear)}</p>
       <p>Отмена идеи · ${esc(r.invalidation)}</p></div>`;
-  });
+    });
+  };
 }
 
 const benches={base:"Базовая",filtered:"Отбор режимов",trend:"Тренд MA50"};
@@ -123,7 +149,10 @@ function walkReport(w,maxDd){
       })||
       !windows.every((f,i)=>stamp(f?.start)&&stamp(f.end)&&f.start<=f.end&&
         (!i||windows[i-1].end<f.start)&&stats.every(k=>Number.isFinite(f[k]?.ret_pct)&&count(f[k]?.trades)&&
-          Number.isFinite(f[k]?.max_dd_pct)&&f[k].max_dd_pct>=0)))
+          Number.isFinite(f[k]?.max_dd_pct)&&f[k].max_dd_pct>=0&&
+          // Each window starts with cash only and closes every open position.
+          // With zero completed trades its strategy equity is unchanged.
+          (f[k].trades>0||(f[k].ret_pct===0&&f[k].max_dd_pct===0)))))
     return unavailable();
 
   // The producer aggregates independent windows, including zero floors for
@@ -151,12 +180,13 @@ function walkReport(w,maxDd){
   }).map(([k])=>k);
   if(qualified.length!==w.passes.length||!qualified.every(k=>w.passes.includes(k)))return unavailable();
 
+  const detail=r=>r.trades?pct(r.ret_pct)+" · "+r.trades+" сд.":"Нет сделок";
   const summary=w.passes.length?"На повторную проверку: "+w.passes.map(k=>benches[k]).join(", "):"Улучшение не подтверждено";
   const scale=Math.max(.01,...w.windows.flatMap(f=>keys.map(k=>Math.abs(f[k].ret_pct))));
   const visual=w.windows.map((f,i)=>`<div class="fold">
     <div class="columns">${keys.map(k=>{
       const v=f[k].ret_pct;
-      return `<div class="column ${k}" title="${benches[k]} ${pct(v)}" style="height:${Math.abs(v)*49/scale}%;${v>=0?"bottom":"top"}:50%"></div>`
+      return `<div class="column ${k}" title="${benches[k]} · ${f[k].trades?pct(v):"Нет сделок"}" style="height:${Math.abs(v)*49/scale}%;${v>=0?"bottom":"top"}:50%"></div>`
     }).join("")}</div><small>Период ${i+1}</small></div>`).join("");
   const rows=keys.map(k=>{
     const x=w.totals[k];
@@ -183,9 +213,9 @@ function walkReport(w,maxDd){
     <div><div class="strategyRow"><small>Стратегия</small><small>Просадка¹</small><small>Итог</small></div>${rows}</div>
     <small>¹ Максимум внутри одного периода. Итог с учётом комиссий и проскальзывания. Прочерк означает отсутствие сделок.</small>
     <details><summary>Сделки и расходы ×2</summary>
-    ${w.windows.map((f,i)=>`<h3>${i+1} · ${date(f.start/1000)} — ${date(f.end/1000)}</h3>
-       ${keys.map(k=>line(benches[k],pct(f[k].ret_pct)+" · "+f[k].trades+" сд.",tone(f[k].ret_pct))).join("")}
-       ${line("Отбор ×2",pct(f.stress.ret_pct))}${line("Тренд ×2",pct(f.trend_stress.ret_pct))}`).join("")}
+    ${w.windows.map((f,i)=>`<h3>${i+1} · ${labDate(f.start)} — ${labDate(f.end)}</h3>
+       ${keys.map(k=>line(benches[k],detail(f[k]),f[k].trades?tone(f[k].ret_pct):"")).join("")}
+       ${line("Отбор ×2",f.stress.trades?pct(f.stress.ret_pct):"Нет сделок")}${line("Тренд ×2",f.trend_stress.trades?pct(f.trend_stress.ret_pct):"Нет сделок")}`).join("")}
        <p>Перед каждым периодом фильтры отбираются заново. Пропускаем ${w.embargo} свечей между отбором и проверкой. Прогон начинается без позиций.</p>
     </details>
     <details><summary>Точность прогноза первой цели</summary>
@@ -201,9 +231,7 @@ function showExperiments(data){
   root.hidden=items.length<2;
   root.innerHTML=items.map((x,i)=>{
     // More than one report can have the same timestamp; the ordinal stays unique.
-    const stamp=i?new Date(x.ts*1000).toLocaleString("ru-RU",{
-      day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"
-    }):"";
+    const stamp=i?labDate(x.ts*1000,true):"";
     const label=i?`№${i+1} · ${stamp}`:"Последний";
     return `<button class="tag" data-report="${i}">${esc(label)}</button>`;
   }).join("");

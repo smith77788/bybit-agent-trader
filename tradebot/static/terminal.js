@@ -1468,25 +1468,34 @@ $("chatForm").onsubmit = async (event) => {
 };
 
 const regimeNames = { calm: "Тренд", nervous: "Волатильность", ranging: "Боковик" };
+// Lab periods are defined by the research service in UTC. Keep the year and
+// timezone explicit, without changing local timestamps on other screens.
+function labDate(ms, seconds = false) {
+  return new Date(ms).toLocaleString("ru-RU", {
+    timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    ...(seconds ? { second: "2-digit" } : {}),
+  }) + " UTC";
+}
 function report({ report: r, symbol: s, ts }) {
   if (!r) {
     $("result").innerHTML = empty("Здесь появится результат первого исследования");
     return;
   }
-  const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
+  const row = (label, x) => x.trades ? line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct)) : line(label, "Нет сделок");
   $("result").innerHTML = walkReport(r.walk,r.max_dd)+`<div class="panel">
-    <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${date(ts)}</small></div>
-    <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
+    <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${labDate(ts * 1000)}</small></div>
+    <small>Проверка · ${labDate(r.holdout_ts)} — ${labDate(r.last_ts)}</small>
     <div>${row("Базовая стратегия", r.baseline)}
     ${r.check ? row("Выбранный вариант", r.check) + row("Расходы ×2", r.stress) : ""}</div>
     ${
-      r.check
+      r.check?.trades
         ? facts([
             ["Винрейт", pct(r.check.winrate * 100).replace("+", "")],
             ["Просадка", pct(r.check.max_dd_pct).replace("+", "")],
             ["Средний R", signed(r.check.avg_r)],
           ])
-        : ""
+        : r.check ? '<small>Нет сделок для расчёта винрейта и среднего R.</small>' : ""
     }
     <p>${r.selected ? "Режимы: " + r.selected.map((k) => regimeNames[k]).join(", ") + ". " : ""}${esc(r.summary.split("\n").at(-2))}</p>
     <details><summary>Отбор · доходность на двух периодах</summary>
@@ -2352,7 +2361,14 @@ function validLabReport(reading) {
   const nonnegative = (n) => Number.isFinite(n) && n >= 0;
   const count = (n) => Number.isSafeInteger(n) && n >= 0;
   const validDate = (ms) => nonnegative(ms) && ms <= 8.64e15;
-  const summary = (row) => Number.isFinite(row?.ret_pct) && count(row.trades);
+  // Holdout scores are whole independent simulations, not partial slices
+  // of a curve with an open position. With no completed trades no position
+  // could have incurred costs or changed strategy equity. Older compact
+  // receipts may omit optional metrics, but must not contradict this.
+  const summary = (row) => Number.isFinite(row?.ret_pct) && count(row.trades) &&
+    (row.trades > 0 || (row.ret_pct === 0 &&
+      ["max_dd_pct", "winrate", "avg_r", "sharpe"].every(k =>
+        !Object.prototype.hasOwnProperty.call(row, k) || row[k] === 0)));
   const regimes = (list) => Array.isArray(list) && list.length > 0 &&
     list.every((name) => typeof name === "string" && Object.prototype.hasOwnProperty.call(regimeNames, name)) &&
     new Set(list).size === list.length;

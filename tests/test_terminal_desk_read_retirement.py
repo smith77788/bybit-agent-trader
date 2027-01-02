@@ -59,7 +59,7 @@ async def test_desk_read_retired_without_replay(tmp_path, monkeypatch, width):
                         funding_waiting.set()
                         await funding_release.wait()
                     pair = parse_qs(path.query)["symbol"][0]
-                    return await r.fulfill(json={"symbol":pair,"rates":[
+                    return await r.fulfill(json={"symbol":pair,"time":1767000000000,"rates":[
                         {"rate":0.00123 if proof==old else 0.00456,"ts":1767000000000}]})
                 if path.path not in ("/api/state", "/api/desk"):
                     return await r.continue_()

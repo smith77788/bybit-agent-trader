@@ -1468,6 +1468,15 @@ $("chatForm").onsubmit = async (event) => {
 };
 
 const regimeNames = { calm: "Тренд", nervous: "Волатильность", ranging: "Боковик" };
+// Lab periods are defined by the research service in UTC. Keep the year and
+// timezone explicit, without changing local timestamps on other screens.
+function labDate(ms, seconds = false) {
+  return new Date(ms).toLocaleString("ru-RU", {
+    timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    ...(seconds ? { second: "2-digit" } : {}),
+  }) + " UTC";
+}
 function report({ report: r, symbol: s, ts }) {
   if (!r) {
     $("result").innerHTML = empty("Здесь появится результат первого исследования");
@@ -1475,8 +1484,8 @@ function report({ report: r, symbol: s, ts }) {
   }
   const row = (label, x) => line(label, pct(x.ret_pct) + " · " + x.trades + " сд.", tone(x.ret_pct));
   $("result").innerHTML = walkReport(r.walk,r.max_dd)+`<div class="panel">
-    <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${date(ts)}</small></div>
-    <small>Проверка · ${date(r.holdout_ts / 1000)} — ${date(r.last_ts / 1000)}</small>
+    <div class="row"><h3>${esc(s)} · ${esc(period(r.interval))}</h3><small>${labDate(ts * 1000)}</small></div>
+    <small>Проверка · ${labDate(r.holdout_ts)} — ${labDate(r.last_ts)}</small>
     <div>${row("Базовая стратегия", r.baseline)}
     ${r.check ? row("Выбранный вариант", r.check) + row("Расходы ×2", r.stress) : ""}</div>
     ${

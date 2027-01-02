@@ -183,7 +183,7 @@ function walkReport(w,maxDd){
     <div><div class="strategyRow"><small>Стратегия</small><small>Просадка¹</small><small>Итог</small></div>${rows}</div>
     <small>¹ Максимум внутри одного периода. Итог с учётом комиссий и проскальзывания. Прочерк означает отсутствие сделок.</small>
     <details><summary>Сделки и расходы ×2</summary>
-    ${w.windows.map((f,i)=>`<h3>${i+1} · ${date(f.start/1000)} — ${date(f.end/1000)}</h3>
+    ${w.windows.map((f,i)=>`<h3>${i+1} · ${labDate(f.start)} — ${labDate(f.end)}</h3>
        ${keys.map(k=>line(benches[k],pct(f[k].ret_pct)+" · "+f[k].trades+" сд.",tone(f[k].ret_pct))).join("")}
        ${line("Отбор ×2",pct(f.stress.ret_pct))}${line("Тренд ×2",pct(f.trend_stress.ret_pct))}`).join("")}
        <p>Перед каждым периодом фильтры отбираются заново. Пропускаем ${w.embargo} свечей между отбором и проверкой. Прогон начинается без позиций.</p>
@@ -201,9 +201,7 @@ function showExperiments(data){
   root.hidden=items.length<2;
   root.innerHTML=items.map((x,i)=>{
     // More than one report can have the same timestamp; the ordinal stays unique.
-    const stamp=i?new Date(x.ts*1000).toLocaleString("ru-RU",{
-      day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"
-    }):"";
+    const stamp=i?labDate(x.ts*1000,true):"";
     const label=i?`№${i+1} · ${stamp}`:"Последний";
     return `<button class="tag" data-report="${i}">${esc(label)}</button>`;
   }).join("");

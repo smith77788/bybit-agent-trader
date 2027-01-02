@@ -58,13 +58,20 @@ async function loadDesk(){
   finally{if(version===deskVersion)$("deskRefresh").disabled=false;}
 }
 async function loadFunding(pair,version){
-  const target=$("fundingHistory");
-  const current=()=>!terminalLocked&&version===deskVersion&&target.isConnected&&pair===symbol;
+  const target=$("fundingHistory"), proof=tg?.initData;
+  const current=()=>!!proof&&proof===tg?.initData&&!terminalLocked&&version===deskVersion&&target?.isConnected&&pair===symbol;
+  if(!current())return;
   target.innerHTML=empty("Загружаю ставки Bybit…");
   try {
     const data=await api("funding?symbol="+encodeURIComponent(pair),undefined,{current});
-    if(!current()||data.symbol!==pair)return;
-    const rates=data.rates;
+    if(!current())return;
+    const rates=data?.rates, observed=data?.time;
+    // Match the public funding adapter receipt before displaying any values.
+    if(data?.symbol!==pair||!Number.isSafeInteger(observed)||observed<=0||observed>8.64e15||
+      !Array.isArray(rates)||rates.length<1||rates.length>8||!rates.every((row,i)=>
+        Number.isSafeInteger(row?.ts)&&row.ts>(i?rates[i-1].ts:0)&&row.ts<=observed&&
+        Number.isFinite(row.rate)&&Number.isFinite(row.rate*1000)))
+      throw Error("Некорректная история фандинга");
     const last=rates.at(-1);
     const direction=last.rate>0?"Лонги заплатили шортам":last.rate<0?"Шорты заплатили лонгам":"Нулевое начисление";
     const rate=v=>(v>0?"+":"")+num(v*100,4)+"%";
@@ -76,7 +83,7 @@ async function loadFunding(pair,version){
   } catch(e){
     if(!current())return;
     target.innerHTML=`<p>${esc(e.message)}</p><button class="secondary block">Повторить</button>`;
-    target.querySelector("button").onclick=()=>loadFunding(pair,version);
+    target.querySelector("button").onclick=()=>{if(current())return loadFunding(pair,version);};
   }
 }
 function askReview(ref,version,proof,requestPair){
